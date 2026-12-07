@@ -454,6 +454,10 @@ impl ExternService for PluginIface {
         self.methods.iter().any(|known| known == method)
     }
 
+    fn track_in_flight_calls(&self) -> bool {
+        false
+    }
+
     fn call(
         &self,
         call_ctx: CallContext,

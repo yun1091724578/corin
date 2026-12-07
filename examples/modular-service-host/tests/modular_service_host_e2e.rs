@@ -1,5 +1,8 @@
 use cordis_core::{App, CallOptions, Outcome, Plugin, TraceRecord, TraceSink};
-use modular_service_host::{compute_process_plugin, GatewayPlugin, KvPlugin, PolicyPlugin};
+use modular_service_host::{
+    compute_process_plugin, ComputeContractClient, GatewayContractClient, GatewayPlugin,
+    KvContractClient, KvPlugin, PolicyPlugin,
+};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -13,33 +16,7 @@ impl TraceSink for TraceCollector {
 }
 
 fn find_worker_bin() -> PathBuf {
-    let exe = std::env::current_exe().expect("current_exe");
-    let target_dir = exe
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("target debug dir");
-    let name = if cfg!(windows) {
-        "modular-compute-worker.exe"
-    } else {
-        "modular-compute-worker"
-    };
-    let bin = target_dir.join(name);
-    if !bin.exists() {
-        let status = std::process::Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "--locked",
-                "--offline",
-                "-p",
-                "modular-service-host",
-                "--bin",
-                "modular-compute-worker",
-            ])
-            .status()
-            .expect("build modular-compute-worker");
-        assert!(status.success(), "failed building modular-compute-worker");
-    }
-    bin
+    PathBuf::from(env!("CARGO_BIN_EXE_modular-compute-worker"))
 }
 
 #[tokio::test]
@@ -67,27 +44,20 @@ async fn modular_service_host_t1_t3_volatile_correlation_schema_and_recovery() {
         .await
         .expect("mount gateway@1");
 
+    let gateway = GatewayContractClient::new(&app.root);
+    let kv = KvContractClient::new(&app.root);
+    let compute = ComputeContractClient::new(&app.root);
+
     // 1. Happy path through T1 gateway -> T1 policy -> T3 compute -> T1 kv with shared correlation_id
-    let reply = app
-        .root
-        .call_iface_with(
-            "gateway@1",
-            1,
-            "handle",
-            json!(["corr-42", "k1", "cordis host"]),
-            CallOptions::new(),
-        )
+    let reply = gateway
+        .handle("corr-42".into(), "k1".into(), "cordis host".into())
         .await
         .expect("gateway handle");
-    assert_eq!(reply["stored"], "CORDIS HOST");
-    assert_eq!(reply["len"], 11);
+    assert_eq!(reply.stored, "CORDIS HOST");
+    assert_eq!(reply.len, 11);
 
-    let stored = app
-        .root
-        .call_iface_with("kv@1", 1, "get", json!(["k1"]), CallOptions::new())
-        .await
-        .expect("kv get");
-    assert_eq!(stored, json!("CORDIS HOST"));
+    let stored = kv.get("k1".into()).await.expect("kv get");
+    assert_eq!(stored.as_deref(), Some("CORDIS HOST"));
 
     // Verify multi-hop TraceSink attribution with shared correlation_id
     {
@@ -136,46 +106,25 @@ async fn modular_service_host_t1_t3_volatile_correlation_schema_and_recovery() {
     policy_plugin
         .apply_volatile(&app.root, &[("max_value_bytes".to_string(), json!(5))])
         .expect("apply_volatile");
-    let rejected = app
-        .root
-        .call_iface_with(
-            "gateway@1",
-            1,
-            "handle",
-            json!(["corr-43", "k2", "too_long_now"]),
-            CallOptions::new(),
-        )
+    let rejected = gateway
+        .handle("corr-43".into(), "k2".into(), "too_long_now".into())
         .await;
     assert!(
         rejected.is_err(),
         "expected tightened policy limit to reject"
     );
     // Existing kv@1 state survives hot config update
-    let still_there = app
-        .root
-        .call_iface_with("kv@1", 1, "get", json!(["k1"]), CallOptions::new())
-        .await
-        .expect("kv get after volatile");
-    assert_eq!(still_there, json!("CORDIS HOST"));
+    let still_there = kv.get("k1".into()).await.expect("kv get after volatile");
+    assert_eq!(still_there.as_deref(), Some("CORDIS HOST"));
 
     // 4. T3 worker crash isolation & transparent lazy restart on next call
-    let crash_res = app
-        .root
-        .call_iface_with("compute@1", 1, "crash", json!({}), CallOptions::new())
-        .await;
+    let crash_res = compute.crash().await;
     assert!(crash_res.is_err(), "crashing worker must surface error");
-    let recovered = app
-        .root
-        .call_iface_with(
-            "compute@1",
-            1,
-            "transform",
-            json!({ "text": "restarted" }),
-            CallOptions::new(),
-        )
+    let recovered = compute
+        .transform("restarted".into())
         .await
         .expect("compute@1 must lazy-restart after crash");
-    assert_eq!(recovered["transformed"], "RESTARTED");
+    assert_eq!(recovered.transformed, "RESTARTED");
 
     app.close().await;
 }

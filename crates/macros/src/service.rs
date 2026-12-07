@@ -1045,6 +1045,15 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             }
         }
 
+        impl<T: #trait_ident + 'static> ::cordis::core::ServiceContract<T> for #companion {
+            fn build_service(
+                value: ::std::sync::Arc<T>,
+            ) -> ::std::sync::Arc<dyn ::cordis::core::ExternService> {
+                let typed: ::std::sync::Arc<dyn #trait_ident> = value;
+                Self::adapter(typed)
+            }
+        }
+
         /// 由 `#[cordis::service]` 生成的强类型客户端（跨 T1/T2/T3 统一走 `call_iface_with` / `call_iface_stream_with`）。
         #[derive(Clone)]
         #vis struct #client {

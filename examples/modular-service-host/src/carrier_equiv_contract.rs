@@ -41,7 +41,7 @@ impl EquivContract for EquivImpl {
                     .with_code("host_cancel")
                     .with_category("cancel")
                     .with_certainty("unknown")
-                    .with_retry("safe")
+                    .with_retry("unknown")
             ),
             _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => Ok("done".to_string()),
         }

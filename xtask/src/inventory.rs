@@ -577,10 +577,22 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         marker: "pub trait ExternService",
     },
     PublicItem {
+        item: "ExternService::track_in_flight_calls",
+        kind: "fn",
+        source: "crates/core/src/dyn_value.rs",
+        marker: "fn track_in_flight_calls(",
+    },
+    PublicItem {
         item: "ExternService::variant_sha256",
         kind: "fn",
         source: "crates/core/src/dyn_value.rs",
         marker: "fn variant_sha256(",
+    },
+    PublicItem {
+        item: "ServiceContract",
+        kind: "trait",
+        source: "crates/core/src/dyn_value.rs",
+        marker: "pub trait ServiceContract",
     },
     PublicItem {
         item: "ExternValue",
@@ -1560,6 +1572,12 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         source: "crates/process/src/async_worker.rs",
         marker: "pub async fn serve_extern_service(",
     },
+    PublicItem {
+        item: "serve_service",
+        kind: "fn",
+        source: "crates/process/src/async_worker.rs",
+        marker: "pub async fn serve_service<",
+    },
 ];
 
 /// 跨 ABI 的 op 与宿主函数载荷（受控清单，必须覆盖所有 `OP_*` 与 `HostApi` 字段）。
@@ -2189,7 +2207,7 @@ pub struct Q {
             42,
             "ABI 字段总数漂移"
         );
-        assert_eq!(PUBLIC_ITEMS.len(), 252, "受控公开入口数量漂移");
+        assert_eq!(PUBLIC_ITEMS.len(), 255, "受控公开入口数量漂移");
         assert_eq!(PAYLOADS.len(), 35, "载荷清单数量漂移");
     }
 

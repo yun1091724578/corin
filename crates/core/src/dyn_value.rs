@@ -174,6 +174,15 @@ pub trait ExternService: Send + Sync + 'static {
     fn trace_native_calls(&self) -> bool {
         false
     }
+    /// 是否由内核在提供者卸载前跟踪并排空在途调用（默认 `true`）。
+    ///
+    /// T1 原生服务（含手写与宏生成）与 T3 `ProcessService` 均由内核在
+    /// `Fiber::unload` 执行 `dispose_effects` 之前等待在途调用排空；
+    /// 仅当外部载体（如 T2 `PluginIface`）在自身 `dispose_effects` 内
+    /// 独占管理并中止挂起派发时，才覆写为 `false` 以避免与卸载排水互相等待。
+    fn track_in_flight_calls(&self) -> bool {
+        true
+    }
     /// 实现方变体的内容哈希或版本指纹（如 T3 worker 二进制或自定义实现变体的 SHA-256）。
     ///
     /// 开启 [`ExternService::trace_native_calls`] 时由内核写入 [`crate::TraceRecord::variant_sha256`]，
@@ -224,6 +233,14 @@ pub trait ExternService: Send + Sync + 'static {
             }
         })
     }
+}
+
+/// 由 `#[cordis::service]` 伴生类型实现的强类型服务契约绑定（一线 T3 启动入口）。
+///
+/// 使用户可以直接把 `<Trait>Service` 与实现对象交给 `cordis_process::serve_service`，
+/// 无需接触高级层的 `ExternService` 或手动调用 `.adapter(...)`。
+pub trait ServiceContract<T: Send + Sync + 'static> {
+    fn build_service(value: Arc<T>) -> Arc<dyn ExternService>;
 }
 
 /// 服务接口在核心里面的装箱形态。

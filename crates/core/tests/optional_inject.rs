@@ -312,3 +312,123 @@ async fn optional_consumer_in_flight_call_drains_before_provider_disposer_and_no
     );
     app.close().await;
 }
+
+#[tokio::test]
+async fn optional_consumer_default_untraced_service_still_drains_in_flight_call() {
+    use cordis_core::{BoxFuture, CallContext, ExternService};
+
+    // Intentionally does NOT override `trace_native_calls()`, keeping default `false`.
+    struct UntracedSlowSvc {
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        in_flight: Arc<AtomicUsize>,
+    }
+    impl ExternService for UntracedSlowSvc {
+        fn service(&self) -> &str {
+            "slow-untraced"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn methods(&self) -> Vec<String> {
+            vec!["ping".to_string()]
+        }
+        fn call(
+            &self,
+            _ctx: CallContext,
+            _m: String,
+            _a: Config,
+        ) -> BoxFuture<cordis_core::Result<Config>> {
+            let entered = self.entered.clone();
+            let release = self.release.clone();
+            let in_flight = self.in_flight.clone();
+            Box::pin(async move {
+                in_flight.fetch_add(1, Ordering::SeqCst);
+                entered.notify_one();
+                release.notified().await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                Ok(Config::from(true))
+            })
+        }
+    }
+
+    let app = App::new();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let disposer_saw_in_flight = Arc::new(AtomicUsize::new(999));
+
+    let entered_c = entered.clone();
+    let release_c = release.clone();
+    let in_flight_c = in_flight.clone();
+    let disposer_saw_c = disposer_saw_in_flight.clone();
+
+    let provider = plugin_fn(
+        "untraced-provider",
+        Inject::default(),
+        move |ctx: Ctx, _cfg| {
+            let entered_c = entered_c.clone();
+            let release_c = release_c.clone();
+            let in_flight_c = in_flight_c.clone();
+            let disposer_saw_c = disposer_saw_c.clone();
+            Box::pin(async move {
+                let in_flight_d = in_flight_c.clone();
+                ctx.effect(move |_| {
+                    cordis_core::Disposable::new(move || {
+                        Box::pin(async move {
+                            disposer_saw_c
+                                .store(in_flight_d.load(Ordering::SeqCst), Ordering::SeqCst);
+                        })
+                    })
+                });
+                ctx.provide_iface(
+                    "slow-untraced@1",
+                    Arc::new(UntracedSlowSvc {
+                        entered: entered_c,
+                        release: release_c,
+                        in_flight: in_flight_c,
+                    }),
+                )?;
+                Ok(())
+            })
+        },
+    );
+    let prov = app.plugin(provider, Config::Null).await.unwrap();
+    let consumer = app.store.plugin_with_optional(
+        &app.root,
+        plugin_fn("opt-untraced-caller", Inject::default(), |_, _| {
+            Box::pin(async { Ok(()) })
+        }),
+        Config::Null,
+        Inject::default(),
+        &["slow-untraced@1".to_string()],
+    );
+    consumer.settle().await;
+    let cctx = consumer.ctx_opt().unwrap();
+
+    let call_task = tokio::spawn(async move {
+        cctx.call_iface("slow-untraced@1", 1, "ping", Config::Null)
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .expect("call should enter UntracedSlowSvc::call within 5s");
+
+    let dispose_task = tokio::spawn(async move { prov.dispose().await });
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert_eq!(
+        disposer_saw_in_flight.load(Ordering::SeqCst),
+        999,
+        "即使未开启 trace_native_calls，在途调用未结束前 provider disposer 也不得提前运行"
+    );
+
+    release.notify_one();
+    assert!(call_task.await.unwrap().is_ok());
+    dispose_task.await.unwrap();
+    assert_eq!(
+        disposer_saw_in_flight.load(Ordering::SeqCst),
+        0,
+        "provider disposer 执行时在途调用必须已排空"
+    );
+    app.close().await;
+}

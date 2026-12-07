@@ -173,7 +173,9 @@
 | `FiberState` | enum | `crates/core/src/fiber.rs` |
 | `Plugin` | trait | `crates/core/src/store.rs` |
 | `ExternService` | trait | `crates/core/src/dyn_value.rs` |
+| `ExternService::track_in_flight_calls` | fn | `crates/core/src/dyn_value.rs` |
 | `ExternService::variant_sha256` | fn | `crates/core/src/dyn_value.rs` |
+| `ServiceContract` | trait | `crates/core/src/dyn_value.rs` |
 | `ExternValue` | struct | `crates/core/src/dyn_value.rs` |
 | `IfaceRef` | struct | `crates/core/src/dyn_value.rs` |
 | `ResolveError` | enum | `crates/core/src/store.rs` |
@@ -337,6 +339,7 @@
 | `CoreCancelBridge` | struct | `crates/process/src/async_worker.rs` |
 | `ExternServiceWorkerAdapter` | struct | `crates/process/src/async_worker.rs` |
 | `serve_extern_service` | fn | `crates/process/src/async_worker.rs` |
+| `serve_service` | fn | `crates/process/src/async_worker.rs` |
 
 ## 载荷格式
 

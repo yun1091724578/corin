@@ -4,10 +4,10 @@ Cordis 的 Rust 实现：确定性生命周期监督树（Fiber）+ 强类型跨
 
 ## 使用者只需记住的 5 条核心规则（[ADR 0015](docs/adr/0015-mental-model-and-contract-convergence.md)）
 
-1. **插件由 Fiber 托管**：`apply` 建资源，`effect` 登记释放，卸载按 LIFO 逆序排空；`spawn_scoped` 不逃逸当前装载代次。正常关闭必须调用 `app.close().await`；意外 `drop(app)` 只承诺断环不泄漏、同步取消任务与非阻塞终止子进程，不承诺异步 `effect` 收尾。
+1. **插件由 Fiber 托管**：`apply` 建资源，`effect` 登记释放，卸载按 LIFO 逆序排空；`spawn_scoped` 不逃逸当前装载代次。正常关闭必须调用 `app.close().await`；意外 `drop(app)` 只承诺断环不泄漏、同步取消任务与非阻塞终止子进程，不执行任何 `effect` disposer（包括异步与 `Disposable::sync`）。
 2. **跨服务调用默认走 Client**：同一个强类型 `<Trait>Client::new(&ctx)` 在 T1 与 T3 上语义一致，并默认经过鉴权（`CallAuthHook`）、拦截（`CallInterceptor`）、追踪（`TraceSink`）与协作取消（`CallOptions`）。纯同进程高频大载荷内部协作请保持普通 Rust Trait 或显式使用 `<Trait>Service::local_direct(&ctx)`。
 3. **错误和取消都是契约**：失败携带结构化五元组 `ErrorPayload`；流的正常 `close`、消费端放弃与提供者失败是三个互斥终态；取消为协作式（`CancelToken` + Drop-to-Cancel），不强杀阻塞系统调用。
-4. **T3 隔离故障域，不等于安全沙箱**：T1/T2 属于同信任域；T3（`rust-cordis-process` + `serve_extern_service`）复用同一份 `#[cordis::service]` 契约提供进程隔离，但不提供 OS/Wasm 安全沙箱。
+4. **T3 隔离故障域，不等于安全沙箱**：T1/T2 属于同信任域；T3（`rust-cordis-process` + `serve_service`）复用同一份 `#[cordis::service]` 契约提供进程隔离，但不提供 OS/Wasm 安全沙箱。
 5. **直调、事件、Hook、T2 均为显式旁路或高级能力**：`<Trait>Service::local_direct(&ctx)`、弱类型事件总线（`emit`/`parallel`/`serial`/`bail`/`waterfall`）、`hook_*` 与冻结维护的 T2 `cdylib` 均不属于普通业务插件的默认工具。
 
 ## 30 行最短路径示例
@@ -48,8 +48,8 @@ async fn run() -> cordis::core::Result<()> {
 
 ## 三层 API 分层
 
-- **一线 API（默认唯一路径）**：`App` / `Ctx` / `Fiber`、`Plugin` / `effect` / `spawn_scoped`、`#[cordis::service]` + `<Trait>Client`、`CallOptions` / `ErrorPayload` / `CancelToken`、`ProcessPlugin` / `WorkerSpec` / `serve_extern_service`
-- **高级 API（显式理由）**：`<Trait>Service::local_direct`、`ExternService` / `Dyn` / `Iface`、`emit` / `parallel` / `serial` / `bail` / `waterfall`、`intercept` / `declare`、`volatile`
+- **一线 API（默认唯一路径）**：`App` / `Ctx` / `Fiber`、`Plugin` / `effect` / `spawn_scoped`、`#[cordis::service]` + `<Trait>Client`、`CallOptions` / `ErrorPayload` / `CancelToken`、`ProcessPlugin` / `WorkerSpec` / `serve_service`
+- **高级 API（显式理由）**：`<Trait>Service::local_direct`、`ExternService` / `serve_extern_service` / `Dyn` / `Iface`、`emit` / `parallel` / `serial` / `bail` / `waterfall`、`intercept` / `declare`、`volatile`
 - **兼容与宿主内部 API**：`hook_get` / `hook_set` / `hook_listener`、T2 ABI / `HostApi` / `PluginDesc`
 
 ## 定位与演进方向

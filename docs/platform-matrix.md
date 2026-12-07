@@ -65,4 +65,4 @@ CI run 记录，只有本地执行记录。
 | T3 ProcessPlugin 停机遵守 Theorem 63（先排空消费者与在飞调用再停 worker） | 通过 | 待验证 | 待验证 | 待验证 | `crates/process/tests/t3_carrier_contract.rs` |
 | 流的正常 close、消费端放弃与提供者失败为三个互斥终态（含 fail_after_drain 保帧） | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/stream.rs` |
 | 宿主鉴权钩子仅由宿主控制面安装，插件句柄无法覆盖或清空 | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/call_auth.rs` |
-| 强类型 Client 最短路径默认经完整治理管线且 T1 与 T3 载体语义等价 | 通过 | 待验证 | 待验证 | 待验证 | `crates/sdk/tests/mental_model_contract.rs` / `examples/modular-service-host/tests/carrier_equivalence.rs` |
+| 强类型 Client 最短路径默认经完整治理管线且 T1 与 T3 载体语义等价（已验证核心矩阵） | 通过 | 待验证 | 待验证 | 待验证 | `crates/sdk/tests/mental_model_contract.rs` / `examples/modular-service-host/tests/carrier_equivalence.rs` |

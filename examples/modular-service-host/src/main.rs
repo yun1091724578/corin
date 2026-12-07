@@ -1,5 +1,7 @@
-use cordis_core::{App, CallOptions};
-use modular_service_host::{compute_process_plugin, GatewayPlugin, KvPlugin, PolicyPlugin};
+use cordis_core::App;
+use modular_service_host::{
+    compute_process_plugin, GatewayContractClient, GatewayPlugin, KvPlugin, PolicyPlugin,
+};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -28,17 +30,14 @@ async fn main() {
         .await
         .expect("gateway");
 
-    let reply = app
-        .root
-        .call_iface_with(
-            "gateway@1",
-            1,
-            "handle",
-            json!(["req-1", "greeting", "hello modular host"]),
-            CallOptions::new(),
+    let reply = GatewayContractClient::new(&app.root)
+        .handle(
+            "req-1".into(),
+            "greeting".into(),
+            "hello modular host".into(),
         )
         .await
         .expect("gateway@1::handle");
-    println!("gateway reply: {reply}");
+    println!("gateway reply: {reply:?}");
     app.close().await;
 }

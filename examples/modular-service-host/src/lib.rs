@@ -22,7 +22,7 @@ pub mod carrier_equiv_contract;
 // 1. T1 `kv@1` service
 // ============================================================================
 
-#[cordis::service(name = "kv", version = 1, trace_native_calls = true)]
+#[cordis::service(name = "kv", version = 1, envelope = "object")]
 pub trait KvContract {
     async fn put(
         &self,
@@ -101,7 +101,7 @@ impl Plugin for KvPlugin {
 // 2. T1 `policy@1` service with `volatile_paths` hot-update
 // ============================================================================
 
-#[cordis::service(name = "policy", version = 1, trace_native_calls = true)]
+#[cordis::service(name = "policy", version = 1, envelope = "object")]
 pub trait PolicyContract {
     async fn check(
         &self,
@@ -213,8 +213,36 @@ impl Plugin for PolicyPlugin {
 }
 
 // ============================================================================
-// 3. T3 `compute@1` plugin factory (`rust-cordis-process` + `MethodIoSchema`)
+// 3. T3 `compute@1` contract & plugin factory (`rust-cordis-process` + `MethodIoSchema`)
 // ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComputeReply {
+    pub transformed: String,
+    pub len: usize,
+}
+
+#[cordis::service(name = "compute", version = 1, envelope = "object")]
+pub trait ComputeContract {
+    async fn transform(&self, text: String) -> std::result::Result<ComputeReply, ErrorPayload>;
+    async fn crash(&self) -> std::result::Result<(), ErrorPayload>;
+}
+
+#[derive(Default)]
+pub struct ComputeImpl;
+
+#[cordis::service_impl]
+impl ComputeContract for ComputeImpl {
+    async fn transform(&self, text: String) -> std::result::Result<ComputeReply, ErrorPayload> {
+        let transformed = text.to_ascii_uppercase();
+        let len = transformed.len();
+        Ok(ComputeReply { transformed, len })
+    }
+
+    async fn crash(&self) -> std::result::Result<(), ErrorPayload> {
+        std::process::exit(42);
+    }
+}
 
 pub fn compute_process_plugin(worker_path: PathBuf) -> ProcessPlugin {
     let cwd = worker_path
@@ -262,7 +290,7 @@ pub struct GatewayReply {
     pub len: usize,
 }
 
-#[cordis::service(name = "gateway", version = 1, trace_native_calls = true)]
+#[cordis::service(name = "gateway", version = 1, envelope = "object")]
 pub trait GatewayContract {
     async fn handle(
         &self,
@@ -289,46 +317,33 @@ impl GatewayContract for GatewayService {
         let ctx = self.ctx.clone();
         let cancel = call_ctx.cancel().clone();
         scope_correlation(req_id, async move {
-            ctx.call_iface_with(
-                "policy@1",
-                1,
-                "check",
-                json!([text.len()]),
-                CallOptions::new().with_cancel(cancel.clone()),
-            )
-            .await
-            .map_err(|e| ErrorPayload::new(e.to_string()).with_code("gateway.policy_failed"))?;
+            let opts = CallOptions::new().with_cancel(cancel);
 
-            let computed = ctx
-                .call_iface_with(
-                    "compute@1",
-                    1,
-                    "transform",
-                    json!({ "text": text }),
-                    CallOptions::new().with_cancel(cancel.clone()),
-                )
+            PolicyContractClient::new(&ctx)
+                .with_options(opts.clone())
+                .check(text.len())
+                .await
+                .map_err(|e| ErrorPayload::new(e.to_string()).with_code("gateway.policy_failed"))?;
+
+            let computed = ComputeContractClient::new(&ctx)
+                .with_options(opts.clone())
+                .transform(text)
                 .await
                 .map_err(|e| {
                     ErrorPayload::new(e.to_string()).with_code("gateway.compute_failed")
                 })?;
 
-            let stored = computed["transformed"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
-            let len = computed["len"].as_u64().unwrap_or(0) as usize;
+            KvContractClient::new(&ctx)
+                .with_options(opts)
+                .put(key.clone(), computed.transformed.clone())
+                .await
+                .map_err(|e| ErrorPayload::new(e.to_string()).with_code("gateway.kv_failed"))?;
 
-            ctx.call_iface_with(
-                "kv@1",
-                1,
-                "put",
-                json!([key, stored]),
-                CallOptions::new().with_cancel(cancel),
-            )
-            .await
-            .map_err(|e| ErrorPayload::new(e.to_string()).with_code("gateway.kv_failed"))?;
-
-            Ok(GatewayReply { key, stored, len })
+            Ok(GatewayReply {
+                key,
+                stored: computed.transformed,
+                len: computed.len,
+            })
         })
         .await
     }

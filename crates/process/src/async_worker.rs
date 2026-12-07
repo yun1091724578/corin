@@ -1063,6 +1063,23 @@ pub async fn serve_extern_service(
     run_async_stdio_worker_with_config(ExternServiceWorkerAdapter::new(service), config).await
 }
 
+/// Serve any `#[cordis::service]` contract implementation over `stdin`/`stdout` as a concurrent T3 worker.
+///
+/// First-class Tier-3 entrypoint: pass `<Trait>Service` and `Arc<Impl>` directly, e.g.
+/// `serve_service(GreeterService, Arc::new(GreeterImpl), AsyncWorkerConfig::default()).await`.
+#[cfg(feature = "host")]
+pub async fn serve_service<S, T>(
+    _contract: S,
+    service: Arc<T>,
+    config: AsyncWorkerConfig,
+) -> io::Result<()>
+where
+    T: Send + Sync + 'static,
+    S: cordis_core::ServiceContract<T>,
+{
+    serve_extern_service(S::build_service(service), config).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

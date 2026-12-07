@@ -1541,13 +1541,14 @@ impl Context {
                                 g.settle(crate::trace::Outcome::Err("host_panic".into()));
                             }
                         }
-                        let err = crate::StreamError::new(
-                            crate::StreamErrorKind::TaskAborted,
-                            format!(
-                                "流式服务同步入口执行 panic: {}",
-                                crate::panic_message(&*payload)
-                            ),
-                        );
+                        let err = crate::ErrorPayload::new(format!(
+                            "流式服务同步入口执行 panic: {}",
+                            crate::panic_message(&*payload)
+                        ))
+                        .with_code("host_panic")
+                        .with_category("internal")
+                        .with_certainty("unknown")
+                        .with_retry("never");
                         sink.fail_error(err);
                         std::panic::resume_unwind(payload);
                     }
@@ -1583,13 +1584,14 @@ impl Context {
                         g.settle(crate::trace::Outcome::Err("host_panic".into()));
                     }
                 }
-                let err = crate::StreamError::new(
-                    crate::StreamErrorKind::TaskAborted,
-                    format!(
-                        "流式服务同步前缀执行 panic: {}",
-                        crate::panic_message(&*payload)
-                    ),
-                );
+                let err = crate::ErrorPayload::new(format!(
+                    "流式服务同步前缀执行 panic: {}",
+                    crate::panic_message(&*payload)
+                ))
+                .with_code("host_panic")
+                .with_category("internal")
+                .with_certainty("unknown")
+                .with_retry("never");
                 sink.fail_error(err);
                 std::panic::resume_unwind(payload);
             }
@@ -1709,18 +1711,30 @@ impl Context {
                     impl Drop for StreamTaskPanicGuard {
                         fn drop(&mut self) {
                             if !self.settled {
-                                let err = crate::StreamError::new(
-                                    crate::StreamErrorKind::TaskAborted,
-                                    "流式服务执行异常终止（panic 或任务被中止）",
-                                );
-                                let trace_code: Box<str> = if std::thread::panicking() {
-                                    "host_panic".into()
+                                if std::thread::panicking() {
+                                    self.settle_guard(crate::trace::Outcome::Err(
+                                        "host_panic".into(),
+                                    ));
+                                    if !self.sink.is_finished() {
+                                        self.sink.fail_error(
+                                            crate::ErrorPayload::new("流式服务提供者执行 panic")
+                                                .with_code("host_panic")
+                                                .with_category("internal")
+                                                .with_certainty("unknown")
+                                                .with_retry("never"),
+                                        );
+                                    }
                                 } else {
-                                    err.code().into()
-                                };
-                                self.settle_guard(crate::trace::Outcome::Err(trace_code));
-                                if !self.sink.is_finished() {
-                                    self.sink.fail_error(err);
+                                    let err = crate::StreamError::new(
+                                        crate::StreamErrorKind::TaskAborted,
+                                        "流式服务执行异常终止（任务被中止）",
+                                    );
+                                    self.settle_guard(crate::trace::Outcome::Err(
+                                        err.code().into(),
+                                    ));
+                                    if !self.sink.is_finished() {
+                                        self.sink.fail_error(err);
+                                    }
                                 }
                             }
                         }
@@ -1946,7 +1960,7 @@ impl Context {
             .filter(|token| !token.is_cancelled());
         let in_flight_guard = InFlightCallGuard::new(
             iface
-                .trace_native_calls()
+                .track_in_flight_calls()
                 .then_some(callee_fiber.clone())
                 .flatten(),
         );

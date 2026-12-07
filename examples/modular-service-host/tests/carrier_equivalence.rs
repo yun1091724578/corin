@@ -86,7 +86,8 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         "{label}"
     );
 
-    // 2. Structured ErrorPayload preservation (code, category, certainty, retry, detail)
+    // 2. Structured ErrorPayload preservation (code, category, certainty, retry, detail) + TraceRecord
+    let before_err_tr = traces.lock().unwrap().len();
     let err = client.echo("fail".into()).await.unwrap_err();
     let payload = to_error_payload(err.as_ref());
     assert_eq!(payload.code, "equiv.business_fail", "{label}");
@@ -94,8 +95,43 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
     assert_eq!(payload.certainty, "not_executed", "{label}");
     assert_eq!(payload.retry, "never", "{label}");
     assert_eq!(payload.detail, json!({ "reason": "bad_input" }), "{label}");
+    {
+        let list = traces.lock().unwrap();
+        let rec = list[before_err_tr..]
+            .iter()
+            .find(|r| r.name.as_ref() == "equiv@1.echo")
+            .expect("business error trace");
+        assert_eq!(
+            rec.outcome,
+            Outcome::Err("equiv.business_fail".into()),
+            "{label}"
+        );
+    }
 
-    // 3. Cooperative cancellation in-flight
+    // 3. Pre-dispatch cancellation (already-cancelled CancelToken)
+    let before_pre_cancel_tr = traces.lock().unwrap().len();
+    let pre_cancel = CancelToken::new();
+    pre_cancel.cancel();
+    let pre_cancel_err = EquivContractClient::new(&app.root)
+        .with_options(CallOptions::new().with_cancel(pre_cancel))
+        .slow_wait()
+        .await
+        .unwrap_err();
+    let pre_cancel_payload = to_error_payload(pre_cancel_err.as_ref());
+    assert_eq!(pre_cancel_payload.code, "host_cancel", "{label}");
+    assert_eq!(pre_cancel_payload.category, "cancel", "{label}");
+    assert_eq!(pre_cancel_payload.certainty, "not_executed", "{label}");
+    {
+        let list = traces.lock().unwrap();
+        let rec = list[before_pre_cancel_tr..]
+            .iter()
+            .find(|r| r.name.as_ref() == "equiv@1.slow_wait")
+            .expect("pre-dispatch cancel trace");
+        assert_eq!(rec.outcome, Outcome::Err("host_cancel".into()), "{label}");
+    }
+
+    // 4. Cooperative cancellation in-flight (full ErrorPayload fields + TraceRecord)
+    let before_cancel_tr = traces.lock().unwrap().len();
     let cancel = CancelToken::new();
     let cancel_trigger = cancel.clone();
     tokio::spawn(async move {
@@ -107,13 +143,70 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         .slow_wait()
         .await
         .unwrap_err();
+    let cancel_payload = to_error_payload(cancel_err.as_ref());
+    assert_eq!(cancel_payload.code, "host_cancel", "{label}");
+    assert_eq!(cancel_payload.category, "cancel", "{label}");
+    assert_eq!(cancel_payload.certainty, "unknown", "{label}");
+    assert_eq!(cancel_payload.retry, "unknown", "{label}");
+    {
+        let list = traces.lock().unwrap();
+        let rec = list[before_cancel_tr..]
+            .iter()
+            .find(|r| r.name.as_ref() == "equiv@1.slow_wait")
+            .expect("in-flight cancel trace");
+        assert_eq!(rec.outcome, Outcome::Err("host_cancel".into()), "{label}");
+    }
+
+    // 5. Deadline / timeout via CallOptions
+    let before_timeout_tr = traces.lock().unwrap().len();
+    let timeout_err = EquivContractClient::new(&app.root)
+        .with_options(CallOptions::new().with_timeout(Duration::from_millis(60)))
+        .slow_wait()
+        .await
+        .unwrap_err();
+    let timeout_payload = to_error_payload(timeout_err.as_ref());
+    assert_eq!(timeout_payload.code, "host.timeout", "{label}");
+    assert_eq!(timeout_payload.category, "timeout", "{label}");
+    assert_eq!(timeout_payload.certainty, "unknown", "{label}");
+    assert_eq!(timeout_payload.retry, "safe", "{label}");
+    {
+        let list = traces.lock().unwrap();
+        let rec = list[before_timeout_tr..]
+            .iter()
+            .find(|r| r.name.as_ref() == "equiv@1.slow_wait")
+            .expect("timeout trace");
+        assert_eq!(rec.outcome, Outcome::Err("host.timeout".into()), "{label}");
+    }
     assert_eq!(
-        to_error_payload(cancel_err.as_ref()).category,
-        "cancel",
+        client.echo("after-timeout".into()).await.unwrap(),
+        "echo:after-timeout",
         "{label}"
     );
 
-    // 4. Clean stream close -> all chunks + EOF + TraceRecord Outcome::Ok (not cancelled!)
+    // 6. Concurrent multiplexing: fast call completes while slow_wait is in flight
+    let conc_cancel = CancelToken::new();
+    let conc_trigger = conc_cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        conc_trigger.cancel();
+    });
+    let conc_started = std::time::Instant::now();
+    let slow_client = EquivContractClient::new(&app.root)
+        .with_options(CallOptions::new().with_cancel(conc_cancel));
+    let (slow_res, fast_res) =
+        tokio::join!(slow_client.slow_wait(), client.echo("concurrent".into()));
+    assert_eq!(
+        to_error_payload(slow_res.unwrap_err().as_ref()).code,
+        "host_cancel",
+        "{label}"
+    );
+    assert_eq!(fast_res.unwrap(), "echo:concurrent", "{label}");
+    assert!(
+        conc_started.elapsed() < Duration::from_secs(1),
+        "{label}: concurrent calls must not serialize behind slow_wait"
+    );
+
+    // 7. Clean stream close -> all chunks + EOF + TraceRecord Outcome::Ok (not cancelled!)
     let before_stream = traces.lock().unwrap().len();
     let mut stream = client.count_stream(3, false).unwrap();
     let mut chunks = Vec::new();
@@ -126,14 +219,20 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         vec![Value::from(1), Value::from(2), Value::from(3)],
         "{label}"
     );
-    let stream_rec = traces.lock().unwrap()[before_stream].clone();
-    assert_eq!(
-        stream_rec.outcome,
-        Outcome::Ok,
-        "{label}: clean close must record Outcome::Ok"
-    );
+    {
+        let list = traces.lock().unwrap();
+        let stream_rec = list[before_stream..]
+            .iter()
+            .find(|r| r.name.as_ref() == "equiv@1.count_stream")
+            .expect("clean stream trace");
+        assert_eq!(
+            stream_rec.outcome,
+            Outcome::Ok,
+            "{label}: clean close must record Outcome::Ok"
+        );
+    }
 
-    // 5. Consumer mid-stream abandon (drop AsyncStream early) leaves carrier healthy
+    // 8. Consumer mid-stream abandon (drop AsyncStream early) leaves carrier healthy
     {
         let mut abandoned = client.count_stream(5, false).unwrap();
         let first = abandoned.next().await.unwrap();
@@ -145,7 +244,8 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         "{label}"
     );
 
-    // 6. Stream fail_after_drain preserves buffered chunks before delivering ErrorPayload
+    // 9. Stream fail_after_drain preserves buffered chunks before delivering ErrorPayload + TraceRecord
+    let before_fail_stream = traces.lock().unwrap().len();
     let mut failing = client.count_stream(2, true).unwrap();
     let mut seen = Vec::new();
     let mut trailing_err = None;
@@ -166,9 +266,25 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
     );
     let err_payload = to_error_payload(trailing_err.expect("trailing stream error").as_ref());
     assert_eq!(err_payload.code, "equiv.stream_fail", "{label}");
+    assert_eq!(err_payload.category, "business", "{label}");
+    assert_eq!(err_payload.certainty, "reported", "{label}");
+    assert_eq!(err_payload.retry, "never", "{label}");
     assert_eq!(err_payload.detail, json!({ "emitted": 2 }), "{label}");
+    {
+        let list = traces.lock().unwrap();
+        let rec = list[before_fail_stream..]
+            .iter()
+            .find(|r| r.name.as_ref() == "equiv@1.count_stream")
+            .expect("fail_after_drain trace");
+        assert_eq!(
+            rec.outcome,
+            Outcome::Err("equiv.stream_fail".into()),
+            "{label}"
+        );
+    }
 
-    // 7. Stream producer panic surfaces Err (never silent Ok(None) EOF) on both T1 and T3
+    // 10. Stream producer panic surfaces identical host_panic ErrorPayload + TraceRecord on T1 and T3
+    let before_panic_stream = traces.lock().unwrap().len();
     let mut panicking = client.panic_stream().unwrap();
     let mut panic_err = None;
     loop {
@@ -181,19 +297,44 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
             }
         }
     }
-    assert!(
-        panic_err.is_some(),
-        "{label}: stream provider panic must surface Err, never silent EOF"
+    let panic_payload = to_error_payload(
+        panic_err
+            .expect("stream provider panic must surface Err, never silent EOF")
+            .as_ref(),
     );
+    assert_eq!(panic_payload.code, "host_panic", "{label}");
+    assert_eq!(panic_payload.category, "internal", "{label}");
+    assert_eq!(panic_payload.certainty, "unknown", "{label}");
+    assert_eq!(panic_payload.retry, "never", "{label}");
+    {
+        let list = traces.lock().unwrap();
+        let rec = list[before_panic_stream..]
+            .iter()
+            .find(|r| r.name.as_ref() == "equiv@1.panic_stream")
+            .expect("panic stream trace");
+        assert_eq!(rec.outcome, Outcome::Err("host_panic".into()), "{label}");
+    }
 
-    // 8. Auth hook denies both T1 and T3 identically
+    // 11. Auth hook denies both T1 and T3 identically
+    let before_auth = traces.lock().unwrap().len();
     app.set_call_auth_hook(Some(Arc::new(|_caller, _svc, _m| Err("denied".into()))));
     let auth_err = client.echo("blocked".into()).await.unwrap_err();
-    assert_eq!(
-        to_error_payload(auth_err.as_ref()).category,
-        "authorization",
-        "{label}"
-    );
+    let auth_payload = to_error_payload(auth_err.as_ref());
+    assert_eq!(auth_payload.code, "host_unauthorized", "{label}");
+    assert_eq!(auth_payload.category, "authorization", "{label}");
+    assert_eq!(auth_payload.certainty, "not_executed", "{label}");
+    {
+        let list = traces.lock().unwrap();
+        let rec = list[before_auth..]
+            .iter()
+            .find(|r| r.name.as_ref() == "equiv@1.echo")
+            .expect("auth deny trace");
+        assert_eq!(
+            rec.outcome,
+            Outcome::Err("host_unauthorized".into()),
+            "{label}"
+        );
+    }
     app.set_call_auth_hook(None);
     interceptor.run().await;
 }

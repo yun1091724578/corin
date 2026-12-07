@@ -20,7 +20,7 @@
 1. **插件由 Fiber 托管**  
    `apply` 建资源，`effect` 登记释放，卸载按 LIFO 逆序排空；`spawn_scoped` 不逃逸当前装载代次。  
    - **正常关闭唯一路径**：必须显式调用 `app.close().await` / `app.close_with_report(...)`（保证异步 `effect`、消费者排空与 T3 优雅停机完成）。  
-   - **意外 `drop(app)` 兜底边界**：仅承诺**不构成强引用环泄漏 + 同步触发所有 `CancelToken` + 非阻塞终止子进程**，明确不承诺异步 `effect` 收尾。
+   - **意外 `drop(app)` 兜底边界**：仅承诺**不构成强引用环泄漏 + 同步触发所有 `CancelToken` + 非阻塞终止子进程**，不执行任何 `effect` disposer（包括异步与 `Disposable::sync`）。
 2. **跨服务调用默认走 Client**  
    同一个强类型 `<Trait>Client::new(&ctx)` 在 T1 与 T3 上可观察语义一致，并默认经过鉴权（`CallAuthHook`）、拦截（`CallInterceptor`）、追踪（`TraceSink`）与协作取消（`CallOptions`）。  
    - **禁止 T1 Client 偷走直调快路径**：性能优化留在管线内部，不得改变 T1/T3 的可观察治理语义。  
@@ -38,8 +38,8 @@
 
 | 层级 | 包含原语 | 适用场景 |
 |---|---|---|
-| **一线 API（默认唯一路径）** | `App` / `Ctx` / `Fiber`、`Plugin` / `effect` / `spawn_scoped`、`#[cordis::service]` + `<Trait>Client`、`CallOptions` / `ErrorPayload` / `CancelToken`、`ProcessPlugin` / `WorkerSpec` / `serve_extern_service` | 90% 业务插件与 T1/T3 服务装配 |
-| **高级 API（显式理由）** | `<Trait>Service::local_direct`、`ExternService` / `Dyn` / `Iface`、`emit`/`parallel`/`serial`/`bail`/`waterfall`、`intercept`/`declare`、`volatile` | 同进程显式直调旁路、多会话广播、热配置推送 |
+| **一线 API（默认唯一路径）** | `App` / `Ctx` / `Fiber`、`Plugin` / `effect` / `spawn_scoped`、`#[cordis::service]` + `<Trait>Client`、`CallOptions` / `ErrorPayload` / `CancelToken`、`ProcessPlugin` / `WorkerSpec` / `serve_service` | 90% 业务插件与 T1/T3 服务装配 |
+| **高级 API（显式理由）** | `<Trait>Service::local_direct`、`ExternService` / `serve_extern_service` / `Dyn` / `Iface`、`emit`/`parallel`/`serial`/`bail`/`waterfall`、`intercept`/`declare`、`volatile` | 同进程显式直调旁路、多会话广播、热配置推送 |
 | **兼容与宿主内部 API** | `hook_get`/`hook_set`/`hook_listener`、T2 ABI / `HostApi` / `PluginDesc`、冻结 `cdylib` HMR 入口 | 宿主基础设施与历史 T2 兼容 |
 
 ---

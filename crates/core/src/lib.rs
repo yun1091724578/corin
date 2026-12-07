@@ -36,7 +36,7 @@ pub use context::{
 };
 pub use dyn_value::{
     group, panic_message, BoxFuture, Config, Disposable, Dyn, Error, ExternService, ExternValue,
-    IfaceRef, IfaceVersionMismatch, Result, ServiceFuture,
+    IfaceRef, IfaceVersionMismatch, Result, ServiceContract, ServiceFuture,
 };
 pub use error::{classify_error_code, to_error_payload, ErrorPayload};
 pub use event::{is_bailed, Args, Call, Filter, Handler, Mode, Next, Ret};
@@ -138,6 +138,14 @@ impl App {
     }
 
     /// 安装或清除宿主管理的方法调用授权钩子（作用于本 `App` 上的 `call_iface` 与 `call_iface_stream`）。
+    ///
+    /// 插件持有的 `Ctx` / `Store` 无法直接调用或清空授权钩子：
+    ///
+    /// ```compile_fail
+    /// use cordis_core::App;
+    /// let app = App::new();
+    /// app.root.store.set_call_auth_hook(None);
+    /// ```
     pub fn set_call_auth_hook(&self, hook: Option<crate::CallAuthHook>) {
         self.store.set_call_auth_hook(hook);
     }
