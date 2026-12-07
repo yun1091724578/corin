@@ -7,7 +7,9 @@
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+#[cfg(windows)]
+use std::process::Stdio;
+use std::process::{Child, Command, ExitStatus};
 #[cfg(unix)]
 use std::time::Duration;
 
@@ -248,10 +250,12 @@ impl ManagedChild {
     /// Wrap a freshly spawned `Child` with a Windows Job Object enforcing `limits` and optional
     /// Win32 `JOB_OBJECT_UILIMIT_ALL` UI isolation. Returns `(managed, ui_applied)`.
     pub fn attach_with_ui_restrictions(
-        mut child: Child,
+        child: Child,
         limits: JobLimits,
         deny_ui_access: bool,
     ) -> io::Result<(Self, bool)> {
+        #[cfg(windows)]
+        let mut child = child;
         #[cfg(windows)]
         let (job, ui_applied) = match WinJobHandle::create(limits) {
             Ok(j) => {
@@ -627,6 +631,7 @@ pub fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Stdio;
 
     #[cfg(windows)]
     #[test]

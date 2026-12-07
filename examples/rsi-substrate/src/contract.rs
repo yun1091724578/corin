@@ -365,9 +365,16 @@ mod tests {
             .unwrap();
         }
 
+        let shutdown = pool.shutdown.clone();
         let t0 = Instant::now();
+        let dropper = std::thread::spawn(move || drop(pool));
+        while !shutdown.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        // 只有在 Drop 已经发布 shutdown 后才释放当前任务；否则 worker 可能在
+        // Drop 之前合法地取走下一项，测试会把这一既有竞态误报成回归。
         release.wait();
-        drop(pool);
+        dropper.join().unwrap();
         assert!(
             t0.elapsed() < Duration::from_secs(1),
             "SolverPool::drop 不得耗尽队列里积压的慢任务（elapsed={:?}, executed={}）",

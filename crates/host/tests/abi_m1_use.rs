@@ -495,7 +495,10 @@ async fn abi_dispose_self_marks_the_loader_row_disabled_and_persists() {
     until("loader 行摘除 + 落盘 + OP_DISPOSE", || {
         let row_gone = state.mounted_labels().is_empty();
         let disposed = T8.lock().unwrap().iter().any(|entry| entry == "dispose");
-        row_gone && disposed
+        let persisted = std::fs::read_to_string(&config_path)
+            .map(|text| text.contains("disabled: true"))
+            .unwrap_or(false);
+        row_gone && disposed && persisted
     })
     .await;
 
