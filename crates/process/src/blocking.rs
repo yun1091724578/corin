@@ -50,6 +50,9 @@ where
         joined = &mut handle => joined.map_err(|e| {
             BlockingError::Failed(format!("blocking I/O task panicked or aborted: {e}"))
         }),
-        _ = cancel.cancelled() => Err(BlockingError::CancelledInFlight("blocking operation cancelled".to_string())),
+        _ = cancel.cancelled() => {
+            handle.abort();
+            Err(BlockingError::CancelledInFlight("blocking operation cancelled".to_string()))
+        }
     }
 }

@@ -65,8 +65,8 @@ pub use trace::{
     Outcome, ScopedCallSpan, ScopedCorrelation, TraceRecord, TraceSink,
 };
 pub use volatile::{
-    declare_volatile, equal_except_volatile, path_value, split_path, validate_volatile_paths,
-    values_at, without_volatile, VolatileRef, VolatileValues,
+    declare_volatile, diff_volatile_values, equal_except_volatile, path_value, split_path,
+    validate_volatile_paths, values_at, without_volatile, VolatileRef, VolatileValues,
 };
 
 use std::sync::Arc;
@@ -136,6 +136,16 @@ impl App {
     /// 已经在飞的调用不会补记。
     pub fn set_trace_sink(&self, sink: Arc<dyn crate::TraceSink>) -> bool {
         self.store.install_trace_sink(sink)
+    }
+
+    /// 安装或清除宿主管理的方法调用授权钩子（作用于本 `App` 上的 `call_iface` 与 `call_iface_stream`）。
+    pub fn set_call_auth_hook(&self, hook: Option<crate::CallAuthHook>) {
+        self.store.set_call_auth_hook(hook);
+    }
+
+    /// 叠加式追加宿主方法调用授权钩子，返回可逆 [`Disposable`]；所有已安装钩子均须放行。
+    pub fn add_call_auth_hook(&self, hook: crate::CallAuthHook) -> crate::Disposable {
+        self.store.add_call_auth_hook(hook)
     }
 
     /// 注册宿主级 Fail-Closed 调用拦截器（ADR 0014 平面二）。

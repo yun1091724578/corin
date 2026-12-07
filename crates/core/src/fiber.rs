@@ -601,12 +601,14 @@ thread_local! {
 
 struct ExecutionFrameGuard {
     prev_len: usize,
+    _not_send: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 impl Drop for ExecutionFrameGuard {
     fn drop(&mut self) {
-        CURRENT_EXECUTION_FIBERS.with(|cell| {
-            cell.borrow_mut().truncate(self.prev_len);
+        let prev_len = self.prev_len;
+        let _ = CURRENT_EXECUTION_FIBERS.try_with(|cell| {
+            cell.borrow_mut().truncate(prev_len);
         });
     }
 }
@@ -618,7 +620,10 @@ fn enter_execution_fiber(owner: Weak<Fiber>) -> ExecutionFrameGuard {
         stack.push(owner);
         len
     });
-    ExecutionFrameGuard { prev_len }
+    ExecutionFrameGuard {
+        prev_len,
+        _not_send: std::marker::PhantomData,
+    }
 }
 
 fn enter_execution_fibers(owners: &[Weak<Fiber>]) -> ExecutionFrameGuard {
@@ -628,7 +633,10 @@ fn enter_execution_fibers(owners: &[Weak<Fiber>]) -> ExecutionFrameGuard {
         stack.extend(owners.iter().cloned());
         len
     });
-    ExecutionFrameGuard { prev_len }
+    ExecutionFrameGuard {
+        prev_len,
+        _not_send: std::marker::PhantomData,
+    }
 }
 
 pub(crate) fn snapshot_execution_fibers() -> Vec<Weak<Fiber>> {
@@ -641,6 +649,7 @@ pub(crate) struct ExecutionFrameFuture<F> {
     fibers: Vec<Weak<Fiber>>,
     caller_uid: Option<u64>,
     correlation_id: Option<Arc<str>>,
+    call_span_id: u64,
     inner: F,
 }
 
@@ -650,20 +659,23 @@ impl<F> ExecutionFrameFuture<F> {
             fibers: vec![fiber],
             caller_uid: None,
             correlation_id: None,
+            call_span_id: 0,
             inner,
         }
     }
 
-    pub(crate) fn inherited(
+    pub(crate) fn inherited_with_span(
         fibers: Vec<Weak<Fiber>>,
         caller_uid: u64,
         correlation_id: Option<Arc<str>>,
+        call_span_id: u64,
         inner: F,
     ) -> Self {
         Self {
             fibers,
             caller_uid: (caller_uid != 0).then_some(caller_uid),
             correlation_id,
+            call_span_id,
             inner,
         }
     }
@@ -680,6 +692,8 @@ impl<F: std::future::Future + Unpin> std::future::Future for ExecutionFrameFutur
             .correlation_id
             .as_ref()
             .map(|cid| crate::trace::enter_correlation(Some(cid.clone())));
+        let _span_guard =
+            (this.call_span_id != 0).then(|| crate::trace::enter_call_span(this.call_span_id));
         Pin::new(&mut this.inner).poll(cx)
     }
 }
@@ -721,7 +735,7 @@ fn current_task_waited_by(target: &Arc<Fiber>) -> bool {
             .lock()
             .unwrap()
             .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|((_, k), v)| (k.clone(), v.clone()))
             .collect();
         for (name, dep) in dep_impls {
             if let Some(provider) = dep.fiber.upgrade() {
@@ -903,7 +917,9 @@ pub struct Fiber {
     inject_sealed: AtomicBool,
     pub runtime: Option<Arc<Runtime>>,
     /// 已解析的依赖实现（JS 的 `_store`）。**实时表**，epoch 由它 + `revision` 算出。
-    deps: Mutex<HashMap<Box<str>, Arc<Impl>>>,
+    /// 按 `(RealmId, service_name)` 索引，防止同 fiber 在多隔离域提供同名服务互相覆盖。
+    #[allow(clippy::type_complexity)]
+    deps: Mutex<HashMap<(RealmId, Box<str>), Arc<Impl>>>,
     /// **提交视图**（论文 Table 2 的 ω，JS 的 `fiber.store`）。
     ///
     /// 与 `deps` 的区别是全部要害：`deps` 被 `check_impl` 随时改写、只服务 epoch 计算；
@@ -995,6 +1011,9 @@ pub struct Fiber {
     /// update 收敛通知：`when_updates_settled` 等 active/replay 全部结束。
     updates_settled: tokio::sync::Notify,
     state: AtomicU8,
+    /// 本 fiber 作为服务提供者正在执行中的 `call_iface` / `call_iface_stream` 计数（含 `optional_inject` 消费方）。
+    in_flight_calls: AtomicUsize,
+    in_flight_zero: tokio::sync::Notify,
     /// 收敛循环的单飞锁。
     driver: tokio::sync::Mutex<()>,
 }
@@ -1063,6 +1082,8 @@ impl Fiber {
             replay_gate: tokio::sync::Mutex::new(()),
             updates_settled: tokio::sync::Notify::new(),
             state: AtomicU8::new(FiberState::Active as u8),
+            in_flight_calls: AtomicUsize::new(0),
+            in_flight_zero: tokio::sync::Notify::new(),
             driver: tokio::sync::Mutex::new(()),
         });
         ctx.attach_fiber(&fiber);
@@ -1100,6 +1121,7 @@ impl Fiber {
                 optional_set.insert(name.into_boxed_str());
             }
         }
+        let parent = parent.detach_root_keepalive();
         let ctx = parent.extend_with(parent.intercept.clone(), declare);
         let (dispose_tx, _) = tokio::sync::watch::channel(false);
         let id = store.next_fiber_uid();
@@ -1164,6 +1186,8 @@ impl Fiber {
             replay_gate: tokio::sync::Mutex::new(()),
             updates_settled: tokio::sync::Notify::new(),
             state: AtomicU8::new(FiberState::Pending as u8),
+            in_flight_calls: AtomicUsize::new(0),
+            in_flight_zero: tokio::sync::Notify::new(),
             driver: tokio::sync::Mutex::new(()),
         });
         // 双向绑定：Context 指向 Fiber（语义上由 dispose 打破），Fiber 指向自己的 Context。
@@ -1436,23 +1460,58 @@ impl Fiber {
     /// 返回真正**变化**的路径（值没变的路径不进事件载荷，上游同样只报变化的）。
     /// 调用方（装载器）负责：候选的合法性、前置条件、以及把变化推给 ABI 侧。
     pub fn commit_volatile(self: &Arc<Self>, candidate: Config) -> Vec<String> {
+        if self.state() != FiberState::Active {
+            return Vec::new();
+        }
+        let declared_paths = self
+            .runtime
+            .as_ref()
+            .map(|r| r.plugin.volatile_paths())
+            .unwrap_or_default();
+        let _rb = self.update_rollback.lock().unwrap();
         *self.resolved.lock().unwrap() = candidate.clone();
-        let table: Vec<(String, Arc<crate::VolatileRef>)> = self
-            .volatile
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(path, reference)| (path.to_string(), reference.clone()))
-            .collect();
+        let mut table = self.volatile.lock().unwrap();
         let mut changed = Vec::new();
-        for (path, reference) in table {
-            let Some(value) = crate::path_value(&candidate, &crate::split_path(&path)) else {
-                // 候选里没有这个路径 ⇒ 视作"没有新值可提交"（上游也只收集已存在的引用）。
+        let mut handled: HashSet<String> = HashSet::new();
+
+        for path in &declared_paths {
+            handled.insert(path.clone());
+            let new_val = crate::path_value(&candidate, &crate::split_path(path)).cloned();
+            match (table.get(path.as_str()).cloned(), new_val) {
+                (Some(reference), Some(val)) => {
+                    if reference.get() != val {
+                        reference.commit(val);
+                        changed.push(path.clone());
+                    }
+                }
+                (Some(reference), None) => {
+                    if reference.get() != Config::Null {
+                        reference.commit(Config::Null);
+                        changed.push(path.clone());
+                    }
+                }
+                (None, Some(val)) => {
+                    table.insert(path.clone().into_boxed_str(), crate::VolatileRef::new(val));
+                    changed.push(path.clone());
+                }
+                (None, None) => {}
+            }
+        }
+        for (path_key, reference) in table.iter() {
+            let path = path_key.to_string();
+            if handled.contains(&path) {
                 continue;
-            };
-            if reference.get() != *value {
-                reference.commit(value.clone());
-                changed.push(path);
+            }
+            match crate::path_value(&candidate, &crate::split_path(&path)) {
+                Some(val) if reference.get() != *val => {
+                    reference.commit(val.clone());
+                    changed.push(path);
+                }
+                None if reference.get() != Config::Null => {
+                    reference.commit(Config::Null);
+                    changed.push(path);
+                }
+                _ => {}
             }
         }
         changed
@@ -1531,10 +1590,11 @@ impl Fiber {
         let mut missing: Vec<String> = {
             let inject = self.inject.lock().unwrap();
             let deps = self.deps.lock().unwrap();
+            let realm_for = |name: &str| self.store.realm_of(&ctx, name);
             inject
                 .0
                 .iter()
-                .filter(|(name, _)| !deps.contains_key(name.as_ref()))
+                .filter(|(name, _)| !deps.contains_key(&(realm_for(name), name.clone())))
                 .map(|(name, _)| name.to_string())
                 .collect()
         };
@@ -1718,7 +1778,7 @@ impl Fiber {
         let cycle_blocked = self.cycle_blocked.lock().unwrap().clone();
         {
             let deps = self.deps.lock().unwrap();
-            for (name, impl_) in deps.iter() {
+            for ((_, name), impl_) in deps.iter() {
                 if cycle_blocked.contains(name.as_ref()) {
                     continue;
                 }
@@ -1804,26 +1864,38 @@ impl Fiber {
     // --------------------------------------------------------------- 依赖表
 
     pub fn dep(&self, name: &str) -> Option<Arc<Impl>> {
-        self.deps.lock().unwrap().get(name).cloned()
+        let realm = self
+            .ctx_opt()
+            .map(|ctx| self.store.realm_of(&ctx, name))
+            .unwrap_or_else(|| self.store.default_realm(name));
+        let deps = self.deps.lock().unwrap();
+        deps.get(&(realm, name.into()))
+            .or_else(|| {
+                deps.iter()
+                    .find(|((_, k), _)| k.as_ref() == name)
+                    .map(|(_, v)| v)
+            })
+            .cloned()
     }
 
     pub(crate) fn set_dep(&self, name: Box<str>, impl_: Arc<Impl>) {
+        let realm = impl_.realm;
         let old = {
             let _graph = self.store.dependency_lock.lock().unwrap();
-            self.deps.lock().unwrap().insert(name, impl_)
+            self.deps.lock().unwrap().insert((realm, name), impl_)
         };
         drop(old);
     }
 
-    pub(crate) fn remove_dep(&self, name: &str) {
-        self.remove_dependency(name);
+    pub(crate) fn remove_dep(&self, name: &str, realm: RealmId) {
+        self.remove_dependency(name, realm);
         self.refresh_desired();
     }
 
-    fn remove_dependency(&self, name: &str) {
+    fn remove_dependency(&self, name: &str, realm: RealmId) {
         let removed = {
             let _graph = self.store.dependency_lock.lock().unwrap();
-            self.deps.lock().unwrap().remove(name)
+            self.deps.lock().unwrap().remove(&(realm, name.into()))
         };
         drop(removed);
     }
@@ -1866,9 +1938,11 @@ impl Fiber {
 
     /// 在全局依赖图锁内插入一条依赖边；若会形成环则拒绝。
     pub(crate) fn insert_dependency(&self, name: &str, impl_: Arc<Impl>) -> bool {
+        let realm = impl_.realm;
+        let key: (RealmId, Box<str>) = (realm, name.into());
         let removed = {
             let _graph = self.store.dependency_lock.lock().unwrap();
-            if let Some(existing) = self.deps.lock().unwrap().get(name) {
+            if let Some(existing) = self.deps.lock().unwrap().get(&key) {
                 if Arc::ptr_eq(existing, &impl_) {
                     return true;
                 }
@@ -1877,13 +1951,13 @@ impl Fiber {
                 if !std::ptr::eq(provider.as_ref(), self)
                     && provider.dependency_reaches(std::ptr::from_ref(self))
                 {
-                    let old = self.deps.lock().unwrap().remove(name);
+                    let old = self.deps.lock().unwrap().remove(&key);
                     drop(_graph);
                     drop(old);
                     return false;
                 }
             }
-            self.deps.lock().unwrap().insert(name.into(), impl_)
+            self.deps.lock().unwrap().insert(key, impl_)
         };
         drop(removed);
         true
@@ -1939,8 +2013,8 @@ impl Fiber {
     fn resnapshot(&self) {
         let snapshot = { self.deps.lock().unwrap().clone() };
         let mut view: CommittedView = HashMap::new();
-        for (name, impl_) in snapshot {
-            view.entry(impl_.realm).or_default().insert(name, impl_);
+        for ((realm, name), impl_) in snapshot {
+            view.entry(realm).or_default().insert(name, impl_);
         }
         let old = self.committed.lock().unwrap().replace(view);
         drop(old);
@@ -2085,7 +2159,7 @@ impl Fiber {
                 self.clear_cycle_blocked(name);
             }
         } else {
-            self.remove_dependency(name);
+            self.remove_dependency(name, realm);
             // 注意：这里**不能**清 `cycle_blocked`。卸载等待图仍要跳过被拒绝的
             // 声明，否则会回到“拒绝建边但等待链仍成环”的死锁（见 runtime_cycles）。
             // 代价是提供者消失后诊断可能短暂保留 `cycle`，属于已知的诊断边界。
@@ -2113,13 +2187,25 @@ impl Fiber {
         }
         let inject = self.inject.lock().unwrap();
         let deps = self.deps.lock().unwrap();
+        let ctx = self.ctx_opt();
         let mut hash = self
             .revision
             .load(Ordering::SeqCst)
             .wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut complete = true;
         for (name, _) in inject.0.iter() {
-            match deps.get(name) {
+            let realm = ctx
+                .as_ref()
+                .map(|c| self.store.realm_of(c, name))
+                .unwrap_or_else(|| self.store.default_realm(name));
+            let found = deps.get(&(realm, name.clone())).or_else(|| {
+                if ctx.is_none() {
+                    deps.iter().find(|((_, k), _)| k == name).map(|(_, v)| v)
+                } else {
+                    None
+                }
+            });
+            match found {
                 Some(impl_) => {
                     hash = crate::mix(hash, impl_.provider_uid());
                     hash = crate::mix(hash, crate::fnv(name.as_bytes()));
@@ -2258,6 +2344,65 @@ impl Fiber {
         };
         for token in tokens {
             token.cancel();
+        }
+    }
+
+    pub(crate) fn drain_effects_for_drop(&self) -> Vec<Disposable> {
+        let mut entries = {
+            let mut list = self
+                .disposables
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *list)
+        };
+        let mut out = Vec::with_capacity(entries.len());
+        while let Some(entry) = entries.pop() {
+            if let Some(d) = entry.cell.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                out.push(d);
+            }
+        }
+        out
+    }
+
+    pub(crate) fn clear_deps_for_drop(&self) {
+        let old_deps = std::mem::take(&mut *self.deps.lock().unwrap_or_else(|p| p.into_inner()));
+        let old_committed = self
+            .committed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        let old_hooks = std::mem::take(&mut *self.hooks.lock().unwrap_or_else(|p| p.into_inner()));
+        drop(old_deps);
+        drop(old_committed);
+        drop(old_hooks);
+    }
+
+    pub(crate) fn begin_in_flight_call(&self) {
+        self.in_flight_calls.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn end_in_flight_call(&self) {
+        if self.in_flight_calls.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.in_flight_zero.notify_waiters();
+        }
+    }
+
+    async fn wait_in_flight_calls(&self, deadline: Option<tokio::time::Instant>) {
+        loop {
+            let notified = self.in_flight_zero.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.in_flight_calls.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            match deadline {
+                Some(dl) => {
+                    if tokio::time::timeout_at(dl, notified).await.is_err() {
+                        return;
+                    }
+                }
+                None => notified.await,
+            }
         }
     }
 
@@ -3106,6 +3251,7 @@ impl Fiber {
         self.dispose_native_tasks(drain_budget, drain_deadline)
             .await;
         self.wait_for_dependents(drain_budget, drain_deadline).await;
+        self.wait_in_flight_calls(drain_deadline).await;
         if self.is_disposed() {
             self.dispose_effects().await;
             self.wait_effect_background_cleanups().await;
@@ -3353,6 +3499,8 @@ impl Fiber {
         if self.runtime.is_none() {
             return Err("cannot restart root fiber".into());
         }
+        let old_err = self.error.lock().unwrap().take();
+        drop(old_err);
         self.revision.fetch_add(1, Ordering::SeqCst);
         self.refresh_desired();
         match self.settle_inner().await {
@@ -3375,9 +3523,70 @@ impl Fiber {
         }
     }
 
-    /// 更新配置（历史入口：不关心是否被否决，被否决也算成功）。
+    /// 重载本 fiber 并等待所有直接受影响的服务依赖方也收敛完成。
+    pub async fn restart_and_settle(self: &Arc<Self>) -> Result<()> {
+        let dependents = self.store.direct_dependents_of(self);
+        let res = self.restart().await;
+        let post_dependents = self.store.direct_dependents_of(self);
+        let mut seen = HashSet::new();
+        for dep in dependents.into_iter().chain(post_dependents) {
+            if seen.insert(dep.fiber_id()) && !dep.is_disposed() {
+                dep.settle().await;
+            }
+        }
+        res
+    }
+
+    /// 尝试执行 volatile-only 原地热更新：若本 fiber 处于 `Active`、声明了合法的 `volatile_paths`
+    /// 且除 volatile 路径外配置无变化，则直接回调 `apply_volatile` 并更新 `VolatileRef` 而不重启。
+    /// 返回 `Ok(Some(changed))` 表示已原地提交；`Ok(None)` 表示需走常规重启。
+    pub async fn try_update_volatile(
+        self: &Arc<Self>,
+        config: &Config,
+    ) -> Result<Option<Vec<String>>> {
+        if self.is_disposed() || self.state() != FiberState::Active {
+            return Ok(None);
+        }
+        let Some(runtime) = self.runtime.clone() else {
+            return Ok(None);
+        };
+        let volatile_paths = runtime.plugin.volatile_paths();
+        if volatile_paths.is_empty() || crate::validate_volatile_paths(&volatile_paths).is_err() {
+            return Ok(None);
+        }
+        let epoch_before = self.running_epoch();
+        let candidate = self.resolve_raw(config).await?;
+        let _commit = self.commit_gate.lock().await;
+        if self.state() != FiberState::Active || self.running_epoch() != epoch_before {
+            return Ok(None);
+        }
+        let Some(ctx) = self.ctx_opt() else {
+            return Ok(None);
+        };
+        let old_resolved = self.resolved.lock().unwrap().clone();
+        let segments: Vec<Vec<String>> = volatile_paths
+            .iter()
+            .map(|p| crate::split_path(p))
+            .collect();
+        if !crate::equal_except_volatile(&old_resolved, &candidate, &segments) {
+            return Ok(None);
+        }
+        let values =
+            crate::volatile::diff_volatile_values(&old_resolved, &candidate, &volatile_paths);
+        runtime.plugin.apply_volatile(&ctx, &values)?;
+        self.set_raw_config(config.clone());
+        let changed = self.commit_volatile(candidate);
+        self.store.fire_commit(self, config, false);
+        self.store.fire_commit_async(self, config, false).await;
+        Ok(Some(changed))
+    }
+
+    /// 更新配置（历史入口：不关心是否被否决，被否决也算成功；volatile-only 变更优先原地提交不重启）。
     /// 需要区分"重启了"与"被否决"时用 [`Fiber::update_with`]。
     pub async fn update(self: &Arc<Self>, config: Config) -> Result<()> {
+        if self.try_update_volatile(&config).await?.is_some() {
+            return Ok(());
+        }
         self.update_with(config, false).await.map(|_| ())
     }
 
@@ -3564,7 +3773,7 @@ impl Fiber {
             let tail: BoxFuture<Ret> = Box::pin(async move { Some(Dyn::new(tail_resolved)) });
             let args: Args = vec![
                 Dyn::shared(self.clone()),
-                Dyn::new(resolved),
+                Dyn::new(resolved.clone()),
                 Dyn::new(no_save),
             ];
             let result = self
@@ -4042,7 +4251,7 @@ impl Fiber {
         self.clear_context();
     }
 
-    fn clear_context(&self) {
+    pub(crate) fn clear_context(&self) {
         // 打破 Context <-> Fiber 的强引用环，并在锁外析构，避免用户析构逻辑重入锁。
         let old_ctx = self.ctx.lock().unwrap().take();
         let old_weak = self.ctx_weak.lock().unwrap().take();

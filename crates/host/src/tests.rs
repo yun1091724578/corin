@@ -2757,7 +2757,7 @@ async fn r4_p0_ctx_use_child_handle_cannot_impersonate_child_identity_or_inject(
         .unwrap();
     let allow =
         crate::policy::MethodAllowList::new().allow_plugin_service("r4-priv-child", "vault@1");
-    crate::policy::set_method_allow_list_for(&app.root, Some(allow));
+    crate::policy::set_method_allow_list_for(&app, Some(allow));
 
     set_native_registry_for(&app.root, Arc::new(PrivChildRegistry));
 

@@ -209,8 +209,9 @@ impl LiveWorker {
     fn kill_fast(&self, err: WireErrorPayload) {
         self.pending.fail_all(err);
         self.writer.close_immediate();
-        let mut handle = self.proc_handle.lock().unwrap_or_else(|e| e.into_inner());
-        handle.terminate_fast();
+        if let Ok(mut handle) = self.proc_handle.try_lock() {
+            handle.terminate_fast();
+        }
     }
 
     /// Blocking kill + OS reap: MUST only be invoked on a dedicated OS/blocking thread or `Drop`.
@@ -280,11 +281,15 @@ struct SupervisorState {
     recent_failures: VecDeque<Instant>,
 }
 
+type ShaCacheEntry = (std::path::PathBuf, u64, std::time::SystemTime, Arc<str>);
+
 /// Supervised single-worker T3 RPC client reusable across any Cordis service.
 pub struct WorkerSupervisor {
     spec: WorkerSpec,
     state: Mutex<SupervisorState>,
     start_gate: AsyncMutex<()>,
+    reconfigure_lock: AsyncMutex<()>,
+    sha_cache: Mutex<Option<ShaCacheEntry>>,
     shutdown_cancel: CancelToken,
 }
 
@@ -295,6 +300,9 @@ impl WorkerSupervisor {
         } else {
             spec.max_frame_bytes.clamp(1024, MAX_ALLOWED_FRAME_BYTES)
         };
+        if !spec.heartbeat_interval.is_zero() && spec.heartbeat_timeout.is_zero() {
+            spec.heartbeat_timeout = Duration::from_millis(50);
+        }
         Arc::new(Self {
             spec,
             state: Mutex::new(SupervisorState {
@@ -305,55 +313,79 @@ impl WorkerSupervisor {
                 recent_failures: VecDeque::new(),
             }),
             start_gate: AsyncMutex::new(()),
+            reconfigure_lock: AsyncMutex::new(()),
+            sha_cache: Mutex::new(None),
             shutdown_cancel: CancelToken::new(),
         })
     }
 
-    /// Start the periodic fiber-scoped heartbeat watchdog (uses `Ctx::spawn_scoped`, zero raw
-    /// Tokio spawns). When the owning fiber unloads, `scoped_cancel` shuts down the worker cleanly.
+    /// Start the periodic fiber-scoped heartbeat watchdog (uses `Ctx::spawn_scoped`) and register
+    /// ordered shutdown via `Fiber::try_effect` so dependent consumers drain BEFORE the T3 worker
+    /// is terminated (Theorem 63).
     pub fn attach_to_fiber(self: &Arc<Self>, ctx: &Ctx) -> cordis_core::Result<()> {
-        let sup = Arc::clone(self);
+        let fiber = ctx.fiber_opt().ok_or_else(|| -> cordis_core::Error {
+            "cannot attach worker to inactive context".into()
+        })?;
         let interval = self.spec.heartbeat_interval;
         let timeout = self.spec.heartbeat_timeout;
         let shutdown_cancel = self.shutdown_cancel.clone();
 
-        ctx.spawn_scoped(move |scoped_cancel| {
-            let stop = CancelToken::link_all([&scoped_cancel, &shutdown_cancel]);
-            async move {
-                loop {
-                    tokio::select! {
-                        biased;
-                        _ = stop.cancelled() => {
-                            sup.shutdown().await;
-                            return;
+        let hb_token = if !interval.is_zero() {
+            let sup = Arc::clone(self);
+            let tok = ctx
+                .spawn_scoped(move |scoped_cancel| {
+                    let stop = CancelToken::link_all([&scoped_cancel, &shutdown_cancel]);
+                    async move {
+                        loop {
+                            tokio::select! {
+                                biased;
+                                _ = stop.cancelled() => {
+                                    return;
+                                }
+                                _ = tokio::time::sleep(interval) => {}
+                            }
+                            if stop.is_cancelled() {
+                                return;
+                            }
+                            let maybe_worker = {
+                                let guard = sup.state.lock().unwrap_or_else(|e| e.into_inner());
+                                match &guard.phase {
+                                    SupervisorPhase::Ready(w) => Some(Arc::clone(w)),
+                                    _ => None,
+                                }
+                            };
+                            let Some(worker) = maybe_worker else {
+                                continue;
+                            };
+                            if let Err(err) = sup.ping_worker(&worker, timeout, &stop).await {
+                                if !stop.is_cancelled() {
+                                    sup.handle_worker_failure_async(&worker, err).await;
+                                }
+                            }
                         }
-                        _ = tokio::time::sleep(interval) => {}
                     }
-                    if stop.is_cancelled() {
-                        sup.shutdown().await;
-                        return;
-                    }
-                    let maybe_worker = {
-                        let guard = sup.state.lock().unwrap_or_else(|e| e.into_inner());
-                        match &guard.phase {
-                            SupervisorPhase::Ready(w) => Some(Arc::clone(w)),
-                            _ => None,
-                        }
-                    };
-                    let Some(worker) = maybe_worker else {
-                        continue;
-                    };
-                    if let Err(err) = sup.ping_worker(&worker, timeout, &stop).await {
-                        if !stop.is_cancelled() {
-                            sup.handle_worker_failure_async(&worker, err).await;
-                        }
-                    }
-                }
+                })
+                .map_err(|e| -> cordis_core::Error {
+                    format!("failed to attach worker heartbeat: {e}").into()
+                })?;
+            Some(tok)
+        } else {
+            None
+        };
+
+        let sup_dispose = Arc::clone(self);
+        if let Err(err) = fiber.try_effect(move |_| {
+            cordis_core::Disposable::new(move || {
+                Box::pin(async move {
+                    sup_dispose.shutdown().await;
+                })
+            })
+        }) {
+            if let Some(tok) = hb_token {
+                tok.cancel();
             }
-        })
-        .map_err(|e| -> cordis_core::Error {
-            format!("failed to attach worker heartbeat: {e}").into()
-        })?;
+            return Err(format!("failed to register worker shutdown effect: {err}").into());
+        }
         Ok(())
     }
 
@@ -1034,6 +1066,7 @@ impl WorkerSupervisor {
                     if err.category == "business" {
                         self.record_success();
                     }
+                    sink.fail_after_drain(err.to_cordis_error());
                     return (Err(err), worker_sha);
                 }
                 None => {
@@ -1120,6 +1153,170 @@ impl WorkerSupervisor {
         })
     }
 
+    /// Async hot-reconfigure that awaits `Configure` acknowledgement from a live `Ready` worker
+    /// before committing `latest_config` (preventing split-brain on worker validation errors).
+    pub async fn reconfigure_async(
+        &self,
+        new_config: Value,
+        cancel: &CancelToken,
+    ) -> std::result::Result<(), WireErrorPayload> {
+        self.apply_config_update_async(|_| new_config, cancel).await
+    }
+
+    pub async fn update_config_paths_async(
+        &self,
+        values: &[(String, Value)],
+        cancel: &CancelToken,
+    ) -> std::result::Result<(), WireErrorPayload> {
+        let raw_paths: Vec<String> = values.iter().map(|(p, _)| p.clone()).collect();
+        if let Err(msg) = cordis_core::validate_volatile_paths(&raw_paths) {
+            return Err(WireErrorPayload::new(
+                "process.invalid_config_path",
+                "protocol",
+                "not_executed",
+                "never",
+                msg,
+            ));
+        }
+        let parsed: Vec<(Vec<String>, &Value)> = values
+            .iter()
+            .map(|(path, val)| (cordis_core::split_path(path), val))
+            .collect();
+        self.apply_config_update_async(
+            |current| {
+                let mut next = if current.is_object() {
+                    current.clone()
+                } else {
+                    Value::Object(serde_json::Map::new())
+                };
+                for (segments, val) in &parsed {
+                    let mut cursor = &mut next;
+                    for seg in &segments[..segments.len() - 1] {
+                        if !cursor.is_object() {
+                            *cursor = Value::Object(serde_json::Map::new());
+                        }
+                        let obj = cursor.as_object_mut().expect("object ensured");
+                        cursor = obj
+                            .entry((*seg).to_string())
+                            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                    }
+                    if !cursor.is_object() {
+                        *cursor = Value::Object(serde_json::Map::new());
+                    }
+                    if let Some(obj) = cursor.as_object_mut() {
+                        obj.insert(
+                            (*segments.last().expect("non-empty")).to_string(),
+                            (*val).clone(),
+                        );
+                    }
+                }
+                next
+            },
+            cancel,
+        )
+        .await
+    }
+
+    async fn apply_config_update_async<F>(
+        &self,
+        build_next: F,
+        cancel: &CancelToken,
+    ) -> std::result::Result<(), WireErrorPayload>
+    where
+        F: FnOnce(&Value) -> Value,
+    {
+        let _reconfig_guard = self.reconfigure_lock.lock().await;
+        if cancel.is_cancelled() || self.shutdown_cancel.is_cancelled() {
+            return Err(WireErrorPayload::host_cancel(
+                "not_executed",
+                "reconfigure cancelled",
+            ));
+        }
+        let (next_config, target_worker) = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(guard.phase, SupervisorPhase::Draining) {
+                return Err(WireErrorPayload::host_lifecycle(
+                    "not_executed",
+                    "worker supervisor is draining",
+                ));
+            }
+            let next_config = build_next(&guard.latest_config);
+            match &guard.phase {
+                SupervisorPhase::Ready(w) if !w.pending.is_closed() => {
+                    (next_config, Some(Arc::clone(w)))
+                }
+                _ => {
+                    guard.latest_config = next_config;
+                    guard.config_gen = guard.config_gen.saturating_add(1);
+                    return Ok(());
+                }
+            }
+        };
+        let worker = target_worker.expect("Ready worker");
+        let id = worker.pending.alloc_req_id();
+        let rx = match worker.pending.register_request(id) {
+            Ok(rx) => rx,
+            Err(err) => {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.latest_config = next_config;
+                guard.config_gen = guard.config_gen.saturating_add(1);
+                return Err(err);
+            }
+        };
+        if let Err(send_err) = worker.writer.send_frame(&HostToWorker::Configure {
+            id,
+            config: next_config.clone(),
+        }) {
+            worker.pending.remove_request(id);
+            match send_err {
+                SendFrameError::Overloaded(err) => return Err(err),
+                SendFrameError::Broken(err) => {
+                    {
+                        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.latest_config = next_config;
+                        guard.config_gen = guard.config_gen.saturating_add(1);
+                    }
+                    self.handle_worker_failure_async(&worker, err.clone()).await;
+                    return Err(err);
+                }
+            }
+        }
+        let timeout = self.spec.handshake_timeout;
+        let reply = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                worker.pending.remove_request(id);
+                return Err(WireErrorPayload::host_cancel("unknown", "reconfigure cancelled"));
+            }
+            _ = self.shutdown_cancel.cancelled() => {
+                worker.pending.remove_request(id);
+                return Err(WireErrorPayload::host_lifecycle("unknown", "worker supervisor shutting down"));
+            }
+            _ = tokio::time::sleep(timeout) => {
+                worker.pending.remove_request(id);
+                let err = WireErrorPayload::protocol_unknown(
+                    &self.spec.error_codes,
+                    format!("worker Configure timed out after {}ms", timeout.as_millis()),
+                );
+                self.handle_worker_failure_async(&worker, err.clone()).await;
+                return Err(err);
+            }
+            res = rx => match res {
+                Ok(inner) => inner,
+                Err(_) => return Err(WireErrorPayload::disconnected(&self.spec.error_codes, "worker disconnected during Configure")),
+            }
+        };
+        match reply {
+            Ok(_) => {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.latest_config = next_config;
+                guard.config_gen = guard.config_gen.saturating_add(1);
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     fn apply_config_update_locked<F>(
         &self,
         build_next: F,
@@ -1130,6 +1327,12 @@ impl WorkerSupervisor {
         let mut dead_worker: Option<(Arc<LiveWorker>, WireErrorPayload)> = None;
         let result = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(guard.phase, SupervisorPhase::Draining) {
+                return Err(WireErrorPayload::host_lifecycle(
+                    "not_executed",
+                    "worker supervisor is draining",
+                ));
+            }
             let next_config = build_next(&guard.latest_config);
             if let SupervisorPhase::Ready(w) = &guard.phase {
                 if !w.pending.is_closed() {
@@ -1145,6 +1348,8 @@ impl WorkerSupervisor {
                         }
                         Err(SendFrameError::Overloaded(err)) => Err(err),
                         Err(SendFrameError::Broken(err)) => {
+                            guard.latest_config = next_config;
+                            guard.config_gen = guard.config_gen.saturating_add(1);
                             let prev = std::mem::replace(&mut guard.phase, SupervisorPhase::Idle);
                             self.transition_to_failure_state(&mut guard);
                             if let Some(worker) = prev.into_worker() {
@@ -1165,7 +1370,12 @@ impl WorkerSupervisor {
             }
         };
         if let Some((worker, err)) = dead_worker {
-            worker.kill_fast(err);
+            worker.kill_fast(err.clone());
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || worker.kill_and_reap_blocking(err));
+            } else {
+                worker.kill_and_reap_blocking(err);
+            }
         }
         result
     }
@@ -1302,6 +1512,11 @@ impl WorkerSupervisor {
         let spawn_pending = Arc::clone(&pending);
         let spawn_tail = Arc::clone(&stderr_tail);
         let caller_cancelled_flag = caller_cancel.clone();
+        let sha_cache_snapshot = self
+            .sha_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
 
         let spawned = run_blocking_io(cancel.clone(), move |task_cancel| {
             if task_cancel.is_cancelled() {
@@ -1336,8 +1551,11 @@ impl WorkerSupervisor {
                     )
                 })?;
                 if !actual.eq_ignore_ascii_case(expected_hex.trim()) {
-                    return Err(WireErrorPayload::unavailable(
-                        &spec.error_codes,
+                    return Err(WireErrorPayload::new(
+                        &spec.error_codes.unavailable,
+                        "policy",
+                        "not_executed",
+                        "never",
                         format!(
                             "worker binary SHA-256 mismatch: expected `{expected_hex}`, actual `{actual}`"
                         ),
@@ -1345,7 +1563,28 @@ impl WorkerSupervisor {
                 }
                 (resolved, Some(Arc::<str>::from(actual)))
             } else if let Some(resolved) = resolved_bin {
-                let sha = sha256_file_hex(&resolved).ok().map(Arc::<str>::from);
+                let meta = std::fs::metadata(&resolved).ok();
+                let len_mtime = meta.and_then(|m| Some((m.len(), m.modified().ok()?)));
+                let cached = match (&sha_cache_snapshot, len_mtime) {
+                    (Some((cp, clen, cmtime, csha)), Some((len, mtime)))
+                        if cp == &resolved && *clen == len && *cmtime == mtime =>
+                    {
+                        Some(Arc::clone(csha))
+                    }
+                    _ => None,
+                };
+                let sha = if let Some(s) = cached {
+                    Some(s)
+                } else {
+                    let computed = sha256_file_hex(&resolved).ok().map(Arc::<str>::from);
+                    if let (Some(s), Some((len, mtime)), Some(sup)) =
+                        (&computed, len_mtime, sup_weak.upgrade())
+                    {
+                        *sup.sha_cache.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some((resolved.clone(), len, mtime, Arc::clone(s)));
+                    }
+                    computed
+                };
                 (resolved, sha)
             } else {
                 (spec.binary_path.clone(), None)
@@ -1653,9 +1892,14 @@ impl WorkerSupervisor {
         }
 
         let shift = guard.consecutive_failures.saturating_sub(1).min(8);
-        let base_ms = u64::try_from(self.spec.backoff_base.as_millis()).unwrap_or(50);
-        let max_ms = u64::try_from(self.spec.backoff_max.as_millis()).unwrap_or(2000);
-        let delay_ms = base_ms.saturating_mul(1u64 << shift).min(max_ms);
+        let base_ms = u64::try_from(self.spec.backoff_base.as_millis()).unwrap_or(u64::MAX);
+        let max_ms = u64::try_from(self.spec.backoff_max.as_millis()).unwrap_or(u64::MAX);
+        let raw_delay_ms = base_ms.saturating_mul(1u64 << shift).min(max_ms);
+        let jitter_pct = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| (d.subsec_nanos() % 25) as u64)
+            .unwrap_or(0);
+        let delay_ms = raw_delay_ms.saturating_add(raw_delay_ms.saturating_mul(jitter_pct) / 100);
         let next_attempt_at = now
             .checked_add(Duration::from_millis(delay_ms))
             .unwrap_or(now);
@@ -1671,10 +1915,13 @@ impl Drop for WorkerSupervisor {
             std::mem::replace(&mut guard.phase, SupervisorPhase::Draining).into_worker()
         };
         if let Some(worker) = active {
-            worker.kill_and_reap_blocking(WireErrorPayload::host_lifecycle(
-                "unknown",
-                "worker supervisor dropped",
-            ));
+            let err = WireErrorPayload::host_lifecycle("unknown", "worker supervisor dropped");
+            worker.kill_fast(err.clone());
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || worker.kill_and_reap_blocking(err));
+            } else {
+                worker.kill_and_reap_blocking(err);
+            }
         }
     }
 }

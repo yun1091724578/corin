@@ -71,6 +71,9 @@ impl SandboxPolicy {
             return Ok(());
         }
         let mut missing = Vec::new();
+        if !caps.process_tree_isolated {
+            missing.push("process_tree_isolated");
+        }
         if self.deny_privilege_escalation && !caps.no_new_privs {
             missing.push("deny_privilege_escalation (no_new_privs)");
         }
@@ -149,6 +152,11 @@ impl ProcessLauncher for DefaultProcessLauncher {
     }
 
     fn spawn(&self, cmd: &mut Command, policy: &SandboxPolicy) -> io::Result<LaunchedProcess> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         #[cfg(target_os = "linux")]
         if policy.deny_privilege_escalation {
             use std::os::unix::process::CommandExt;

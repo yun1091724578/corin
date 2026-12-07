@@ -61,6 +61,18 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         marker: "pub fn set_trace_sink",
     },
     PublicItem {
+        item: "App::set_call_auth_hook",
+        kind: "fn",
+        source: "crates/core/src/lib.rs",
+        marker: "pub fn set_call_auth_hook",
+    },
+    PublicItem {
+        item: "App::add_call_auth_hook",
+        kind: "fn",
+        source: "crates/core/src/lib.rs",
+        marker: "pub fn add_call_auth_hook",
+    },
+    PublicItem {
         item: "App::add_call_interceptor",
         kind: "fn",
         source: "crates/core/src/lib.rs",
@@ -161,12 +173,6 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         kind: "type",
         source: "crates/core/src/store.rs",
         marker: "pub type CallAuthHook =",
-    },
-    PublicItem {
-        item: "Store::set_call_auth_hook",
-        kind: "fn",
-        source: "crates/core/src/store.rs",
-        marker: "pub fn set_call_auth_hook(&self, hook: Option<CallAuthHook>)",
     },
     PublicItem {
         item: "Store::has_call_auth_hook",
@@ -2087,7 +2093,7 @@ pub struct Q {
             42,
             "ABI 字段总数漂移"
         );
-        assert_eq!(PUBLIC_ITEMS.len(), 235, "受控公开入口数量漂移");
+        assert_eq!(PUBLIC_ITEMS.len(), 236, "受控公开入口数量漂移");
         assert_eq!(PAYLOADS.len(), 35, "载荷清单数量漂移");
     }
 

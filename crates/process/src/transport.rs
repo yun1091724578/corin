@@ -252,23 +252,45 @@ impl PendingTable {
 /// Bounded ring buffer capturing the trailing bytes of worker stderr for crash diagnostics.
 #[derive(Default)]
 pub(crate) struct StderrTail {
-    bytes: Mutex<VecDeque<u8>>,
+    state: Mutex<(VecDeque<u8>, bool)>,
+    done_cv: Condvar,
 }
 
 impl StderrTail {
     fn push(&self, chunk: &[u8]) {
-        let mut guard = self.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         for &b in chunk {
-            if guard.len() >= STDERR_RING_MAX_BYTES {
-                guard.pop_front();
+            if guard.0.len() >= STDERR_RING_MAX_BYTES {
+                guard.0.pop_front();
             }
-            guard.push_back(b);
+            guard.0.push_back(b);
         }
     }
 
-    pub(crate) fn snapshot_lossy(&self) -> String {
-        let guard = self.bytes.lock().unwrap_or_else(|e| e.into_inner());
-        let raw: Vec<u8> = guard.iter().copied().collect();
+    fn mark_done(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.1 = true;
+        self.done_cv.notify_all();
+    }
+
+    pub(crate) fn snapshot_lossy_after_drain(&self, timeout: std::time::Duration) -> String {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !guard.1 {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let (next, res) = self
+                .done_cv
+                .wait_timeout(guard, deadline - now)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next;
+            if res.timed_out() {
+                break;
+            }
+        }
+        let raw: Vec<u8> = guard.0.iter().copied().collect();
         String::from_utf8_lossy(&raw).trim().to_string()
     }
 }
@@ -617,6 +639,7 @@ pub(crate) fn start_pipe_io(
                 Ok(n) => tail_clone.push(&buf[..n]),
             }
         }
+        tail_clone.mark_done();
     }) {
         writer.close_immediate();
         return Err(e);
@@ -628,7 +651,8 @@ pub(crate) fn start_pipe_io(
         let disconnect_err = loop {
             match read_bounded_line(&mut reader, max_frame_bytes) {
                 Ok(BoundedLine::Eof) | Ok(BoundedLine::TruncatedEof(_)) => {
-                    let diag = stderr_tail.snapshot_lossy();
+                    let diag = stderr_tail
+                        .snapshot_lossy_after_drain(std::time::Duration::from_millis(80));
                     let msg = if diag.is_empty() {
                         "worker process disconnected (stdout EOF)".to_string()
                     } else {

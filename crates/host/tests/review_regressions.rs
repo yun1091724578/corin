@@ -195,12 +195,12 @@ async fn per_app_policies_are_isolated_across_concurrent_apps() {
     assert_eq!(startup_policy_for(&app_b.root), None);
 
     let ml_a = MethodAllowList::new().allow_row_method("r1", "svc@1", "ping");
-    set_method_allow_list_for(&app_a.root, Some(ml_a.clone()));
+    set_method_allow_list_for(&app_a, Some(ml_a.clone()));
     assert_eq!(method_allow_list_for(&app_a.root), Some(ml_a));
     assert_eq!(method_allow_list_for(&app_b.root), None);
 
     set_startup_policy_for(&app_a.root, None);
-    set_method_allow_list_for(&app_a.root, None);
+    set_method_allow_list_for(&app_a, None);
     assert_eq!(startup_policy_for(&app_a.root), None);
     assert_eq!(method_allow_list_for(&app_a.root), None);
 

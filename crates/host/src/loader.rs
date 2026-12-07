@@ -31,10 +31,9 @@ use crate::{
     LoadedPlugin, RowStartup, StagedFile, StartupPolicy,
 };
 use cordis_core::{
-    equal_except_volatile, split_path, values_at, BoxFuture, Call, CloseReport, CloseStatus,
-    Config, Ctx, Disposable, Dyn, ExternValue, Fiber, FiberState, FnPlugin, Inject, Level, Mode,
-    PendingInject, Plugin, RealmId, Result, Ret, Scope, UpdateOutcome, ValidationError,
-    UID_DISPOSED,
+    equal_except_volatile, split_path, BoxFuture, Call, CloseReport, CloseStatus, Config, Ctx,
+    Disposable, Dyn, ExternValue, Fiber, FiberState, FnPlugin, Inject, Level, Mode, PendingInject,
+    Plugin, RealmId, Result, Ret, Scope, UpdateOutcome, ValidationError, UID_DISPOSED,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -3694,39 +3693,40 @@ impl LoaderState {
         if fiber.state() != cordis_core::FiberState::Active {
             return Ok(None);
         }
-        // ① raw 推进 + 记录推进：文件是真相，下一次激活拿新的。
-        fiber.set_raw_config(config.clone());
-        self.with_mounted_mut(label, |record| {
-            record.config = config.clone();
-        });
-
-        // ② 候选（会走 `internal/config` 链 + 插件的校验器）。
+        // ① 先解析候选（不提前改写 raw_config / record.config）。
         let epoch_before = fiber.running_epoch();
         let candidate = fiber
             .resolve_raw(config)
             .await
             .map_err(|err| format!("候选解析失败: {err}"))?;
 
-        // ③ 陈旧判定：解析期间实例换过代（依赖变了 / 被更新了）⇒ 这次候选不适用于"原地提交"。
+        // ② 陈旧判定：解析期间实例换过代（依赖变了 / 被更新了）⇒ 这次候选不适用于"原地提交"。
         if fiber.state() != cordis_core::FiberState::Active || fiber.running_epoch() != epoch_before
         {
             return Ok(None);
         }
 
-        // ④ 普通值必须没变（对应 `deepEqual(fiber.config, candidate, true)` 里
-        //    "volatile 引用恒相等"那条规则：我们按声明路径把两边都抹平再比）。
+        // ③ 普通值必须没变（按声明路径移除 volatile 键后比较）。
+        let old_resolved = fiber.resolved();
         let segments: Vec<Vec<String>> = paths.iter().map(|path| split_path(path)).collect();
-        if !equal_except_volatile(&fiber.resolved(), &candidate, &segments) {
+        if !equal_except_volatile(&old_resolved, &candidate, &segments) {
             return Ok(None);
         }
 
-        // ⑤ 先推给插件（ABI 侧的真值在插件里：推不动就**什么也不提交**）。
-        let values = values_at(&candidate, &paths);
+        // ④ 先推给插件（含已删除键复位）：推不动就什么也不提交，避免留下陈旧/撕裂状态。
+        let Some(fctx) = fiber.ctx_opt() else {
+            return Ok(None);
+        };
+        let values = cordis_core::diff_volatile_values(&old_resolved, &candidate, &paths);
         plugin
-            .apply_volatile(&fiber.ctx(), &values)
+            .apply_volatile(&fctx, &values)
             .map_err(|err| format!("推送失败: {err}"))?;
 
-        // ⑥ 写引用（身份不变、值变）。⑦ 有变化才发事件。
+        // ⑤ 全部成功后再原子推进 raw_config、record.config 与 volatile 引用。
+        fiber.set_raw_config(config.clone());
+        self.with_mounted_mut(label, |record| {
+            record.config = config.clone();
+        });
         let changed = fiber.commit_volatile(candidate);
         if !changed.is_empty() {
             self.emit_volatile_update(&fiber, &changed).await;
@@ -3737,6 +3737,9 @@ impl LoaderState {
     /// 发 `loader/volatile-update`（M4-5）：载荷 = **变化的路径**，
     /// 且只到这一行的 fiber 子树（上游 `entry.ts:188-191` 的动态 filter）。
     async fn emit_volatile_update(self: &Arc<Self>, fiber: &Arc<Fiber>, changed: &[String]) {
+        let Some(fctx) = fiber.ctx_opt() else {
+            return;
+        };
         let args = vec![Dyn::new(ExternValue(json!(changed)))];
         let filter = self.ctx.store.fiber_filter(fiber);
         self.ctx
@@ -3744,7 +3747,7 @@ impl LoaderState {
             .dispatch(
                 Mode::Emit,
                 "loader/volatile-update",
-                &fiber.ctx(),
+                &fctx,
                 args,
                 None,
                 filter.as_ref(),

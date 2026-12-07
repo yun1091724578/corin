@@ -1,6 +1,8 @@
 //! Generic `ExternService` and `Plugin` wrappers for out-of-process T3 workers.
 
-use crate::schema::{validate_json_schema, MethodIoSchema};
+use crate::schema::{
+    validate_json_schema_definition, validate_json_schema_prevalidated, MethodIoSchema,
+};
 use crate::supervisor::{WorkerCallMeta, WorkerSpec, WorkerSupervisor};
 use crate::wire::{WireCallerIdentity, WireErrorPayload};
 use cordis_core::{
@@ -86,6 +88,11 @@ impl ProcessServiceConfig {
     }
 }
 
+struct CompiledMethodIoSchema {
+    input: Option<Arc<Value>>,
+    output: Option<Arc<Value>>,
+}
+
 /// Generic T3 `ExternService` delegating `call(...)` over NDJSON stdio to [`WorkerSupervisor`].
 pub struct ProcessService {
     service: String,
@@ -94,7 +101,7 @@ pub struct ProcessService {
     trace_native_calls: bool,
     default_deadline_ms: Option<u64>,
     stream_window: usize,
-    io_schemas: BTreeMap<String, MethodIoSchema>,
+    io_schemas: BTreeMap<String, CompiledMethodIoSchema>,
     supervisor: Arc<WorkerSupervisor>,
 }
 
@@ -104,6 +111,28 @@ impl ProcessService {
         supervisor: Arc<WorkerSupervisor>,
         _config: Value,
     ) -> Self {
+        let mut compiled = BTreeMap::new();
+        for (method, schema) in &cfg.io_schemas {
+            let input_ok = schema
+                .input
+                .as_ref()
+                .filter(|s| validate_json_schema_definition(s).is_ok())
+                .cloned()
+                .map(Arc::new);
+            let output_ok = schema
+                .output
+                .as_ref()
+                .filter(|s| validate_json_schema_definition(s).is_ok())
+                .cloned()
+                .map(Arc::new);
+            compiled.insert(
+                method.clone(),
+                CompiledMethodIoSchema {
+                    input: input_ok,
+                    output: output_ok,
+                },
+            );
+        }
         Self {
             service: cfg.service.clone(),
             version: cfg.version,
@@ -111,12 +140,12 @@ impl ProcessService {
             trace_native_calls: cfg.trace_native_calls,
             default_deadline_ms: cfg.default_deadline_ms,
             stream_window: cfg.stream_window.max(1),
-            io_schemas: cfg.io_schemas.clone(),
+            io_schemas: compiled,
             supervisor,
         }
     }
 
-    fn preflight_call(&self, method: &str, args: &Config) -> Result<Option<Value>> {
+    fn preflight_call(&self, method: &str, args: &Config) -> Result<Option<Arc<Value>>> {
         if !self.has_method(method) {
             return Err(Box::new(
                 ErrorPayload::new(format!(
@@ -130,7 +159,7 @@ impl ProcessService {
             ) as Error);
         }
         if let Some(input_schema) = self.io_schemas.get(method).and_then(|s| s.input.as_ref()) {
-            if let Err(detail) = validate_json_schema(input_schema, args) {
+            if let Err(detail) = validate_json_schema_prevalidated(input_schema, args) {
                 return Err(Box::new(
                     ErrorPayload::new(format!(
                         "input schema validation failed for `{method}`: {detail}"
@@ -199,6 +228,10 @@ impl ExternService for ProcessService {
         self.stream_window
     }
 
+    fn variant_sha256(&self) -> Option<Arc<str>> {
+        self.supervisor.verified_binary_sha256()
+    }
+
     fn call(
         &self,
         call_ctx: CallContext,
@@ -224,8 +257,8 @@ impl ExternService for ProcessService {
             }
             let reply = outcome.map_err(|e| e.to_cordis_error())?;
 
-            if let Some(schema) = output_schema.as_ref() {
-                if let Err(detail) = validate_json_schema(schema, &reply) {
+            if let Some(schema) = output_schema.as_deref() {
+                if let Err(detail) = validate_json_schema_prevalidated(schema, &reply) {
                     return Err(Box::new(
                         ErrorPayload::new(format!(
                             "output schema validation failed for `{method}`: {detail}"
@@ -266,7 +299,7 @@ impl ExternService for ProcessService {
                     args,
                     meta,
                     sink,
-                    output_schema.as_ref(),
+                    output_schema.as_deref(),
                     window,
                     &cancel,
                     &caller_cancel,

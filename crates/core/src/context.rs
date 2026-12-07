@@ -464,8 +464,7 @@ struct RootKeepalive {
 
 impl Drop for RootKeepalive {
     fn drop(&mut self) {
-        self._fiber.cancel_on_drop();
-        self.store.clear_hooks();
+        self.store.abort_on_root_drop(&self._fiber);
     }
 }
 
@@ -498,6 +497,25 @@ impl CallProgress {
     }
 }
 
+struct InFlightCallGuard(Option<Arc<Fiber>>);
+
+impl InFlightCallGuard {
+    fn new(fiber: Option<Arc<Fiber>>) -> Self {
+        if let Some(f) = &fiber {
+            f.begin_in_flight_call();
+        }
+        Self(fiber)
+    }
+}
+
+impl Drop for InFlightCallGuard {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f.end_in_flight_call();
+        }
+    }
+}
+
 struct PreparedIfaceCall {
     started: std::time::Instant,
     traced: bool,
@@ -513,6 +531,7 @@ struct PreparedIfaceCall {
     call_variant_slot: Arc<std::sync::OnceLock<Arc<str>>>,
     call_ctx: CallContext,
     invocation: Option<crate::CallInvocation>,
+    in_flight_guard: InFlightCallGuard,
 }
 
 impl PreparedIfaceCall {
@@ -606,6 +625,43 @@ impl Context {
             self.base_url.clone(),
         );
         (detached, Arc::downgrade(&cursor))
+    }
+
+    /// 剥离祖先链顶端根上下文的 `root_keepalive`（保留全部作用域、隔离域与弱 `fiber`），
+    /// 防止子 `Fiber.parent` 与 `Fiber.ctx.parent` 反向强持 `RootKeepalive` 导致未调 `close()` 丢弃 `App` 时永久泄漏。
+    pub(crate) fn detach_root_keepalive(self: &Ctx) -> Ctx {
+        let mut chain: Vec<Ctx> = Vec::new();
+        let mut cursor = self.clone();
+        loop {
+            let next = cursor.parent.clone();
+            chain.push(cursor);
+            match next {
+                Some(parent) => cursor = parent,
+                None => break,
+            }
+        }
+        let root_has_keepalive = chain
+            .last()
+            .is_some_and(|root| root.root_keepalive.lock().unwrap().is_some());
+        if !root_has_keepalive {
+            return self.clone();
+        }
+        let mut rebuilt_parent: Option<Ctx> = None;
+        for node in chain.into_iter().rev() {
+            let fiber = node.fiber.lock().unwrap().clone();
+            rebuilt_parent = Some(Self::assemble(
+                node.store.clone(),
+                rebuilt_parent,
+                node.isolate.clone(),
+                node.intercept.clone(),
+                node.declare.clone(),
+                node.hook_scope.clone(),
+                node.correlation_id.clone(),
+                fiber,
+                node.base_url.clone(),
+            ));
+        }
+        rebuilt_parent.expect("chain is non-empty")
     }
 
     pub fn fiber(&self) -> Arc<Fiber> {
@@ -1003,7 +1059,7 @@ impl Context {
         //
         // 没有安装记录出口与拦截器时，调用器不分配 Span ID、也不包多余 poll 作用域：
         // ADR 0009 要求“未安装 sink 只多一次原子读”。
-        let prepared = match self.prepare_iface_call(service, method, opts, false) {
+        let prepared = match self.prepare_iface_call(service, version, method, opts, false) {
             Ok(p) => p,
             Err(err) => return Box::pin(async move { Err(err) }),
         };
@@ -1023,22 +1079,25 @@ impl Context {
             call_variant_slot,
             call_ctx,
             invocation,
+            in_flight_guard,
         } = prepared;
         let store = self.store.clone();
         let (trace_service, trace_method) = (service.to_string(), method.to_string());
         let check_correlation = correlation_id.clone();
         let inner: BoxFuture<Result<Config>> = Box::pin(async move {
+            let _in_flight_guard = in_flight_guard;
             if let Err(err) = Self::check_iface_call(&iface, &trace_service, version, &trace_method)
             {
                 if traced {
                     let corr = check_correlation.or_else(crate::trace::current_correlation_id);
+                    let code = crate::classify_error_code(err.as_ref(), "iface_check_failed");
                     store.record_trace(crate::trace::failed(
                         format!("{trace_service}.{trace_method}"),
                         parent_call_id,
                         caller_uid,
                         corr,
                         &trace_service,
-                        "iface_check_failed",
+                        code.as_ref(),
                         started,
                     ));
                 }
@@ -1177,7 +1236,7 @@ impl Context {
         args: Config,
         opts: CallOptions,
     ) -> Result<crate::AsyncStream> {
-        let prepared = self.prepare_iface_call(service, method, opts, true)?;
+        let prepared = self.prepare_iface_call(service, version, method, opts, true)?;
         let span_id = prepared.active_span_id();
         let PreparedIfaceCall {
             started,
@@ -1194,17 +1253,19 @@ impl Context {
             call_variant_slot,
             call_ctx,
             invocation,
+            in_flight_guard,
         } = prepared;
 
         if let Err(err) = Self::check_iface_call(&iface, service, version, method) {
             if traced {
+                let code = crate::classify_error_code(err.as_ref(), "iface_check_failed");
                 self.store.record_trace(crate::trace::failed(
                     format!("{service}.{method}"),
                     parent_call_id,
                     caller_uid,
                     correlation_id,
                     service,
-                    "iface_check_failed",
+                    code.as_ref(),
                     started,
                 ));
             }
@@ -1254,7 +1315,7 @@ impl Context {
         } else {
             None
         };
-        let mut settlement = if traced || has_interceptors {
+        let settlement = if traced || has_interceptors {
             Some(CallSettlementGuard {
                 store: self.store.clone(),
                 iface: Arc::clone(&iface),
@@ -1278,6 +1339,40 @@ impl Context {
             None
         };
         let (sink, mut stream) = crate::StreamSink::new(iface.stream_window());
+        let shared_settlement = settlement.map(|g| Arc::new(std::sync::Mutex::new(Some(g))));
+        if let Some(slot) = &shared_settlement {
+            struct TraceStreamObserver {
+                sink: crate::StreamSink,
+                settlement: Arc<std::sync::Mutex<Option<CallSettlementGuard>>>,
+            }
+            impl crate::StreamObserver for TraceStreamObserver {
+                fn credit_available(&self, _on_credit: u64, _window: usize) {}
+                fn finished(&self, outcome: &crate::StreamOutcome, _waiting: Vec<u64>) {
+                    if let Some(mut g) = self
+                        .settlement
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take()
+                    {
+                        let trace_outcome = match outcome {
+                            crate::StreamOutcome::Closed => crate::trace::Outcome::Ok,
+                            crate::StreamOutcome::Failed(_) | crate::StreamOutcome::Abandoned => {
+                                let code = self
+                                    .sink
+                                    .failed_code()
+                                    .unwrap_or_else(|| "stream_failed".into());
+                                crate::trace::Outcome::Err(code)
+                            }
+                        };
+                        g.settle(trace_outcome);
+                    }
+                }
+            }
+            sink.observe(Arc::new(TraceStreamObserver {
+                sink: sink.clone(),
+                settlement: Arc::clone(slot),
+            }));
+        }
         let mut future: BoxFuture<Result<()>> = {
             let _caller_guard = crate::trace::enter_caller_uid(caller_uid);
             let _guard = correlation_id
@@ -1315,7 +1410,29 @@ impl Context {
                 if let Some(p) = progress.as_ref() {
                     p.mark_provider_entered();
                 }
-                iface.call_stream(call_ctx, method.to_string(), args, sink.clone())
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    iface.call_stream(call_ctx, method.to_string(), args, sink.clone())
+                })) {
+                    Ok(fut) => fut,
+                    Err(payload) => {
+                        if let Some(slot) = &shared_settlement {
+                            if let Some(mut g) =
+                                slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+                            {
+                                g.settle(crate::trace::Outcome::Err("host_panic".into()));
+                            }
+                        }
+                        let err = crate::StreamError::new(
+                            crate::StreamErrorKind::TaskAborted,
+                            format!(
+                                "流式服务同步入口执行 panic: {}",
+                                crate::panic_message(&*payload)
+                            ),
+                        );
+                        sink.fail_error(err);
+                        std::panic::resume_unwind(payload);
+                    }
+                }
             }
         };
         if traced
@@ -1337,27 +1454,74 @@ impl Context {
         // 开始取块（生产与消费并行，而不是串行等待整条流算完）。
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
-        match future.as_mut().poll(&mut cx) {
+        let initial_poll = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            future.as_mut().poll(&mut cx)
+        })) {
+            Ok(poll) => poll,
+            Err(payload) => {
+                if let Some(slot) = &shared_settlement {
+                    if let Some(mut g) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        g.settle(crate::trace::Outcome::Err("host_panic".into()));
+                    }
+                }
+                let err = crate::StreamError::new(
+                    crate::StreamErrorKind::TaskAborted,
+                    format!(
+                        "流式服务同步前缀执行 panic: {}",
+                        crate::panic_message(&*payload)
+                    ),
+                );
+                sink.fail_error(err);
+                std::panic::resume_unwind(payload);
+            }
+        };
+        match initial_poll {
             std::task::Poll::Ready(Ok(())) => {
-                let outcome = match sink.failed_code() {
-                    Some(code) => crate::trace::Outcome::Err(code),
-                    None => crate::trace::Outcome::Ok,
-                };
-                if let Some(g) = settlement.as_mut() {
-                    g.progress.mark_provider_entered();
-                    g.settle(outcome);
+                if let Some(slot) = &shared_settlement {
+                    if sink.is_finished() {
+                        if let Some(mut g) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                            let outcome = match sink.failed_code() {
+                                Some(code) => crate::trace::Outcome::Err(code),
+                                None => crate::trace::Outcome::Ok,
+                            };
+                            g.progress.mark_provider_entered();
+                            g.settle(outcome);
+                        }
+                    } else if let Some(g) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+                    {
+                        g.progress.mark_provider_entered();
+                    }
                 }
                 stream.attach_call_cancel(cancel_slot);
                 Ok(stream)
             }
-            // 同步失败：当场报错（流本身随 `stream` 的丢弃一起收场）。
+            // 同步失败：若 provider 已入队数据或设置了排空尾随结果/失败，保留已缓冲帧并返回 Ok(stream)
+            // 以统一消费端与 TraceSink 的结局；若尚未产生任何待交付数据则当场报错。
             std::task::Poll::Ready(Err(err)) => {
-                let code = crate::classify_error_code(err.as_ref(), "iface_error");
-                let outcome = crate::trace::Outcome::Err(code.into_owned().into_boxed_str());
-                if let Some(g) = settlement.as_mut() {
-                    g.settle(outcome);
+                if sink.is_finished() && sink.has_pending_delivery() {
+                    if let Some(slot) = &shared_settlement {
+                        if let Some(mut g) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                            let outcome = match sink.failed_code() {
+                                Some(code) => crate::trace::Outcome::Err(code),
+                                None => crate::trace::Outcome::Ok,
+                            };
+                            g.progress.mark_provider_entered();
+                            g.settle(outcome);
+                        }
+                    }
+                    stream.attach_call_cancel(cancel_slot);
+                    Ok(stream)
+                } else {
+                    if let Some(slot) = &shared_settlement {
+                        if let Some(mut g) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                            let code = crate::classify_error_code(err.as_ref(), "iface_error");
+                            g.settle(crate::trace::Outcome::Err(
+                                code.into_owned().into_boxed_str(),
+                            ));
+                        }
+                    }
+                    Err(err)
                 }
-                Err(err)
             }
             std::task::Poll::Pending => {
                 let Some(fiber) = self.fiber_opt() else {
@@ -1366,8 +1530,10 @@ impl Context {
                         "提供者的流式实现还没就绪，而当前上下文没有绑定 fiber：\
                          无法把后台任务纳入生命周期",
                     );
-                    if let Some(g) = settlement.as_mut() {
-                        g.settle(crate::trace::Outcome::Err(err.code().into()));
+                    if let Some(slot) = &shared_settlement {
+                        if let Some(mut g) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                            g.settle(crate::trace::Outcome::Err(err.code().into()));
+                        }
                     }
                     sink.fail_error(err);
                     return Ok(stream);
@@ -1375,18 +1541,9 @@ impl Context {
                 let cancel = cancel_slot.full_token().child();
                 let task_cancel = cancel.clone();
                 let task_sink = sink.clone();
-                // 提供者任务归属于**调用点 fiber**：
-                // - 丢弃流 ⇒ `AsyncStream::drop` 发取消，不再让它跑副作用；
-                // - `App::close` / 卸载 ⇒ `Fiber::dispose_native_tasks` 取消并等待；
-                // - future 在后台任务中 panic ⇒ 守卫自动 `fail_error(StreamError::TaskAborted)`，避免静默变成 `Ok(None)` EOF。
-                //
-                // 用共享槽做可失败交接：若 `spawn_native_task` 失败并丢弃未启动的 future，
-                // 守卫仍归调用侧所有，不会误触发 `CallSettlementGuard::drop("host_cancel")`。
-                let shared_settlement = settlement
-                    .take()
-                    .map(|g| Arc::new(std::sync::Mutex::new(Some(g))));
                 let task_settlement = shared_settlement.clone();
                 if let Err(err) = fiber.spawn_native_task(cancel.clone(), async move {
+                    let _in_flight_guard = in_flight_guard;
                     struct StreamTaskPanicGuard {
                         sink: crate::StreamSink,
                         settled: bool,
@@ -1410,7 +1567,12 @@ impl Context {
                                     crate::StreamErrorKind::TaskAborted,
                                     "流式服务执行异常终止（panic 或任务被中止）",
                                 );
-                                self.settle_guard(crate::trace::Outcome::Err(err.code().into()));
+                                let trace_code: Box<str> = if std::thread::panicking() {
+                                    "host_panic".into()
+                                } else {
+                                    err.code().into()
+                                };
+                                self.settle_guard(crate::trace::Outcome::Err(trace_code));
                                 if !self.sink.is_finished() {
                                     self.sink.fail_error(err);
                                 }
@@ -1422,16 +1584,18 @@ impl Context {
                         settled: false,
                         settlement: task_settlement,
                     };
-                    // 取消是**已经发生的事实**时必须先结算：`select!` 默认随机轮询，
-                    // 取消与结果同时就绪时可能先跑业务 future，让已经丢弃的流继续
-                    // 执行副作用。先同步检查一次，再让 select 的取消分支固定优先。
                     if task_cancel.is_cancelled() {
                         let err = crate::StreamError::new(
                             crate::StreamErrorKind::Cancelled,
                             "流式调用已取消：调用方或生命周期已关闭",
                         );
-                        guard.settle_guard(crate::trace::Outcome::Err(err.code().into()));
-                        task_sink.fail_error(err);
+                        if !task_sink.is_finished() {
+                            task_sink.fail_error(err);
+                        }
+                        let code = task_sink
+                            .failed_code()
+                            .unwrap_or_else(|| "cordis.stream.cancelled".into());
+                        guard.settle_guard(crate::trace::Outcome::Err(code));
                         guard.settled = true;
                         return;
                     }
@@ -1442,26 +1606,36 @@ impl Context {
                                 crate::StreamErrorKind::Cancelled,
                                 "流式调用已取消：调用方或生命周期已关闭",
                             );
-                            guard.settle_guard(crate::trace::Outcome::Err(err.code().into()));
-                            task_sink.fail_error(err);
+                            if !task_sink.is_finished() {
+                                task_sink.fail_error(err);
+                            }
+                            let code = task_sink
+                                .failed_code()
+                                .unwrap_or_else(|| "cordis.stream.cancelled".into());
+                            guard.settle_guard(crate::trace::Outcome::Err(code));
                             guard.settled = true;
                         }
                         result = future => {
                             match result {
                                 Ok(()) => {
-                                    let outcome = match task_sink.failed_code() {
-                                        Some(code) => crate::trace::Outcome::Err(code),
-                                        None => crate::trace::Outcome::Ok,
-                                    };
-                                    guard.settle_guard(outcome);
+                                    if task_sink.is_finished() {
+                                        let outcome = match task_sink.failed_code() {
+                                            Some(code) => crate::trace::Outcome::Err(code),
+                                            None => crate::trace::Outcome::Ok,
+                                        };
+                                        guard.settle_guard(outcome);
+                                    } else {
+                                        // 后台移交 sink 的场景：保留 TraceStreamObserver 直到 sink 真正收尾。
+                                        let _ = guard.settlement.take();
+                                    }
                                 }
                                 Err(err) => {
-                                    let code =
-                                        crate::classify_error_code(err.as_ref(), "iface_error");
-                                    guard.settle_guard(crate::trace::Outcome::Err(
-                                        code.into_owned().into_boxed_str(),
-                                    ));
-                                    task_sink.fail_error(err);
+                                    let fallback_code = crate::classify_error_code(err.as_ref(), "iface_error")
+                                        .into_owned()
+                                        .into_boxed_str();
+                                    task_sink.fail_after_drain_boxed(err);
+                                    let code = task_sink.failed_code().unwrap_or(fallback_code);
+                                    guard.settle_guard(crate::trace::Outcome::Err(code));
                                 }
                             }
                             guard.settled = true;
@@ -1490,6 +1664,7 @@ impl Context {
     fn prepare_iface_call(
         self: &Ctx,
         service: &str,
+        version: u32,
         method: &str,
         opts: CallOptions,
         is_stream: bool,
@@ -1572,6 +1747,12 @@ impl Context {
             .as_ref()
             .map(|fiber| fiber.generation_cancel_token())
             .filter(|token| !token.is_cancelled());
+        let in_flight_guard = InFlightCallGuard::new(
+            iface
+                .trace_native_calls()
+                .then_some(callee_fiber.clone())
+                .flatten(),
+        );
         let (callee_uid, callee_plugin) = callee_fiber
             .as_ref()
             .map(|fiber| (fiber.uid(), fiber.name().to_string()))
@@ -1586,7 +1767,7 @@ impl Context {
         let invocation = if has_interceptors {
             Some(crate::CallInvocation {
                 service: Arc::from(service),
-                version: iface.version(),
+                version,
                 method: Arc::from(method),
                 is_stream,
                 call_id,
@@ -1624,6 +1805,7 @@ impl Context {
             call_variant_slot,
             call_ctx,
             invocation,
+            in_flight_guard,
         })
     }
 
@@ -1664,7 +1846,7 @@ impl Context {
         method: &str,
     ) -> Result<()> {
         let offered = iface.version();
-        if version > offered {
+        if version == 0 || version > offered {
             return Err(crate::IfaceVersionMismatch {
                 service: service.to_string(),
                 requested: version,
@@ -1868,6 +2050,17 @@ impl Context {
         self.fiber().effect(setup)
     }
 
+    /// 注册一个可逆副作用；若上下文未绑定或所属 fiber 已进入卸载/处置态，返回 `Err` 而不是 panic。
+    pub fn try_effect<F>(self: &Ctx, setup: F) -> std::result::Result<Disposable, String>
+    where
+        F: FnOnce(Ctx) -> Disposable + Send + 'static,
+    {
+        let Some(fiber) = self.fiber_opt() else {
+            return Err("cannot create effect on inactive context".into());
+        };
+        fiber.try_effect(setup).map_err(|err| err.to_string())
+    }
+
     /// 返回绑定到本上下文所属 fiber **当前装载代次**的 [`crate::CancelToken`]。
     ///
     /// 若本上下文没有活跃 fiber（或所属 fiber 正在卸载/已处置），立即返回已取消的令牌。
@@ -1934,13 +2127,16 @@ impl Context {
             .unwrap_or_else(|err| panic!("{err}"))
     }
 
-    /// 挂一个插件并等它稳定；失败会返回错误。
+    /// 挂一个插件并等它稳定；失败或上下文已处置会返回错误（不 panic）。
     pub fn plugin_and_await(
         self: &Ctx,
         plugin: Arc<dyn Plugin>,
         config: Config,
     ) -> BoxFuture<Result<Arc<Fiber>>> {
-        let fiber = self.plugin(plugin, config);
+        let fiber = match self.try_plugin(plugin, config) {
+            Ok(fiber) => fiber,
+            Err(err) => return Box::pin(async move { Err(err.into()) }),
+        };
         Box::pin(async move {
             fiber.settle().await;
             match fiber.error() {
@@ -2056,7 +2252,12 @@ impl CallSettlementGuard {
 impl Drop for CallSettlementGuard {
     fn drop(&mut self) {
         if !self.settled {
-            self.settle(crate::trace::Outcome::Err("host_cancel".into()));
+            let code = if std::thread::panicking() {
+                "host_panic"
+            } else {
+                "host_cancel"
+            };
+            self.settle(crate::trace::Outcome::Err(code.into()));
         }
     }
 }

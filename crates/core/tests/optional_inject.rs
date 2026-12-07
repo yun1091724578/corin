@@ -113,3 +113,202 @@ async fn optional_provider_changes_do_not_reload_the_consumer() {
         "可选依赖变化不应触发重新 apply"
     );
 }
+
+#[tokio::test]
+async fn optional_inject_respects_check_predicate_and_parent_bubbling() {
+    let app = App::new();
+    let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ready_c = ready.clone();
+    let provider = plugin_fn(
+        "checked-opt-provider",
+        Inject::default(),
+        move |ctx: Ctx, _cfg| {
+            let ready_c = ready_c.clone();
+            Box::pin(async move {
+                ctx.provide_checked(
+                    "checked-opt",
+                    Dyn::new(42u32),
+                    Arc::new(move |_| ready_c.load(Ordering::SeqCst)),
+                )?;
+                Ok(())
+            })
+        },
+    );
+    app.plugin(provider, Config::Null).await.unwrap();
+
+    // 父 fiber 声明 optional_inject，子 fiber 不声明，验证沿父链冒泡。
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_c = seen.clone();
+    let parent = plugin_fn("opt-parent", Inject::default(), move |ctx: Ctx, _cfg| {
+        let seen_c = seen_c.clone();
+        Box::pin(async move {
+            let child = plugin_fn("opt-child", Inject::default(), move |cctx: Ctx, _cfg| {
+                let seen_c = seen_c.clone();
+                Box::pin(async move {
+                    let before = cctx.require("checked-opt").is_ok();
+                    seen_c.lock().unwrap().push(before);
+                    Ok(())
+                })
+            });
+            ctx.plugin_and_await(child, Config::Null).await?;
+            Ok(())
+        })
+    });
+    let f = app.store.plugin_with_optional(
+        &app.root,
+        parent,
+        Config::Null,
+        Inject::default(),
+        &["checked-opt".to_string()],
+    );
+    f.settle().await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![false],
+        "check=false 时 optional_inject 必须拒绝解析"
+    );
+
+    ready.store(true, Ordering::SeqCst);
+    assert!(
+        f.ctx_opt().unwrap().require("checked-opt").is_ok(),
+        "check=true 后 optional_inject 应可解析"
+    );
+    app.close().await;
+}
+
+#[tokio::test]
+async fn optional_consumer_in_flight_call_drains_before_provider_disposer_and_notifies() {
+    use cordis_core::{BoxFuture, CallContext, ExternService};
+
+    struct SlowSvc {
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        in_flight: Arc<AtomicUsize>,
+    }
+    impl ExternService for SlowSvc {
+        fn service(&self) -> &str {
+            "slow-opt"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn methods(&self) -> Vec<String> {
+            vec!["ping".to_string()]
+        }
+        fn trace_native_calls(&self) -> bool {
+            true
+        }
+        fn call(
+            &self,
+            _ctx: CallContext,
+            _m: String,
+            _a: Config,
+        ) -> BoxFuture<cordis_core::Result<Config>> {
+            let entered = self.entered.clone();
+            let release = self.release.clone();
+            let in_flight = self.in_flight.clone();
+            Box::pin(async move {
+                in_flight.fetch_add(1, Ordering::SeqCst);
+                entered.notify_one();
+                release.notified().await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                Ok(Config::from(true))
+            })
+        }
+    }
+
+    let app = App::new();
+    let seen_service_events = Arc::new(AtomicUsize::new(0));
+    let seen_c = seen_service_events.clone();
+    let _sub = app.root.on("internal/service", move |call| {
+        let seen_c = seen_c.clone();
+        Box::pin(async move {
+            if call
+                .args
+                .first()
+                .and_then(|d| d.downcast::<String>())
+                .is_some_and(|n| n.as_str() == "slow-opt@1")
+            {
+                seen_c.fetch_add(1, Ordering::SeqCst);
+            }
+            None
+        }) as BoxFuture<cordis_core::Ret>
+    });
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let disposer_saw_in_flight = Arc::new(AtomicUsize::new(999));
+
+    let entered_c = entered.clone();
+    let release_c = release.clone();
+    let in_flight_c = in_flight.clone();
+    let disposer_saw_c = disposer_saw_in_flight.clone();
+
+    let provider = plugin_fn("slow-provider", Inject::default(), move |ctx: Ctx, _cfg| {
+        let entered_c = entered_c.clone();
+        let release_c = release_c.clone();
+        let in_flight_c = in_flight_c.clone();
+        let disposer_saw_c = disposer_saw_c.clone();
+        Box::pin(async move {
+            let in_flight_d = in_flight_c.clone();
+            ctx.effect(move |_| {
+                cordis_core::Disposable::new(move || {
+                    Box::pin(async move {
+                        disposer_saw_c.store(in_flight_d.load(Ordering::SeqCst), Ordering::SeqCst);
+                    })
+                })
+            });
+            ctx.provide_iface(
+                "slow-opt@1",
+                Arc::new(SlowSvc {
+                    entered: entered_c,
+                    release: release_c,
+                    in_flight: in_flight_c,
+                }),
+            )?;
+            Ok(())
+        })
+    });
+    let prov = app.plugin(provider, Config::Null).await.unwrap();
+    let consumer = app.store.plugin_with_optional(
+        &app.root,
+        plugin_fn("opt-caller", Inject::default(), |_, _| {
+            Box::pin(async { Ok(()) })
+        }),
+        Config::Null,
+        Inject::default(),
+        &["slow-opt@1".to_string()],
+    );
+    consumer.settle().await;
+    let cctx = consumer.ctx_opt().unwrap();
+
+    let call_task =
+        tokio::spawn(async move { cctx.call_iface("slow-opt@1", 1, "ping", Config::Null).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .expect("call should enter SlowSvc::call within 5s");
+
+    let dispose_task = tokio::spawn(async move { prov.dispose().await });
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert_eq!(
+        disposer_saw_in_flight.load(Ordering::SeqCst),
+        999,
+        "在途调用尚未结束，provider disposer 不得提前运行"
+    );
+
+    release.notify_one();
+    assert!(call_task.await.unwrap().is_ok());
+    dispose_task.await.unwrap();
+    assert_eq!(
+        disposer_saw_in_flight.load(Ordering::SeqCst),
+        0,
+        "provider disposer 执行时在途调用必须已排空"
+    );
+    tokio::task::yield_now().await;
+    assert!(
+        seen_service_events.load(Ordering::SeqCst) >= 1,
+        "internal/service 应通知可选服务变更"
+    );
+    app.close().await;
+}

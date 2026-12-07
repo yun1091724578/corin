@@ -1086,3 +1086,133 @@ async fn custom_stream_window_and_async_stream_precheck_and_t1_tracing() {
 
     app.close().await;
 }
+
+#[tokio::test]
+async fn c_strm_1_2_3_clean_close_trace_no_sleep_payload_no_double_box_and_panic_classification() {
+    use cordis_core::{ErrorPayload, Outcome, TraceRecord, TraceSink};
+
+    struct Collector(Arc<Mutex<Vec<TraceRecord>>>);
+    impl TraceSink for Collector {
+        fn record(&self, record: TraceRecord) {
+            self.0.lock().unwrap().push(record);
+        }
+    }
+
+    struct StreamEdgeSvc;
+    impl ExternService for StreamEdgeSvc {
+        fn service(&self) -> &str {
+            "strm-edge@1"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn methods(&self) -> Vec<String> {
+            vec![
+                "clean_then_yield".into(),
+                "fail_then_err".into(),
+                "sync_panic".into(),
+            ]
+        }
+        fn trace_native_calls(&self) -> bool {
+            true
+        }
+        fn call(
+            &self,
+            _call_ctx: cordis_core::CallContext,
+            _method: String,
+            _args: Config,
+        ) -> BoxFuture<Result<Config>> {
+            Box::pin(async { Ok(Config::Null) })
+        }
+        fn call_stream(
+            &self,
+            _call_ctx: cordis_core::CallContext,
+            method: String,
+            _args: Config,
+            sink: StreamSink,
+        ) -> BoxFuture<Result<()>> {
+            match method.as_str() {
+                "clean_then_yield" => Box::pin(async move {
+                    let _ = sink.send(json!("item-1")).await;
+                    sink.close();
+                    // 模拟 close() 之后仍有异步收尾（如刷 usage / 关连接）
+                    tokio::task::yield_now().await;
+                    Ok(())
+                }),
+                "fail_then_err" => Box::pin(async move {
+                    let _ = sink.send(json!("partial")).await;
+                    sink.fail_after_drain_payload(
+                        ErrorPayload::new("primary stream fault")
+                            .with_code("primary_code")
+                            .with_category("provider")
+                            .with_certainty("executed"),
+                    );
+                    Err("secondary_ignored_err".into())
+                }),
+                "sync_panic" => {
+                    panic!("sync prefix panic before first await");
+                }
+                _ => Box::pin(async { Err("unknown".into()) }),
+            }
+        }
+    }
+
+    let app = App::new();
+    let traces = Arc::new(Mutex::new(Vec::new()));
+    assert!(app.set_trace_sink(Arc::new(Collector(traces.clone()))));
+    app.root
+        .provide_iface("strm-edge@1", Arc::new(StreamEdgeSvc))
+        .unwrap();
+
+    // 1. C-STRM-1: close() + EOF 后立刻 drop(stream)，不得取消提供者也不必 sleep 即见 Outcome::Ok
+    {
+        let mut s = app
+            .root
+            .call_iface_stream("strm-edge@1", 1, "clean_then_yield", json!([]))
+            .unwrap();
+        assert_eq!(s.next().await.unwrap(), Some(json!("item-1")));
+        assert_eq!(s.next().await.unwrap(), None);
+        drop(s);
+    }
+    {
+        let list = traces.lock().unwrap();
+        let rec = list.last().expect("trace recorded immediately on EOF");
+        assert_eq!(rec.name.as_ref(), "strm-edge@1.clean_then_yield");
+        assert_eq!(rec.outcome, Outcome::Ok);
+    }
+
+    // 2. C-STRM-2 & C-STRM-3: fail_after_drain_payload 保留 ErrorPayload 且与 TraceSink 结局一致
+    {
+        let mut s = app
+            .root
+            .call_iface_stream("strm-edge@1", 1, "fail_then_err", json!([]))
+            .unwrap();
+        assert_eq!(s.next().await.unwrap(), Some(json!("partial")));
+        let err = s.next().await.unwrap_err();
+        let payload = err
+            .downcast_ref::<ErrorPayload>()
+            .expect("fail_after_drain_payload 不得双重装箱");
+        assert_eq!(payload.code, "primary_code");
+        assert_eq!(payload.category, "provider");
+    }
+    {
+        let list = traces.lock().unwrap();
+        let rec = list.last().unwrap();
+        assert_eq!(rec.outcome, Outcome::Err("primary_code".into()));
+    }
+
+    // 3. C-STRM-3: 同步前缀 panic 必须记录 host_panic 而不是 host_cancel
+    let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = app
+            .root
+            .call_iface_stream("strm-edge@1", 1, "sync_panic", json!([]));
+    }));
+    assert!(panic_res.is_err());
+    {
+        let list = traces.lock().unwrap();
+        let rec = list.last().unwrap();
+        assert_eq!(rec.outcome, Outcome::Err("host_panic".into()));
+    }
+
+    app.close().await;
+}

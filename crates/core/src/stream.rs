@@ -211,12 +211,13 @@ impl StreamState {
             }
             life.waiting.drain(..).collect::<Vec<_>>()
         };
-        // 更新值并唤醒所有接收者；`send_replace` 即使此刻没有接收者也保留 `true`，
-        // 于是"收尾后才订阅"的发送者/消费者不会错过。
-        self.done.send_replace(true);
         if let Some(observer) = self.observer.get() {
             observer.finished(&outcome, waiting);
         }
+        // 更新值并唤醒所有接收者；`send_replace` 即使此刻没有接收者也保留 `true`，
+        // 于是"收尾后才订阅"的发送者/消费者不会错过。
+        // 必须在 observer.finished 之后调用，确保消费端读到 EOF/Err 时 TraceRecord 已落盘。
+        self.done.send_replace(true);
         true
     }
 
@@ -238,10 +239,10 @@ impl StreamState {
             life.trailing_fault = Some(trailing_fault);
             life.waiting.drain(..).collect::<Vec<_>>()
         };
-        self.done.send_replace(true);
         if let Some(observer) = self.observer.get() {
             observer.finished(&outcome, waiting);
         }
+        self.done.send_replace(true);
         true
     }
 
@@ -321,7 +322,20 @@ impl StreamSink {
 
     /// 装配观察者（宿主用）。**先装配者生效**——一条流只有一次机会。
     pub fn observe(&self, observer: Arc<dyn StreamObserver>) {
-        let _ = self.state.observer.set(observer);
+        if self.state.observer.set(observer).is_ok() {
+            let (outcome, waiting) = {
+                let mut life = self.state.life.lock().unwrap();
+                (
+                    life.outcome.clone(),
+                    life.waiting.drain(..).collect::<Vec<_>>(),
+                )
+            };
+            if let Some(outcome) = outcome {
+                if let Some(obs) = self.state.observer.get() {
+                    obs.finished(&outcome, waiting);
+                }
+            }
+        }
     }
 
     pub fn window(&self) -> usize {
@@ -342,6 +356,13 @@ impl StreamSink {
     /// 这条流是否已经收尾（宿主用它决定"要不要再补一件返回值"）。
     pub fn is_finished(&self) -> bool {
         self.state.is_finished()
+    }
+
+    pub(crate) fn has_pending_delivery(&self) -> bool {
+        let life = self.state.life.lock().unwrap();
+        self.tx.max_capacity() > self.tx.capacity()
+            || life.trailing.is_some()
+            || life.trailing_fault.is_some()
     }
 
     /// 非阻塞推一块：窗口满 ⇒ `Pending`（**块没被接受**），已收尾/消费者离场 ⇒ `Gone`。
@@ -465,10 +486,10 @@ impl StreamSink {
             life.outcome = Some(StreamOutcome::Closed);
             life.waiting.drain(..).collect::<Vec<_>>()
         };
-        self.state.done.send_replace(true);
         if let Some(observer) = self.state.observer.get() {
             observer.finished(&StreamOutcome::Closed, waiting);
         }
+        self.state.done.send_replace(true);
         PushOutcome::Sent
     }
 
@@ -490,14 +511,18 @@ impl StreamSink {
     /// 错误（缓冲丢弃），并可直接通过 `err.downcast_ref::<T>()` 取回原始错误对象
     /// （例如跨 ABI 的 `ErrorPayload`）。
     ///
-    /// 注意：请传入具体错误值 `E`（如 `ErrorPayload`）或已擦除的 [`crate::Error`]，
-    /// 避免传入具体类型的 `Box<E>`——否则 `Into<Error>` 会双重装箱为 `Box<Box<E>>`，
-    /// 导致调用方 `downcast_ref::<E>()` 返回 `None`。
+    /// 注意：请传入具体错误值 `E`（如 `ErrorPayload`）或直接调用 [`StreamSink::fail_error_payload`] /
+    /// [`StreamSink::fail_boxed_error`]，避免传入具体类型的 `Box<E>`——否则 `Into<Error>` 会双重装箱为
+    /// `Box<Box<E>>`，导致调用方 `downcast_ref::<E>()` 返回 `None`。
     ///
     /// 与 [`StreamSink::fail`] 共享同一套“收尾恰好一次”语义：流已经收尾或消费者
     /// 已离场时返回 [`PushOutcome::Gone`]。
     pub fn fail_error(&self, err: impl Into<crate::Error>) -> PushOutcome {
-        let err = err.into();
+        self.fail_boxed_error(err.into())
+    }
+
+    /// 直接以 [`crate::Error`] 失败收尾（避免 `Box<T>` 误走 `Into<Error>` 双重装箱）。
+    pub fn fail_boxed_error(&self, err: crate::Error) -> PushOutcome {
         let message = err.to_string();
         let code = crate::classify_error_code(err.as_ref(), "stream_failed")
             .into_owned()
@@ -513,13 +538,22 @@ impl StreamSink {
         }
     }
 
+    /// 直接以 [`crate::ErrorPayload`] 失败收尾（避免 `Box<ErrorPayload>` 双重装箱丢失元数据）。
+    pub fn fail_error_payload(&self, payload: crate::ErrorPayload) -> PushOutcome {
+        self.fail_boxed_error(Box::new(payload))
+    }
+
     /// 排空式失败收尾（保留具体错误类型）：不丢弃已经进入通道缓冲的数据块，
     /// 消费者顺序读完所有缓冲块后再在终态收到 `Err(err)`（保留具体错误类型可 `downcast_ref`）；
     /// 同时立即以 [`StreamOutcome::Failed`] 通知观察者并拒绝后续推送。
     ///
     /// 适用于“流式输出中途出错但前置增量/部分产物仍需交付”的场景（如 LLM 流式生成）。
     pub fn fail_after_drain(&self, err: impl Into<crate::Error>) -> PushOutcome {
-        let err = err.into();
+        self.fail_after_drain_boxed(err.into())
+    }
+
+    /// 直接以 [`crate::Error`] 排空式失败收尾（避免 `Box<T>` 误走 `Into<Error>` 双重装箱）。
+    pub fn fail_after_drain_boxed(&self, err: crate::Error) -> PushOutcome {
         let message = err.to_string();
         let code = crate::classify_error_code(err.as_ref(), "stream_failed")
             .into_owned()
@@ -533,6 +567,11 @@ impl StreamSink {
         } else {
             PushOutcome::Gone
         }
+    }
+
+    /// 直接以 [`crate::ErrorPayload`] 排空式失败收尾（避免 `Box<ErrorPayload>` 双重装箱丢失元数据）。
+    pub fn fail_after_drain_payload(&self, payload: crate::ErrorPayload) -> PushOutcome {
+        self.fail_after_drain_boxed(Box::new(payload))
     }
 
     pub(crate) fn failed_code(&self) -> Option<Box<str>> {
@@ -667,23 +706,23 @@ impl Drop for AsyncStream {
     /// 消费者离场：提供者的下一次推送拿到 `Gone`，等待中的 credit 回调交给
     /// observer 去驳回（否则插件会一直等一个永远不来的额度）。
     fn drop(&mut self) {
-        // 先登记"消费者离场"：这样即使取消立刻唤醒提供者并让它调用 `fail`，
-        // observer 看到的仍是 Abandoned（丢弃流）而不是一次伪失败。
+        // 先登记"消费者离场"：只有流尚未正常收尾（close/fail）且本次确实由 Drop 转为 Abandoned 时，
+        // 才取消提供者任务与 CallContext 槽位；正常 close() + EOF 后的 Drop 不得取消提供者的异步收尾。
         self.state.gone.store(true, Ordering::SeqCst);
         let err = StreamError::new(StreamErrorKind::Cancelled, "消费者已经不再读这条流");
         let code = err.code().into();
-        self.state.finish(
+        let abandoned = self.state.finish(
             StreamOutcome::Abandoned,
             Some(StreamFault::from_error(Box::new(err))),
             Some(code),
         );
-        // 再取消提供者任务与 CallContext 槽位：它可能正卡在一次与流无关的 await 上，
-        // 单靠 `gone` 标记永远不会醒来。取消是同步的；等待在 fiber 卸载路径。
-        if let Some(slot) = self.call_cancel.take() {
-            slot.cancel_on_drop();
-        }
-        if let Some(cancel) = self.cancel.take() {
-            cancel.cancel();
+        if abandoned {
+            if let Some(slot) = self.call_cancel.take() {
+                slot.cancel_on_drop();
+            }
+            if let Some(cancel) = self.cancel.take() {
+                cancel.cancel();
+            }
         }
     }
 }

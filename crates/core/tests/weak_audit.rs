@@ -240,3 +240,42 @@ fn dropping_an_app_with_a_root_listener_releases_the_store() {
         "根级 Hook 必须弱持根 ctx，否则 App 关闭后 Store 仍被环吊住"
     );
 }
+
+#[tokio::test]
+async fn dropping_app_with_mounted_plugin_cancels_tasks_and_releases_store() {
+    let weak_store;
+    let task_cancel = std::sync::Arc::new(std::sync::Mutex::new(None::<cordis_core::CancelToken>));
+    let task_cancel_w = task_cancel.clone();
+    {
+        let app = App::new();
+        weak_store = std::sync::Arc::downgrade(&app.store);
+        let plugin = cordis_core::plugin_fn(
+            "mounted-leaker",
+            cordis_core::Inject::default(),
+            move |ctx: Ctx, _cfg| {
+                let task_cancel_w = task_cancel_w.clone();
+                Box::pin(async move {
+                    let tok = ctx
+                        .spawn_scoped(|cancel| async move {
+                            cancel.cancelled().await;
+                        })
+                        .expect("spawn_scoped");
+                    *task_cancel_w.lock().unwrap() = Some(tok);
+                    ctx.effect(|_| cordis_core::Disposable::sync(|| {}));
+                    Ok(())
+                })
+            },
+        );
+        app.plugin(plugin, cordis_core::Config::Null).await.unwrap();
+    }
+    let tok = task_cancel.lock().unwrap().take().expect("token recorded");
+    assert!(
+        tok.is_cancelled(),
+        "App 未调 close().await 直接 Drop 时，子插件的 spawn_scoped 令牌必须立即取消"
+    );
+    tokio::task::yield_now().await;
+    assert!(
+        weak_store.upgrade().is_none(),
+        "App 直接 Drop 后 Store 不得因 Fiber.parent/RootKeepalive 强引用环永久泄漏"
+    );
+}

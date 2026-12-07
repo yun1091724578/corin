@@ -339,7 +339,7 @@ async fn host_startup_and_method_allow_list_public_contract() {
     assert_eq!(startup_policy_for(&app.root), Some(startup));
 
     let allow = MethodAllowList::new().allow_row_method("demo", "svc", "ping");
-    set_method_allow_list_for(&app.root, Some(allow.clone()));
+    set_method_allow_list_for(&app, Some(allow.clone()));
     assert_eq!(method_allow_list_for(&app.root), Some(allow));
 
     app.close().await;

@@ -164,7 +164,7 @@ async fn call_auth_hook_blocks_call_iface_and_stream_before_provider_and_fails_c
         )
         .expect("provide kv");
 
-    app.store.set_call_auth_hook(Some(Arc::new(
+    app.set_call_auth_hook(Some(Arc::new(
         |caller: &CallerIdentity, service: &str, method: &str| {
             if caller.row_label.as_deref() == Some("reader") && service == "kv" && method == "read"
             {
@@ -233,7 +233,7 @@ async fn call_auth_hook_blocks_call_iface_and_stream_before_provider_and_fails_c
     );
 
     // 授权钩子内部 panic 必须按 fail-closed 拒绝，绝不放行。
-    app.store.set_call_auth_hook(Some(Arc::new(
+    app.set_call_auth_hook(Some(Arc::new(
         |_caller: &CallerIdentity, _service: &str, _method: &str| {
             panic!("auth policy bug");
         },
@@ -247,6 +247,110 @@ async fn call_auth_hook_blocks_call_iface_and_stream_before_provider_and_fails_c
         "应明确指出 fail-closed: {panic_err}"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1, "panic 时也不得执行提供者");
+
+    app.close().await;
+}
+
+#[tokio::test]
+async fn c_sec_1_composable_auth_disposed_get_and_version_zero_check() {
+    use cordis_core::{Dyn, Outcome, TraceRecord, TraceSink};
+    use std::sync::Mutex;
+
+    struct Collector(Arc<Mutex<Vec<TraceRecord>>>);
+    impl TraceSink for Collector {
+        fn record(&self, record: TraceRecord) {
+            self.0.lock().unwrap().push(record);
+        }
+    }
+
+    struct EchoSvc;
+    impl ExternService for EchoSvc {
+        fn service(&self) -> &str {
+            "echo@1"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn methods(&self) -> Vec<String> {
+            vec!["ping".into()]
+        }
+        fn call(
+            &self,
+            _ctx: CallContext,
+            _m: String,
+            _a: Config,
+        ) -> BoxFuture<cordis_core::Result<Config>> {
+            Box::pin(async { Ok(json!("pong")) })
+        }
+    }
+
+    let app = App::new();
+    let traces = Arc::new(Mutex::new(Vec::new()));
+    assert!(app.set_trace_sink(Arc::new(Collector(traces.clone()))));
+    app.root.provide_iface("echo@1", Arc::new(EchoSvc)).unwrap();
+
+    // 1. version == 0 rejected with iface_version_mismatch trace code.
+    let err = app
+        .root
+        .call_iface("echo@1", 0, "ping", json!([]))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("版本"), "{err}");
+    {
+        let list = traces.lock().unwrap();
+        assert_eq!(
+            list.last().unwrap().outcome,
+            Outcome::Err("iface_version_mismatch".into())
+        );
+    }
+
+    // 2. Composable add_call_auth_hook + Disposable removal.
+    let deny_guard = app.add_call_auth_hook(Arc::new(|_caller, _svc, method| {
+        if method == "ping" {
+            Err("blocked by extra hook".into())
+        } else {
+            Ok(())
+        }
+    }));
+    assert!(app
+        .root
+        .call_iface("echo@1", 1, "ping", json!([]))
+        .await
+        .is_err());
+    deny_guard.run().await;
+    assert_eq!(
+        app.root
+            .call_iface("echo@1", 1, "ping", json!([]))
+            .await
+            .unwrap(),
+        json!("pong")
+    );
+
+    // 3. ctx.get fail-closed on disposed context & failing Impl.check.
+    let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ready_c = ready.clone();
+    app.root
+        .provide_checked(
+            "gated-get",
+            Dyn::new(7u32),
+            Arc::new(move |_| ready_c.load(Ordering::SeqCst)),
+        )
+        .unwrap();
+    assert!(app.root.get("gated-get").is_none());
+    ready.store(true, Ordering::SeqCst);
+    assert!(app.root.get("gated-get").is_some());
+
+    let p = plugin_fn("get-holder", Inject::default(), |_, _| {
+        Box::pin(async { Ok(()) })
+    });
+    let pf = app.plugin(p, Config::Null).await.unwrap();
+    let pctx = pf.ctx();
+    assert!(pctx.get("gated-get").is_some());
+    pf.dispose().await;
+    assert!(
+        pctx.get("gated-get").is_none(),
+        "已处置上下文不得通过 ctx.get 读到服务"
+    );
 
     app.close().await;
 }

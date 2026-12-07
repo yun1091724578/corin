@@ -45,6 +45,12 @@ pub fn classify_error_code<'a>(
         if node.downcast_ref::<crate::ValidationError>().is_some() {
             return Cow::Borrowed("invalid_config");
         }
+        if node.downcast_ref::<crate::ReloadDeferred>().is_some() {
+            return Cow::Borrowed("reload_deferred");
+        }
+        if node.downcast_ref::<crate::SpawnScopedError>().is_some() {
+            return Cow::Borrowed("spawn_scoped_failed");
+        }
         current = node.source();
     }
     Cow::Borrowed(fallback)
@@ -56,12 +62,18 @@ pub fn classify_error_code<'a>(
 /// 供跨 ABI 传输（`cordis-host::ffi_buf::payload_of`）与上层编排消费复用。
 pub fn to_error_payload(err: &(dyn std::error::Error + 'static)) -> ErrorPayload {
     let outer_message = err.to_string();
+    let mut fallback_payload: Option<ErrorPayload> = None;
     let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
     while let Some(node) = current {
         if let Some(payload) = node.downcast_ref::<ErrorPayload>() {
             let mut out = payload.clone();
-            out.error = outer_message;
-            return out;
+            out.error = outer_message.clone();
+            if !out.code.is_empty() && out.code != "unknown" {
+                return out;
+            }
+            if fallback_payload.is_none() {
+                fallback_payload = Some(out);
+            }
         }
         if node.downcast_ref::<crate::MethodUnauthorized>().is_some() {
             return ErrorPayload::new(outer_message)
@@ -98,9 +110,21 @@ pub fn to_error_payload(err: &(dyn std::error::Error + 'static)) -> ErrorPayload
                 .with_category("protocol")
                 .with_certainty("not_executed");
         }
+        if node.downcast_ref::<crate::ReloadDeferred>().is_some() {
+            return ErrorPayload::new(outer_message)
+                .with_code("reload_deferred")
+                .with_category("lifecycle")
+                .with_certainty("unknown");
+        }
+        if node.downcast_ref::<crate::SpawnScopedError>().is_some() {
+            return ErrorPayload::new(outer_message)
+                .with_code("spawn_scoped_failed")
+                .with_category("lifecycle")
+                .with_certainty("not_executed");
+        }
         current = node.source();
     }
-    ErrorPayload::new(outer_message)
+    fallback_payload.unwrap_or_else(|| ErrorPayload::new(outer_message))
 }
 
 #[cfg(test)]

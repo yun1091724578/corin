@@ -153,7 +153,7 @@ async fn plane1_loader_report_and_method_allow_list_bridge_optional_inject() {
     let allow = MethodAllowList::new()
         .allow_row_declared_injects("engine", &*engine_template, None)
         .unwrap();
-    set_method_allow_list_for(&app.root, Some(allow));
+    set_method_allow_list_for(&app, Some(allow));
 
     let path = std::env::temp_dir().join(format!("cordis-p1-opt-{}.yml", std::process::id()));
     std::fs::write(

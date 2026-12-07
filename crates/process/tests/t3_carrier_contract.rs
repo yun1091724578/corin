@@ -1055,3 +1055,49 @@ async fn t3_sandbox_strict_rejects_unsupported_and_accepts_custom_launcher() {
     assert_eq!(post_err.certainty, "not_executed");
     assert!(dishonest_sup.current_worker_pid().is_none());
 }
+
+#[tokio::test]
+async fn c_life_2_theorem63_teardown_drains_dependent_before_killing_t3_worker() {
+    use cordis_core::{plugin_fn, App, Inject};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let app = App::new();
+    let cfg = ProcessServiceConfig::new("t63echo", 1, base_spec(vec![]))
+        .with_methods(["echo"])
+        .with_eager_start(true);
+    app.plugin(
+        Arc::new(ProcessPlugin::new("t63-provider", cfg)),
+        cordis_core::Config::Null,
+    )
+    .await
+    .unwrap();
+
+    let cleanup_call_ok = Arc::new(AtomicBool::new(false));
+    let cleanup_call_ok_c = cleanup_call_ok.clone();
+    let consumer = plugin_fn("t63-consumer", Inject::of(&["t63echo@1"]), move |ctx, _| {
+        let cleanup_call_ok_c = cleanup_call_ok_c.clone();
+        Box::pin(async move {
+            let cctx = ctx.clone();
+            ctx.effect(move |_| {
+                cordis_core::Disposable::new(move || {
+                    Box::pin(async move {
+                        let res = cctx
+                            .call_iface("t63echo@1", 1, "echo", json!({"bye": true}))
+                            .await;
+                        cleanup_call_ok_c.store(res.is_ok(), Ordering::SeqCst);
+                    })
+                })
+            });
+            Ok(())
+        })
+    });
+    app.plugin(consumer, cordis_core::Config::Null)
+        .await
+        .unwrap();
+
+    app.close().await;
+    assert!(
+        cleanup_call_ok.load(Ordering::SeqCst),
+        "Theorem 63: 下游依赖方清理期间 T3 worker 必须仍存活直至 wait_for_dependents 完成"
+    );
+}

@@ -702,20 +702,20 @@ impl MethodAllowList {
 /// 传 `Some(policy)` 后，本 `App` 上所有经由 `Context::call_iface`、`Context::call_iface_stream`
 /// 及 T2 `HostApi::ctx_call_iface` 发起的方法调用都会在执行前按宿主绑定的 [`CallerIdentity`]
 /// 校验白名单（默认拒绝）；传 `None` 清除白名单限制。
-pub fn set_method_allow_list_for(ctx: &Ctx, policy: Option<MethodAllowList>) {
+pub fn set_method_allow_list_for(app: &cordis_core::App, policy: Option<MethodAllowList>) {
     match policy {
         Some(policy) => {
             let shared = Arc::new(policy.clone());
-            ctx.store.set_call_auth_hook(Some(Arc::new(
+            app.set_call_auth_hook(Some(Arc::new(
                 move |caller: &CallerIdentity, service: &str, method: &str| {
                     shared.check(caller, service, method)
                 },
             )));
-            ctx.store.set_extension(policy);
+            app.store.set_extension(policy);
         }
         None => {
-            ctx.store.set_call_auth_hook(None);
-            ctx.store.remove_extension::<MethodAllowList>();
+            app.set_call_auth_hook(None);
+            app.store.remove_extension::<MethodAllowList>();
         }
     }
 }

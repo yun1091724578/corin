@@ -113,20 +113,26 @@ pub fn current_call_id() -> u64 {
 }
 
 /// 调用 Span 作用域的 RAII 守卫：析构时恢复上一个 Span ID（含 unwind 路径）。
+/// 显式标记 `!Send + !Sync`，防止跨 `.await` 持有导致线程局部状态串线。
 pub struct CallSpanGuard {
     previous: u64,
+    _not_send: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 impl Drop for CallSpanGuard {
     fn drop(&mut self) {
-        CURRENT_SPAN_ID.with(|cell| cell.set(self.previous));
+        let prev = self.previous;
+        let _ = CURRENT_SPAN_ID.try_with(|cell| cell.set(prev));
     }
 }
 
 /// 在当前线程的同步执行窗口内设置活跃调用 Span ID，离开作用域自动恢复。
 pub fn enter_call_span(call_id: u64) -> CallSpanGuard {
     let previous = CURRENT_SPAN_ID.with(|cell| cell.replace(call_id));
-    CallSpanGuard { previous }
+    CallSpanGuard {
+        previous,
+        _not_send: std::marker::PhantomData,
+    }
 }
 
 /// 把调用 Span ID 绑定到任意异步 Future：每次 `poll` 前进入、返回或 panic 后恢复。
@@ -164,14 +170,16 @@ pub fn current_correlation_id() -> Option<Arc<str>> {
 }
 
 /// 关联标识作用域的 RAII 守卫：析构时恢复上一个值（含 unwind 路径）。
+/// 显式标记 `!Send + !Sync`，防止跨 `.await` 持有导致线程局部状态串线。
 pub struct CorrelationGuard {
     previous: Option<Arc<str>>,
+    _not_send: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 impl Drop for CorrelationGuard {
     fn drop(&mut self) {
         let previous = self.previous.take();
-        CORRELATION_ID.with(|cell| {
+        let _ = CORRELATION_ID.try_with(|cell| {
             *cell.borrow_mut() = previous;
         });
     }
@@ -183,7 +191,10 @@ impl Drop for CorrelationGuard {
 /// 各自的 `correlation_id` 而不互相串线。
 pub fn enter_correlation(id: Option<Arc<str>>) -> CorrelationGuard {
     let previous = CORRELATION_ID.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), id));
-    CorrelationGuard { previous }
+    CorrelationGuard {
+        previous,
+        _not_send: std::marker::PhantomData,
+    }
 }
 
 /// 把关联标识绑定到任意异步 Future：每次 `poll` 前进入、返回或 panic 后恢复，
@@ -244,17 +255,18 @@ impl<F> ScopedCaller<F> {
     }
 }
 
-pub(crate) struct RestoreCaller(u64);
+pub(crate) struct RestoreCaller(u64, std::marker::PhantomData<std::rc::Rc<()>>);
 
 impl Drop for RestoreCaller {
     fn drop(&mut self) {
-        CALLER_UID.with(|cell| cell.set(self.0));
+        let prev = self.0;
+        let _ = CALLER_UID.try_with(|cell| cell.set(prev));
     }
 }
 
 pub(crate) fn enter_caller_uid(uid: u64) -> RestoreCaller {
     let prev = CALLER_UID.with(|cell| cell.replace(uid));
-    RestoreCaller(prev)
+    RestoreCaller(prev, std::marker::PhantomData)
 }
 
 impl<F: Future + Unpin> Future for ScopedCaller<F> {
@@ -263,7 +275,7 @@ impl<F: Future + Unpin> Future for ScopedCaller<F> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         let previous = CALLER_UID.with(|cell| cell.replace(this.uid));
-        let _restore = RestoreCaller(previous);
+        let _restore = RestoreCaller(previous, std::marker::PhantomData);
         let _corr = this
             .correlation_id
             .as_ref()

@@ -87,6 +87,8 @@
 |---|---|---|
 | `App` | struct | `crates/core/src/lib.rs` |
 | `App::set_trace_sink` | fn | `crates/core/src/lib.rs` |
+| `App::set_call_auth_hook` | fn | `crates/core/src/lib.rs` |
+| `App::add_call_auth_hook` | fn | `crates/core/src/lib.rs` |
 | `App::add_call_interceptor` | fn | `crates/core/src/lib.rs` |
 | `CallInterceptor` | trait | `crates/core/src/interceptor.rs` |
 | `CallInvocation` | struct | `crates/core/src/interceptor.rs` |
@@ -104,7 +106,6 @@
 | `Store::pending_background_cleanups` | fn | `crates/core/src/store.rs` |
 | `Store::wait_background_cleanups` | fn | `crates/core/src/store.rs` |
 | `CallAuthHook` | type | `crates/core/src/store.rs` |
-| `Store::set_call_auth_hook` | fn | `crates/core/src/store.rs` |
 | `Store::has_call_auth_hook` | fn | `crates/core/src/store.rs` |
 | `Store::authorize_call` | fn | `crates/core/src/store.rs` |
 | `Store::plugin_with_host_label` | fn | `crates/core/src/store.rs` |

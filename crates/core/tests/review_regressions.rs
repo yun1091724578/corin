@@ -3462,3 +3462,270 @@ async fn r5_p1_fail_closed_fiber_cannot_be_resurrected_by_update_and_sync_filter
     assert!(f2.error().is_some());
     app2.close().await;
 }
+
+#[tokio::test]
+async fn c_life_4_disposed_plugin_and_await_try_effect_restart_and_multi_realm_deps() {
+    let app = App::new();
+    let p = plugin_fn("disposed-parent", Inject::default(), |_, _| {
+        Box::pin(async { Ok(()) })
+    });
+    let pf = app.plugin(p, Config::Null).await.unwrap();
+    let dead_ctx = pf.ctx();
+    pf.dispose().await;
+
+    // 1. plugin_and_await / try_effect on disposed ctx must return Err, not panic.
+    let child = plugin_fn("child", Inject::default(), |_, _| {
+        Box::pin(async { Ok(()) })
+    });
+    assert!(dead_ctx
+        .plugin_and_await(child, Config::Null)
+        .await
+        .is_err());
+    assert!(dead_ctx
+        .try_effect(|_| cordis_core::Disposable::sync(|| {}))
+        .is_err());
+
+    // 2. Fiber::restart recovers from Failed + restart_and_settle settles dependents.
+    let should_fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let sf = should_fail.clone();
+    let flaky = plugin_fn("flaky-prov", Inject::default(), move |ctx: Ctx, _| {
+        let sf = sf.clone();
+        Box::pin(async move {
+            if sf.load(Ordering::SeqCst) {
+                return Err("boom".into());
+            }
+            ctx.provide("flaky-svc", Dyn::new(1u32))?;
+            Ok(())
+        })
+    });
+    let flaky_f = app.root.plugin(flaky, Config::Null);
+    flaky_f.settle().await;
+    assert_eq!(flaky_f.state(), FiberState::Failed);
+
+    let dep_applies = Arc::new(AtomicUsize::new(0));
+    let da = dep_applies.clone();
+    let consumer = plugin_fn("flaky-cons", Inject::of(&["flaky-svc"]), move |_, _| {
+        let da = da.clone();
+        Box::pin(async move {
+            da.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+    });
+    let cons_f = app.root.plugin(consumer, Config::Null);
+    cons_f.settle().await;
+    assert_eq!(dep_applies.load(Ordering::SeqCst), 0);
+
+    should_fail.store(false, Ordering::SeqCst);
+    flaky_f.restart_and_settle().await.unwrap();
+    assert_eq!(flaky_f.state(), FiberState::Active);
+    assert_eq!(dep_applies.load(Ordering::SeqCst), 1);
+
+    // 3. Store::set flips provide_checked predicate and wakes dependent.
+    let threshold = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let setter = plugin_fn("checked-setter", Inject::default(), move |ctx: Ctx, _| {
+        Box::pin(async move {
+            ctx.provide_checked(
+                "gated",
+                Dyn::new(0u32),
+                Arc::new(|d: &Dyn| d.downcast::<u32>().is_some_and(|v| *v > 0)),
+            )?;
+            Ok(())
+        })
+    });
+    let sf2 = app.plugin(setter, Config::Null).await.unwrap();
+    let gated_cons = plugin_fn("gated-cons", Inject::of(&["gated"]), move |ctx: Ctx, _| {
+        let t = threshold.clone();
+        Box::pin(async move {
+            t.store(*ctx.require_as::<u32>("gated").unwrap(), Ordering::SeqCst);
+            Ok(())
+        })
+    });
+    let gc_f = app.root.plugin(gated_cons, Config::Null);
+    gc_f.settle().await;
+    assert_eq!(gc_f.state(), FiberState::Pending);
+
+    app.store.set(&sf2.ctx(), "gated", Dyn::new(9u32)).unwrap();
+    gc_f.settle().await;
+    assert_eq!(gc_f.state(), FiberState::Active);
+
+    // 4. Multi-realm same-name deps isolation on same fiber.
+    let alt_realm = app.store.named_realm("shared", "alt");
+    let multi = plugin_fn("multi-realm-prov", Inject::default(), move |ctx: Ctx, _| {
+        Box::pin(async move {
+            ctx.provide("shared", Dyn::new(10u32))?;
+            let iso = ctx.isolate("shared", Some(alt_realm));
+            iso.provide("shared", Dyn::new(20u32))?;
+            Ok(())
+        })
+    });
+    let mf = app.plugin(multi, Config::Null).await.unwrap();
+    assert_eq!(*mf.ctx().require_as::<u32>("shared").unwrap(), 10);
+    assert_eq!(
+        *mf.ctx()
+            .isolate("shared", Some(alt_realm))
+            .require_as::<u32>("shared")
+            .unwrap(),
+        20
+    );
+
+    app.close().await;
+}
+
+#[tokio::test]
+async fn c_trc_1_parallel_span_correlation_precedence_and_c_vol_1_in_place_update() {
+    use cordis_core::{
+        current_call_id, current_correlation_id, declare_volatile, enter_call_span,
+        equal_except_volatile, scope_correlation, split_path, BoxFuture, ExternService,
+        TraceRecord, TraceSink,
+    };
+
+    struct Collector(Arc<Mutex<Vec<TraceRecord>>>);
+    impl TraceSink for Collector {
+        fn record(&self, record: TraceRecord) {
+            self.0.lock().unwrap().push(record);
+        }
+    }
+
+    struct SpanSvc {
+        seen_cid: Arc<Mutex<Vec<Option<String>>>>,
+    }
+    impl ExternService for SpanSvc {
+        fn service(&self) -> &str {
+            "span-svc@1"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn methods(&self) -> Vec<String> {
+            vec!["outer".into(), "inner".into()]
+        }
+        fn trace_native_calls(&self) -> bool {
+            true
+        }
+        fn call(
+            &self,
+            ctx: cordis_core::CallContext,
+            method: String,
+            _a: Config,
+        ) -> BoxFuture<cordis_core::Result<Config>> {
+            let seen_cid = self.seen_cid.clone();
+            Box::pin(async move {
+                seen_cid
+                    .lock()
+                    .unwrap()
+                    .push(current_correlation_id().map(|s| s.to_string()));
+                if method == "outer" {
+                    assert_ne!(current_call_id(), 0);
+                }
+                Ok(json!(ctx.call_id()))
+            })
+        }
+    }
+
+    let app = App::new();
+    let traces = Arc::new(Mutex::new(Vec::new()));
+    assert!(app.set_trace_sink(Arc::new(Collector(traces.clone()))));
+    let seen_cid = Arc::new(Mutex::new(Vec::new()));
+    app.root
+        .provide_iface(
+            "span-svc@1",
+            Arc::new(SpanSvc {
+                seen_cid: seen_cid.clone(),
+            }),
+        )
+        .unwrap();
+
+    // 1. C-TRC-1: Mode::Parallel propagates CURRENT_SPAN_ID + scope_correlation overrides with_correlation.
+    let child_parent_id = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let cpi = child_parent_id.clone();
+    let _sub = app.root.on("evt/par", move |call| {
+        let cpi = cpi.clone();
+        Box::pin(async move {
+            let cid = current_call_id();
+            cpi.store(cid, Ordering::SeqCst);
+            let _ = call
+                .ctx
+                .call_iface("span-svc@1", 1, "inner", json!([]))
+                .await;
+            None
+        }) as BoxFuture<cordis_core::Ret>
+    });
+
+    let outer_ctx = app.root.with_correlation("mount-cid");
+    scope_correlation("inner-scope-cid", async {
+        let _ = outer_ctx
+            .call_iface("span-svc@1", 1, "outer", json!([]))
+            .await
+            .unwrap();
+        let _s = enter_call_span(777);
+        outer_ctx.parallel("evt/par", vec![]).await;
+    })
+    .await;
+
+    assert_eq!(
+        child_parent_id.load(Ordering::SeqCst),
+        777,
+        "Mode::Parallel 必须传播 CURRENT_SPAN_ID"
+    );
+    assert_eq!(
+        seen_cid.lock().unwrap()[0].as_deref(),
+        Some("mount-cid"),
+        "Ctx::with_correlation 显式绑定优先于外层 scope_correlation"
+    );
+    {
+        let list = traces.lock().unwrap();
+        let inner_rec = list
+            .iter()
+            .find(|r| r.name.as_ref() == "span-svc@1.inner")
+            .unwrap();
+        assert_eq!(inner_rec.parent_call_id, 777);
+    }
+
+    // 2. C-VOL-1: equal_except_volatile on {} vs {"tok": "a"} + Fiber::update_with in-place without restart.
+    let segs = vec![split_path("tok")];
+    assert!(equal_except_volatile(
+        &json!({}),
+        &json!({"tok": "a"}),
+        &segs
+    ));
+
+    let applies = Arc::new(AtomicUsize::new(0));
+    let applies_c = applies.clone();
+    let v_plugin = declare_volatile(
+        plugin_fn("vol-p", Inject::default(), move |_ctx, _cfg| {
+            let applies_c = applies_c.clone();
+            Box::pin(async move {
+                applies_c.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        }),
+        &["tok"],
+    );
+    let vf = app.plugin(v_plugin, json!({"keep": 1})).await.unwrap();
+    assert_eq!(applies.load(Ordering::SeqCst), 1);
+
+    vf.update(json!({"keep": 1, "tok": "abc"})).await.unwrap();
+    assert_eq!(
+        applies.load(Ordering::SeqCst),
+        1,
+        "volatile-only update 不得重跑 apply"
+    );
+    let vref = vf
+        .volatile_ref("tok")
+        .expect("新增 volatile 键必须动态插入 VolatileRef");
+    assert_eq!(vref.get(), json!("abc"));
+
+    vf.update(json!({"keep": 1})).await.unwrap();
+    assert_eq!(
+        applies.load(Ordering::SeqCst),
+        1,
+        "删除 volatile 键仍为 volatile-only 不得重跑 apply"
+    );
+    assert_eq!(
+        vref.get(),
+        Config::Null,
+        "删除 volatile 键必须复位引用为 Null 且保持引用身份"
+    );
+
+    app.close().await;
+}

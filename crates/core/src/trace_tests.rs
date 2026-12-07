@@ -120,8 +120,15 @@ async fn iface_check_failures_are_recorded_with_the_request_name() {
         assert_eq!(record.parent_call_id, 0);
         assert_eq!(record.callee_uid, 0);
         assert_eq!(&*record.callee_plugin, "check@1");
-        assert_eq!(record.outcome, Outcome::Err("iface_check_failed".into()));
     }
+    assert_eq!(
+        records[0].outcome,
+        Outcome::Err("iface_version_mismatch".into())
+    );
+    assert_eq!(
+        records[1].outcome,
+        Outcome::Err("iface_check_failed".into())
+    );
     assert_eq!(&*records[0].name, "check@1.run");
     assert_eq!(&*records[1].name, "check@1.nope");
 }

@@ -219,7 +219,9 @@ pub async fn dispatch(
         Mode::Parallel => {
             let inherited_fibers = crate::fiber::snapshot_execution_fibers();
             let inherited_uid = crate::trace::current_caller_uid();
-            let inherited_cid = crate::trace::current_correlation_id();
+            let inherited_cid =
+                crate::trace::current_correlation_id().or_else(|| ctx.correlation_id_arc());
+            let inherited_span = crate::trace::current_call_id();
             let mut tasks = tokio::task::JoinSet::new();
             for handler in handlers {
                 let ctx = ctx.clone();
@@ -227,10 +229,11 @@ pub async fn dispatch(
                 let cancel = cancel.clone();
                 let fibers = inherited_fibers.clone();
                 let cid = inherited_cid.clone();
-                tasks.spawn(crate::fiber::ExecutionFrameFuture::inherited(
+                tasks.spawn(crate::fiber::ExecutionFrameFuture::inherited_with_span(
                     fibers,
                     inherited_uid,
                     cid,
+                    inherited_span,
                     Box::pin(async move {
                         let call = Call {
                             ctx,
@@ -242,8 +245,19 @@ pub async fn dispatch(
                     }),
                 ));
             }
-            // 等**全部**跑完，包括最慢的那一个（`allSettled` 的语义）。
-            while tasks.join_next().await.is_some() {}
+            // 等**全部**跑完，包括最慢的那一个（`allSettled` 的语义），并记录 panic。
+            while let Some(res) = tasks.join_next().await {
+                if let Err(err) = res {
+                    if err.is_panic() {
+                        let msg = crate::panic_message(&*err.into_panic());
+                        ctx.store.log(
+                            crate::Level::Error,
+                            "event::parallel",
+                            &format!("parallel handler panicked: {msg}"),
+                        );
+                    }
+                }
+            }
             None
         }
         // 顺序观察，遇到第一个 bail 值即返回。

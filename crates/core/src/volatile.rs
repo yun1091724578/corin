@@ -96,6 +96,9 @@ pub fn validate_volatile_paths(paths: &[String]) -> std::result::Result<(), Stri
         if path.split('.').any(|segment| segment.is_empty()) {
             return Err(format!("volatile 路径不能含空段（收到 \"{path}\"）"));
         }
+        if path.contains('[') || path.contains(']') {
+            return Err(format!("volatile 路径暂不支持数组下标（收到 \"{path}\"）"));
+        }
         let segments = split_path(path);
         if segments.is_empty() {
             return Err(format!("volatile 路径不能为空（收到 \"{path}\"）"));
@@ -119,20 +122,21 @@ pub fn validate_volatile_paths(paths: &[String]) -> std::result::Result<(), Stri
 /// 用"抹掉这些位置再整体比较"而不是"边比边跳过"：配置很小，而
 /// "相等"这件事必须一眼能看懂——它决定"这次更新要不要重挂"。
 pub fn without_volatile(config: &Config, paths: &[Vec<String>]) -> Config {
-    fn walk(value: &Config, paths: &[Vec<String>], prefix: &mut Vec<String>) -> Config {
-        if paths
+    fn is_volatile_path(paths: &[Vec<String>], prefix: &[String]) -> bool {
+        paths
             .iter()
-            .any(|path| path.len() == prefix.len() && path == prefix)
-        {
-            // 正好走在一条 volatile 路径的末端：整段不参与比较（`null` 当哨兵）。
-            return Config::Null;
-        }
+            .any(|path| path.len() == prefix.len() && path.as_slice() == prefix)
+    }
+
+    fn walk(value: &Config, paths: &[Vec<String>], prefix: &mut Vec<String>) -> Config {
         match value {
             Config::Object(object) => {
                 let mut out = serde_json::Map::with_capacity(object.len());
                 for (key, item) in object {
                     prefix.push(key.clone());
-                    out.insert(key.clone(), walk(item, paths, prefix));
+                    if !is_volatile_path(paths, prefix) {
+                        out.insert(key.clone(), walk(item, paths, prefix));
+                    }
                     prefix.pop();
                 }
                 Config::Object(out)
@@ -231,6 +235,22 @@ pub fn values_at(config: &Config, paths: &[String]) -> VolatileValues {
             path_value(config, &split_path(path)).map(|value| (path.clone(), value.clone()))
         })
         .collect()
+}
+
+/// 比较旧/新配置，生成包含“新增/变更/被删除（以 `Config::Null` 表示）”的 volatile 载荷。
+pub fn diff_volatile_values(old: &Config, new: &Config, paths: &[String]) -> VolatileValues {
+    let mut out = Vec::new();
+    for path in paths {
+        let segs = split_path(path);
+        match path_value(new, &segs) {
+            Some(value) => out.push((path.clone(), value.clone())),
+            None if path_value(old, &segs).is_some() => {
+                out.push((path.clone(), Config::Null));
+            }
+            None => {}
+        }
+    }
+    out
 }
 
 /// 引用表（fiber 用）。键是**点号路径**，与插件声明、`Ctx::volatile` 的入参同一形状。

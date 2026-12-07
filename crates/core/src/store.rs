@@ -522,12 +522,13 @@ pub struct Store {
     commit_observers: Mutex<Vec<(u64, CommitObserver)>>,
     async_commit_observers: Mutex<Vec<(u64, AsyncCommitObserver)>>,
     /// **同步监听器钩子**：`ctx.on` 每次注册前先咨询它们（`internal/listener` 的 Rust 形态）。
-    ///
-    /// 与事件表不同，这条链是**同步**的：`ctx.on` 本身是同步函数，返回 `Disposable`；
-    /// 把它做成 async 事件会让"注册"这个动作无法在同步帧里完成（见方案 §7 M3-1 的 v4 修正）。
+    /// 未安装任何外部监听器钩子时仅一次 `has_listener_hooks` 原子读（零锁开销）。
+    has_listener_hooks: AtomicBool,
     listener_hooks: Mutex<Vec<(u64, ListenerHook)>>,
     /// **同步读/写钩子**（M3-3）：`Ctx::require` / `Ctx::set` 的接管点。
+    has_get_hooks: AtomicBool,
     get_hooks: Mutex<Vec<(u64, GetHook)>>,
+    has_set_hooks: AtomicBool,
     set_hooks: Mutex<Vec<(u64, SetHook)>>,
     /// **具名共享域**表（M4-1）：`(服务名, 标签)` → realm id。只增不减。
     named_realms: Mutex<NamedRealms>,
@@ -542,6 +543,7 @@ pub struct Store {
     /// 未安装时仅需一次 `has_call_auth` 原子读（零锁开销）。
     has_call_auth: AtomicBool,
     call_auth_hook: Mutex<Option<CallAuthHook>>,
+    call_auth_hooks: Mutex<Vec<(u64, CallAuthHook)>>,
     /// 宿主管理的 Fail-Closed 调用拦截器链（ADR 0014 平面二）；未安装时一次原子读跳过。
     has_call_interceptors: AtomicBool,
     call_interceptors: Mutex<Vec<Arc<dyn crate::CallInterceptor>>>,
@@ -579,8 +581,11 @@ impl Store {
             async_plugin_dispose_observers: Mutex::new(Vec::new()),
             commit_observers: Mutex::new(Vec::new()),
             async_commit_observers: Mutex::new(Vec::new()),
+            has_listener_hooks: AtomicBool::new(false),
             listener_hooks: Mutex::new(Vec::new()),
+            has_get_hooks: AtomicBool::new(false),
             get_hooks: Mutex::new(Vec::new()),
+            has_set_hooks: AtomicBool::new(false),
             set_hooks: Mutex::new(Vec::new()),
             named_realms: Mutex::new(HashMap::new()),
             next_realm: AtomicU32::new(1),
@@ -593,6 +598,7 @@ impl Store {
             trace_sink: OnceLock::new(),
             has_call_auth: AtomicBool::new(false),
             call_auth_hook: Mutex::new(None),
+            call_auth_hooks: Mutex::new(Vec::new()),
             has_call_interceptors: AtomicBool::new(false),
             call_interceptors: Mutex::new(Vec::new()),
             next_native_call_id: AtomicU64::new(1),
@@ -604,20 +610,6 @@ impl Store {
             background_cleanup_notify: tokio::sync::Notify::new(),
             extensions: Mutex::new(HashMap::new()),
         };
-        // 内置监听器钩子（上游 `events.ts:54-58` 的那个 `internal/listener` 监听器）：
-        // 把**非全局**的 `internal/update` 注册路由进 fiber 自己的钩子链——
-        // "行内钩子只对本 fiber 生效、随 fiber 卸载自动摘除"就是从这一条来的。
-        store.listener_hooks.lock().unwrap().push((
-            0,
-            Arc::new(
-                |ctx: &Ctx, name: &str, handler: &Handler, prepend: bool, global: bool| {
-                    if name == crate::event::INTERNAL_UPDATE && !global {
-                        return Some(ctx.fiber().push_hook(name, handler.clone(), prepend));
-                    }
-                    None
-                },
-            ),
-        ));
         store
     }
 
@@ -675,15 +667,48 @@ impl Store {
     }
 
     /// 安装或清除宿主管理的方法调用授权钩子（作用于本 `Store` 上的 `call_iface` 与 `call_iface_stream`）。
-    pub fn set_call_auth_hook(&self, hook: Option<CallAuthHook>) {
+    /// 收敛为 `pub(crate)`，仅通过 [`crate::App::set_call_auth_hook`] 暴露，防止 T1 插件静默清除宿主鉴权。
+    pub(crate) fn set_call_auth_hook(&self, hook: Option<CallAuthHook>) {
         let old = {
             let mut slot = self.call_auth_hook.lock().unwrap();
-            let enabled = hook.is_some();
             let old = std::mem::replace(&mut *slot, hook);
+            let has_extra = !self.call_auth_hooks.lock().unwrap().is_empty();
+            let enabled = slot.is_some() || has_extra;
             self.has_call_auth.store(enabled, Ordering::Release);
             old
         };
         drop(old);
+    }
+
+    /// 叠加式追加方法调用授权钩子，返回可逆 [`Disposable`]；所有已安装钩子均须放行。
+    pub(crate) fn add_call_auth_hook(self: &Arc<Self>, hook: CallAuthHook) -> Disposable {
+        let sn = self.observer_sn.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut hooks = self.call_auth_hooks.lock().unwrap();
+            hooks.push((sn, hook));
+            self.has_call_auth.store(true, Ordering::Release);
+        }
+        let store = Arc::clone(self);
+        Disposable::sync(move || {
+            let removed = {
+                let mut hooks = store.call_auth_hooks.lock().unwrap();
+                let mut out = Vec::new();
+                let mut i = 0;
+                while i < hooks.len() {
+                    if hooks[i].0 == sn {
+                        out.push(hooks.remove(i));
+                    } else {
+                        i += 1;
+                    }
+                }
+                let has_primary = store.call_auth_hook.lock().unwrap().is_some();
+                store
+                    .has_call_auth
+                    .store(has_primary || !hooks.is_empty(), Ordering::Release);
+                out
+            };
+            drop(removed);
+        })
     }
 
     /// 本 `Store` 当前是否安装了方法调用授权钩子（热路径单次原子读）。
@@ -724,31 +749,42 @@ impl Store {
         if !self.has_call_auth.load(Ordering::Acquire) {
             return Ok(());
         }
-        let hook = self.call_auth_hook.lock().unwrap().clone();
-        let Some(hook) = hook else {
-            return Ok(());
-        };
-        let decision = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            hook(caller, service, method)
-        }));
-        match decision {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(reason)) => Err(Box::new(MethodUnauthorized {
-                caller: caller.clone(),
-                service: service.to_string(),
-                method: method.to_string(),
-                reason,
-            })),
-            Err(payload) => Err(Box::new(MethodUnauthorized {
-                caller: caller.clone(),
-                service: service.to_string(),
-                method: method.to_string(),
-                reason: format!(
-                    "调用授权策略执行 panic（fail-closed）: {}",
-                    crate::panic_message(&*payload)
-                ),
-            })),
+        let primary = self.call_auth_hook.lock().unwrap().clone();
+        let extras: Vec<CallAuthHook> = self
+            .call_auth_hooks
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, h)| h.clone())
+            .collect();
+        for hook in primary.into_iter().chain(extras) {
+            let decision = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                hook(caller, service, method)
+            }));
+            match decision {
+                Ok(Ok(())) => {}
+                Ok(Err(reason)) => {
+                    return Err(Box::new(MethodUnauthorized {
+                        caller: caller.clone(),
+                        service: service.to_string(),
+                        method: method.to_string(),
+                        reason,
+                    }));
+                }
+                Err(payload) => {
+                    return Err(Box::new(MethodUnauthorized {
+                        caller: caller.clone(),
+                        service: service.to_string(),
+                        method: method.to_string(),
+                        reason: format!(
+                            "调用授权策略执行 panic（fail-closed）: {}",
+                            crate::panic_message(&*payload)
+                        ),
+                    }));
+                }
+            }
         }
+        Ok(())
     }
 
     pub(crate) fn next_cleanup_error_seq(&self) -> u64 {
@@ -994,6 +1030,16 @@ impl Store {
     /// 按域取实现。域由 `realm_of` 从名字 + 上下文算出。
     pub fn lookup(&self, realm: RealmId) -> Option<Arc<Impl>> {
         self.impls.lock().unwrap().get(&realm).cloned()
+    }
+
+    pub(crate) fn default_realm(&self, name: &str) -> RealmId {
+        let mut realms = self.realms.lock().unwrap();
+        if let Some(realm) = realms.get(name) {
+            return *realm;
+        }
+        let realm = self.next_realm.fetch_add(1, Ordering::SeqCst);
+        realms.insert(name.into(), realm);
+        realm
     }
 
     /// 只读地查一个 key 在当前上下文里的实现；**不分配 realm**。
@@ -1302,20 +1348,22 @@ impl Store {
         // M3-3：`internal/get` 的 Rust 形态——**查表之前**先咨询读钩子链。
         // 任一钩子返回 `Some` 即接管这次读取（含跳过注入检查——与上游一致：
         // waterfall 包住了做检查的那段 tail，`reflect.ts:82`）。
-        let get_hooks: Vec<GetHook> = self
-            .get_hooks
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(_, h)| h.clone())
-            .collect();
-        for hook in get_hooks {
-            if let Some(value) = hook(ctx, name) {
-                return Ok((value, None));
+        if self.has_get_hooks.load(Ordering::Acquire) {
+            let get_hooks: Vec<GetHook> = self
+                .get_hooks
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, h)| h.clone())
+                .collect();
+            for hook in get_hooks {
+                if let Some(value) = hook(ctx, name) {
+                    return Ok((value, None));
+                }
             }
         }
-        // 可选依赖不进入 committed 快照（不参与激活判定），因此不能按必需依赖
-        // 的“声明处停住”逻辑处理：直接按全局服务表探测，缺席时回报 Inactive。
+        // 可选依赖不进入 committed 快照（不参与激活判定），支持沿父 fiber 链向上继承可选权限，
+        // 按当前隔离域实时探测（并校验 `Impl.check`），缺席时回报 Inactive。
         if initial_fiber.declares_optional_inject(name) && !initial_fiber.declares_inject(name) {
             return self
                 .try_get_with_owner(ctx, name, true)
@@ -1330,6 +1378,11 @@ impl Store {
             }
             if fiber.declares_inject(name) {
                 return Err(ResolveError::Inactive(name.into()));
+            }
+            if fiber.declares_optional_inject(name) {
+                return self
+                    .try_get_with_owner(ctx, name, true)
+                    .ok_or_else(|| ResolveError::Inactive(name.into()));
             }
             if fiber.runtime.is_none() {
                 return Err(ResolveError::NoInject(name.into()));
@@ -1359,6 +1412,13 @@ impl Store {
         name: &str,
         strict: bool,
     ) -> Option<(Dyn, Option<Arc<Fiber>>)> {
+        if let Some(caller_fiber) = ctx.fiber_opt() {
+            if caller_fiber.state() == crate::fiber::FiberState::Disposed {
+                return None;
+            }
+        } else if ctx.has_attached_fiber() {
+            return None;
+        }
         let realm = self.realm_of(ctx, name);
         let impl_ = self.impls.lock().unwrap().get(&realm).cloned()?;
         let owner_fiber = impl_.fiber.upgrade();
@@ -1368,6 +1428,14 @@ impl Store {
                 .map(|f| f.state() == crate::fiber::FiberState::Active)
                 .unwrap_or(false);
             if !active {
+                return None;
+            }
+        }
+        if let Some(check) = impl_.check.clone() {
+            let value = impl_.get();
+            let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(&value)))
+                .unwrap_or(false);
+            if !passed {
                 return None;
             }
         }
@@ -1562,7 +1630,7 @@ impl Store {
                     // 读到自己提供的服务——JS 那一行的注释就是
                     // *"ensure self access before dependencies cleanup"*。
                     if let Some(provider) = provider_fiber {
-                        provider.remove_dep(&name2);
+                        provider.remove_dep(&name2, realm);
                         provider.committed_remove(&name2, realm);
                     }
                 })
@@ -1580,17 +1648,19 @@ impl Store {
     ///
     /// M3-3：**写之前**先咨询同步写钩子链（`internal/set` 的 Rust 形态）——
     /// 任一钩子返回 `Some(result)` 即接管这次写入（`Some(Err(..))` 就是否决）。
-    pub fn set(&self, ctx: &Ctx, name: &str, value: Dyn) -> Result<()> {
-        let set_hooks: Vec<SetHook> = self
-            .set_hooks
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(_, h)| h.clone())
-            .collect();
-        for hook in set_hooks {
-            if let Some(result) = hook(ctx, name, &value) {
-                return result;
+    pub fn set(self: &Arc<Self>, ctx: &Ctx, name: &str, value: Dyn) -> Result<()> {
+        if self.has_set_hooks.load(Ordering::Acquire) {
+            let set_hooks: Vec<SetHook> = self
+                .set_hooks
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, h)| h.clone())
+                .collect();
+            for hook in set_hooks {
+                if let Some(result) = hook(ctx, name, &value) {
+                    return result;
+                }
             }
         }
         let Some(caller_fiber) = ctx.fiber_opt() else {
@@ -1620,6 +1690,9 @@ impl Store {
             std::mem::replace(&mut *slot, value)
         };
         drop(old);
+        if impl_.check.is_some() {
+            self.notify_realm(&[name], ctx, realm, false);
+        }
         Ok(())
     }
 
@@ -1670,12 +1743,13 @@ impl Store {
                     if !fiber.declares_inject(name) {
                         continue;
                     }
-                    if let Some(fctx) = fiber.ctx_opt() {
-                        let provider_realm =
-                            realm_override.unwrap_or_else(|| self.realm_of(provider_ctx, name));
-                        if self.realm_of(&fctx, name) != provider_realm {
-                            continue;
-                        }
+                    let Some(fctx) = fiber.ctx_opt() else {
+                        continue;
+                    };
+                    let provider_realm =
+                        realm_override.unwrap_or_else(|| self.realm_of(provider_ctx, name));
+                    if self.realm_of(&fctx, name) != provider_realm {
+                        continue;
                     }
                     hit = true;
                     fiber.check_impl(name);
@@ -1951,19 +2025,26 @@ impl Store {
         prepend: bool,
         global: bool,
     ) -> Disposable {
+        // 内联内置监听器逻辑：非全局 `internal/update` 直接路由到 fiber 自身钩子链，
+        // 避免在无外部 `hook_listener` 时每次 `ctx.on` 加锁分配 Vec。
+        if name == crate::event::INTERNAL_UPDATE && !global {
+            return ctx.fiber().push_hook(name, handler, prepend);
+        }
         // M3-1：先咨询**同步监听器钩子链**（`internal/listener` 的 Rust 形态）。
         // 钩子返回 `Some` ⇒ 这次注册被接管（对应上游 `events.ts:166-167` 的 bail 短路），
         // core 不再把 handler 放进事件表。
-        let listener_hooks: Vec<ListenerHook> = self
-            .listener_hooks
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(_, hook)| hook.clone())
-            .collect();
-        for hook in listener_hooks {
-            if let Some(taken) = hook(ctx, name, &handler, prepend, global) {
-                return taken;
+        if self.has_listener_hooks.load(Ordering::Acquire) {
+            let listener_hooks: Vec<ListenerHook> = self
+                .listener_hooks
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, hook)| hook.clone())
+                .collect();
+            for hook in listener_hooks {
+                if let Some(taken) = hook(ctx, name, &handler, prepend, global) {
+                    return taken;
+                }
             }
         }
         let store = Arc::clone(self);
@@ -2018,6 +2099,74 @@ impl Store {
 
     /// 应用关闭时清空事件表：`Hook` 持注册者 ctx，而 ctx 持 `Store`。
     /// 不清空的话，根级 hook 会让 `Store → Hook → ctx → Store` 留在堆上。
+    pub(crate) fn abort_on_root_drop(&self, root_fiber: &Arc<Fiber>) {
+        if root_fiber.is_disposed() {
+            self.clear_hooks();
+            return;
+        }
+        let runtimes = std::mem::take(&mut *self.runtimes.lock().unwrap());
+        let mut fibers = Vec::new();
+        for runtime in &runtimes {
+            let mut list = runtime.fibers.lock().unwrap();
+            fibers.extend(std::mem::take(&mut *list));
+        }
+        let mut disposables = Vec::new();
+        for fiber in fibers.iter().rev() {
+            fiber.cancel_on_drop();
+            disposables.extend(fiber.drain_effects_for_drop());
+        }
+        root_fiber.cancel_on_drop();
+        disposables.extend(root_fiber.drain_effects_for_drop());
+
+        self.clear_hooks();
+        let old_impls = std::mem::take(&mut *self.impls.lock().unwrap());
+        let old_auth = self.call_auth_hook.lock().unwrap().take();
+        let old_auth_hooks = std::mem::take(&mut *self.call_auth_hooks.lock().unwrap());
+        self.has_call_auth.store(false, Ordering::Release);
+        let old_interceptors = std::mem::take(&mut *self.call_interceptors.lock().unwrap());
+        self.has_call_interceptors.store(false, Ordering::Release);
+        let old_ext = std::mem::take(&mut *self.extensions.lock().unwrap());
+        let old_plugin_obs = std::mem::take(&mut *self.plugin_observers.lock().unwrap());
+        let old_async_plugin_obs =
+            std::mem::take(&mut *self.async_plugin_dispose_observers.lock().unwrap());
+        let old_commit_obs = std::mem::take(&mut *self.commit_observers.lock().unwrap());
+        let old_async_commit_obs =
+            std::mem::take(&mut *self.async_commit_observers.lock().unwrap());
+        let old_listener_hooks = std::mem::take(&mut *self.listener_hooks.lock().unwrap());
+        self.has_listener_hooks.store(false, Ordering::Release);
+        let old_get_hooks = std::mem::take(&mut *self.get_hooks.lock().unwrap());
+        self.has_get_hooks.store(false, Ordering::Release);
+        let old_set_hooks = std::mem::take(&mut *self.set_hooks.lock().unwrap());
+        self.has_set_hooks.store(false, Ordering::Release);
+        let old_collectors = std::mem::take(&mut *self.cleanup_collectors.lock().unwrap());
+        let old_bg = std::mem::take(&mut *self.background_cleanups.lock().unwrap());
+
+        for fiber in &fibers {
+            fiber.clear_deps_for_drop();
+            fiber.clear_context();
+        }
+        root_fiber.clear_deps_for_drop();
+        root_fiber.clear_context();
+
+        drop(disposables);
+        drop(old_impls);
+        drop(old_auth);
+        drop(old_auth_hooks);
+        drop(old_interceptors);
+        drop(old_ext);
+        drop(old_plugin_obs);
+        drop(old_async_plugin_obs);
+        drop(old_commit_obs);
+        drop(old_async_commit_obs);
+        drop(old_listener_hooks);
+        drop(old_get_hooks);
+        drop(old_set_hooks);
+        drop(old_collectors);
+        drop(old_bg);
+        drop(fibers);
+        drop(runtimes);
+    }
+
     pub(crate) fn clear_hooks(&self) {
         let old = std::mem::take(&mut *self.hooks.lock().unwrap());
         drop(old);
@@ -2037,10 +2186,29 @@ impl Store {
         let hook: ListenerHook = Arc::new(hook);
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
-            store.listener_hooks.lock().unwrap().push((sn, hook));
+            {
+                let mut list = store.listener_hooks.lock().unwrap();
+                list.push((sn, hook));
+                store.has_listener_hooks.store(true, Ordering::Release);
+            }
             let store2 = store.clone();
             crate::Disposable::sync(move || {
-                let removed = remove_by_sn(&store2.listener_hooks, sn);
+                let removed = {
+                    let mut list = store2.listener_hooks.lock().unwrap();
+                    let mut out = Vec::new();
+                    let mut i = 0;
+                    while i < list.len() {
+                        if list[i].0 == sn {
+                            out.push(list.remove(i));
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    store2
+                        .has_listener_hooks
+                        .store(!list.is_empty(), Ordering::Release);
+                    out
+                };
                 drop(removed);
             })
         })
@@ -2058,10 +2226,29 @@ impl Store {
         let hook: GetHook = Arc::new(hook);
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
-            store.get_hooks.lock().unwrap().push((sn, hook));
+            {
+                let mut list = store.get_hooks.lock().unwrap();
+                list.push((sn, hook));
+                store.has_get_hooks.store(true, Ordering::Release);
+            }
             let store2 = store.clone();
             crate::Disposable::sync(move || {
-                let removed = remove_by_sn(&store2.get_hooks, sn);
+                let removed = {
+                    let mut list = store2.get_hooks.lock().unwrap();
+                    let mut out = Vec::new();
+                    let mut i = 0;
+                    while i < list.len() {
+                        if list[i].0 == sn {
+                            out.push(list.remove(i));
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    store2
+                        .has_get_hooks
+                        .store(!list.is_empty(), Ordering::Release);
+                    out
+                };
                 drop(removed);
             })
         })
@@ -2079,10 +2266,29 @@ impl Store {
         let hook: SetHook = Arc::new(hook);
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
-            store.set_hooks.lock().unwrap().push((sn, hook));
+            {
+                let mut list = store.set_hooks.lock().unwrap();
+                list.push((sn, hook));
+                store.has_set_hooks.store(true, Ordering::Release);
+            }
             let store2 = store.clone();
             crate::Disposable::sync(move || {
-                let removed = remove_by_sn(&store2.set_hooks, sn);
+                let removed = {
+                    let mut list = store2.set_hooks.lock().unwrap();
+                    let mut out = Vec::new();
+                    let mut i = 0;
+                    while i < list.len() {
+                        if list[i].0 == sn {
+                            out.push(list.remove(i));
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    store2
+                        .has_set_hooks
+                        .store(!list.is_empty(), Ordering::Release);
+                    out
+                };
                 drop(removed);
             })
         })
@@ -2401,15 +2607,36 @@ impl Store {
 
     pub(crate) fn unregister_fiber(&self, runtime: &Arc<Runtime>, fiber: &Arc<Fiber>) {
         // 与 `register_fiber` / `inventory` 相同锁序：`self.runtimes` → `runtime.fibers`。
-        let mut runtimes = self.runtimes.lock().unwrap();
-        let is_empty = {
-            let mut fibers = runtime.fibers.lock().unwrap();
-            fibers.retain(|f| !Arc::ptr_eq(f, fiber));
-            fibers.is_empty()
-        };
-        if is_empty {
-            runtimes.retain(|r| !Arc::ptr_eq(r, runtime));
+        let mut removed_fibers = Vec::new();
+        let mut removed_runtimes = Vec::new();
+        {
+            let mut runtimes = self.runtimes.lock().unwrap();
+            let is_empty = {
+                let mut fibers = runtime.fibers.lock().unwrap();
+                let mut i = 0;
+                while i < fibers.len() {
+                    if Arc::ptr_eq(&fibers[i], fiber) {
+                        removed_fibers.push(fibers.remove(i));
+                    } else {
+                        i += 1;
+                    }
+                }
+                fibers.is_empty()
+            };
+            if is_empty {
+                let mut i = 0;
+                while i < runtimes.len() {
+                    if Arc::ptr_eq(&runtimes[i], runtime) {
+                        removed_runtimes.push(runtimes.remove(i));
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
         }
+        // 锁外释放 `Arc<Fiber>` 与 `Arc<Runtime>`，避免 `Plugin::drop` 重入 `Store` 死锁。
+        drop(removed_fibers);
+        drop(removed_runtimes);
     }
 
     /// 配置解析：先过 `internal/config` 瀑布（loader 在这里做 `!!js` 插值），

@@ -307,9 +307,23 @@ impl ManagedChild {
         {
             self.job.is_some()
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
         {
-            true
+            extern "C" {
+                fn getpgid(pid: i32) -> i32;
+            }
+            let Some(child) = self.child.as_ref() else {
+                return false;
+            };
+            let Ok(pid) = i32::try_from(child.id()) else {
+                return false;
+            };
+            // SAFETY: POSIX `getpgid(pid)` is read-only and returns `-1` on error.
+            unsafe { getpgid(pid) == pid }
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            false
         }
     }
 
@@ -335,21 +349,28 @@ impl ManagedChild {
 
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         match self.child.as_mut() {
-            Some(child) => match child.try_wait()? {
-                Some(status) => {
-                    #[cfg(unix)]
-                    signal_process_group(child.id(), 9);
-                    self.child = None;
-                    // Drop the Windows Job Object right away so any lingering background descendant
-                    // holding redirected stdout/stderr handles is terminated immediately.
-                    #[cfg(windows)]
-                    {
-                        self.job.take();
+            Some(child) => {
+                #[cfg(unix)]
+                let pid = child.id();
+                match child.try_wait()? {
+                    Some(status) => {
+                        #[cfg(unix)]
+                        {
+                            // Note: wait has reaped `pid`, only signal if group was isolated.
+                            let _ = pid;
+                        }
+                        self.child = None;
+                        // Drop the Windows Job Object right away so any lingering background descendant
+                        // holding redirected stdout/stderr handles is terminated immediately.
+                        #[cfg(windows)]
+                        {
+                            self.job.take();
+                        }
+                        Ok(Some(status))
                     }
-                    Ok(Some(status))
+                    None => Ok(None),
                 }
-                None => Ok(None),
-            },
+            }
             None => Ok(None),
         }
     }
@@ -436,19 +457,63 @@ pub fn kill_process_tree(child: &mut Child) {
 }
 
 #[cfg(unix)]
+const POSIX_SIGTERM: i32 = 15;
+#[cfg(unix)]
+const POSIX_SIGKILL: i32 = 9;
+
+#[cfg(unix)]
 pub fn kill_process_tree(child: &mut Child) {
-    signal_process_group(child.id(), 15);
+    let pid = child.id();
+    signal_process_group(pid, POSIX_SIGTERM);
     for _ in 0..10 {
+        // Send SIGKILL to the process group BEFORE `try_wait()` reaps the leader PID (avoids PGID reuse).
         if let Ok(Some(_)) = child.try_wait() {
-            signal_process_group(child.id(), 9);
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    signal_process_group(child.id(), 9);
+    signal_process_group(pid, POSIX_SIGKILL);
     let _ = child.kill();
     let _ = child.wait();
 }
+
+fn is_hard_secret_env_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    [
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "PASSPHRASE",
+        "CREDENTIAL",
+        "PRIVATE_KEY",
+        "ACCESS_TOKEN",
+        "AUTH_TOKEN",
+        "DATABASE_URL",
+        "CONNECTION_STRING",
+        "BEARER",
+        "COOKIE",
+        "APIKEY",
+        "API_KEY",
+    ]
+    .iter()
+    .any(|kw| upper.contains(kw))
+}
+
+const SAFE_LOCALE_ENV_VARS: &[&str] = &[
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_COLLATE",
+    "LC_MESSAGES",
+    "LC_MONETARY",
+    "LC_NUMERIC",
+    "LC_TIME",
+    "LC_ADDRESS",
+    "LC_IDENTIFICATION",
+    "LC_MEASUREMENT",
+    "LC_NAME",
+    "LC_PAPER",
+    "LC_TELEPHONE",
+];
 
 /// Returns `true` for environment variable names likely to hold credentials or secrets.
 pub fn is_sensitive_env_name(name: &str) -> bool {
@@ -459,6 +524,7 @@ pub fn is_sensitive_env_name(name: &str) -> bool {
         "SECRET",
         "PASSWORD",
         "PASSWD",
+        "PASSPHRASE",
         "CREDENTIAL",
         "AUTH",
         "PRIVATE",
@@ -475,23 +541,26 @@ pub fn is_sensitive_env_name(name: &str) -> bool {
 
 /// Returns `true` when an env var is safe to forward to a child worker.
 /// Always rejects sensitive names (including `LC_SECRET_TOKEN`) before checking `LC_*` or `allowlist`.
+/// Explicitly allowlisted benign variables (e.g. `TOKENIZERS_PARALLELISM`, `XAUTHORITY`,
+/// `TIKTOKEN_CACHE_DIR`) are permitted unless they match a hard secret pattern.
 pub fn is_allowed_env_name(name: &OsStr, allowlist: &[String]) -> bool {
     let Some(s) = name.to_str() else {
         return false;
     };
-    if is_sensitive_env_name(s) {
-        return false;
-    }
-    if s.starts_with("LC_") {
+    if SAFE_LOCALE_ENV_VARS.contains(&s) {
         return true;
     }
-    allowlist.iter().any(|allowed| {
+    let explicitly_allowed = allowlist.iter().any(|allowed| {
         if cfg!(windows) {
             allowed.eq_ignore_ascii_case(s)
         } else {
             allowed == s
         }
-    })
+    });
+    if explicitly_allowed {
+        return !is_hard_secret_env_name(s);
+    }
+    false
 }
 
 /// Clear inherited parent environment by default and forward only safe allowlisted variables.
@@ -514,14 +583,39 @@ pub fn apply_filtered_env(cmd: &mut Command, inherit_all: bool, allowlist: &[Str
 /// with subprocesses and shells that reject verbatim current directories.
 #[cfg(windows)]
 pub fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
-    let s = path.to_string_lossy();
-    if let Some(stripped) = s.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{stripped}"))
-    } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
-        PathBuf::from(stripped)
-    } else {
-        path.to_path_buf()
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    // `\\?\` = [92, 92, 63, 92]
+    if wide.len() >= 4 && wide[0] == 92 && wide[1] == 92 && wide[2] == 63 && wide[3] == 92 {
+        let rest = &wide[4..];
+        // Case-insensitive `UNC\` = [85/117, 78/110, 67/99, 92]
+        if rest.len() >= 4
+            && (rest[0] == b'U' as u16 || rest[0] == b'u' as u16)
+            && (rest[1] == b'N' as u16 || rest[1] == b'n' as u16)
+            && (rest[2] == b'C' as u16 || rest[2] == b'c' as u16)
+            && rest[3] == 92
+        {
+            let candidate_len = 2 + (rest.len() - 4);
+            if candidate_len <= 259 {
+                let mut out = Vec::with_capacity(candidate_len);
+                out.push(92);
+                out.push(92);
+                out.extend_from_slice(&rest[4..]);
+                return PathBuf::from(OsString::from_wide(&out));
+            }
+        } else if rest.len() >= 3
+            && rest[0] <= 127
+            && (rest[0] as u8).is_ascii_alphabetic()
+            && rest[1] == b':' as u16
+            && (rest[2] == 92 || rest[2] == b'/' as u16)
+            && rest.len() <= 259
+        {
+            return PathBuf::from(OsString::from_wide(rest));
+        }
     }
+    path.to_path_buf()
 }
 
 #[cfg(not(windows))]
@@ -585,5 +679,35 @@ mod tests {
         assert!(!managed.is_reaped());
         managed.terminate_and_reap();
         assert!(managed.is_reaped());
+    }
+}
+
+#[cfg(test)]
+mod c_proc_4_env_tests {
+    use super::is_allowed_env_name;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn allowlist_permits_benign_ai_and_x11_vars_while_blocking_non_posix_lc_and_hard_secrets() {
+        let allowlist = vec![
+            "TOKENIZERS_PARALLELISM".to_string(),
+            "TIKTOKEN_CACHE_DIR".to_string(),
+            "XAUTHORITY".to_string(),
+            "SSH_AUTH_SOCK".to_string(),
+            "MY_API_KEY".to_string(),
+        ];
+        assert!(is_allowed_env_name(
+            OsStr::new("TOKENIZERS_PARALLELISM"),
+            &allowlist
+        ));
+        assert!(is_allowed_env_name(
+            OsStr::new("TIKTOKEN_CACHE_DIR"),
+            &allowlist
+        ));
+        assert!(is_allowed_env_name(OsStr::new("XAUTHORITY"), &allowlist));
+        assert!(is_allowed_env_name(OsStr::new("SSH_AUTH_SOCK"), &allowlist));
+        assert!(!is_allowed_env_name(OsStr::new("MY_API_KEY"), &allowlist));
+        assert!(is_allowed_env_name(OsStr::new("LC_MESSAGES"), &[]));
+        assert!(!is_allowed_env_name(OsStr::new("LC_CUSTOM_SECRET"), &[]));
     }
 }

@@ -59,14 +59,24 @@ impl From<&CallerIdentity> for WireCallerIdentity {
 }
 
 /// Structured wire error payload preserving ADR 0004 `ErrorPayload` fields across processes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WireErrorPayload {
     pub code: String,
     pub category: String,
     pub certainty: String,
     pub retry: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub detail: Value,
 }
+
+impl std::fmt::Display for WireErrorPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for WireErrorPayload {}
 
 impl WireErrorPayload {
     pub fn new(
@@ -82,7 +92,13 @@ impl WireErrorPayload {
             certainty: certainty.into(),
             retry: retry.into(),
             message: message.into(),
+            detail: Value::Null,
         }
+    }
+
+    pub fn with_detail(mut self, detail: Value) -> Self {
+        self.detail = detail;
+        self
     }
 
     pub fn unavailable(codes: &WireErrorCodes, message: impl Into<String>) -> Self {
@@ -139,16 +155,62 @@ impl WireErrorPayload {
 
     #[cfg(feature = "host")]
     pub fn to_cordis_payload(&self) -> ErrorPayload {
-        ErrorPayload::new(self.message.clone())
-            .with_code(self.code.clone())
-            .with_category(self.category.clone())
-            .with_certainty(self.certainty.clone())
-            .with_retry(self.retry.clone())
+        let non_empty = |s: &str| {
+            if s.is_empty() {
+                "unknown".to_string()
+            } else {
+                s.to_string()
+            }
+        };
+        let mut payload = ErrorPayload::new(self.message.clone())
+            .with_code(non_empty(&self.code))
+            .with_category(non_empty(&self.category))
+            .with_certainty(non_empty(&self.certainty))
+            .with_retry(non_empty(&self.retry));
+        if !self.detail.is_null() {
+            payload = payload.with_detail(self.detail.clone());
+        }
+        payload
     }
 
     #[cfg(feature = "host")]
     pub fn to_cordis_error(&self) -> cordis_core::Error {
         Box::new(self.to_cordis_payload())
+    }
+}
+
+#[cfg(feature = "host")]
+impl From<&WireErrorPayload> for ErrorPayload {
+    fn from(value: &WireErrorPayload) -> Self {
+        value.to_cordis_payload()
+    }
+}
+
+#[cfg(feature = "host")]
+impl From<WireErrorPayload> for ErrorPayload {
+    fn from(value: WireErrorPayload) -> Self {
+        value.to_cordis_payload()
+    }
+}
+
+#[cfg(feature = "host")]
+impl From<&ErrorPayload> for WireErrorPayload {
+    fn from(value: &ErrorPayload) -> Self {
+        Self {
+            code: value.code.clone(),
+            category: value.category.clone(),
+            certainty: value.certainty.clone(),
+            retry: value.retry.clone(),
+            message: value.error.clone(),
+            detail: value.detail.clone(),
+        }
+    }
+}
+
+#[cfg(feature = "host")]
+impl From<ErrorPayload> for WireErrorPayload {
+    fn from(value: ErrorPayload) -> Self {
+        Self::from(&value)
     }
 }
 
@@ -279,6 +341,30 @@ pub enum BoundedLine {
 /// Read a single `\n`-terminated frame without ever buffering more than `max_bytes` bytes.
 pub fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result<BoundedLine> {
     let mut buf = Vec::new();
+    let drain_cap = max_bytes.saturating_mul(4).max(65_536);
+    let drain_to_eol = |reader: &mut R, mut total: usize| -> io::Result<usize> {
+        let mut drained = 0usize;
+        while drained < drain_cap {
+            let avail = match reader.fill_buf() {
+                Ok(s) => s,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            if avail.is_empty() {
+                break;
+            }
+            if let Some(nl) = avail.iter().position(|&b| b == b'\n') {
+                total = total.saturating_add(nl);
+                reader.consume(nl + 1);
+                break;
+            }
+            let n = avail.len();
+            total = total.saturating_add(n);
+            drained = drained.saturating_add(n);
+            reader.consume(n);
+        }
+        Ok(total)
+    };
     loop {
         let available = match reader.fill_buf() {
             Ok(slice) => slice,
@@ -294,10 +380,15 @@ pub fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Re
         }
         if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
             let chunk = &available[..nl_pos];
-            if buf.len().saturating_add(chunk.len()) > max_bytes {
-                let total = buf.len().saturating_add(chunk.len());
+            let ends_cr =
+                chunk.last() == Some(&b'\r') || (chunk.is_empty() && buf.last() == Some(&b'\r'));
+            let logical_len = buf
+                .len()
+                .saturating_add(chunk.len())
+                .saturating_sub(usize::from(ends_cr));
+            if logical_len > max_bytes {
                 reader.consume(nl_pos + 1);
-                return Ok(BoundedLine::TooLong(total));
+                return Ok(BoundedLine::TooLong(logical_len));
             }
             buf.extend_from_slice(chunk);
             reader.consume(nl_pos + 1);
@@ -310,6 +401,7 @@ pub fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Re
         if buf.len().saturating_add(avail_len) > max_bytes {
             let total = buf.len().saturating_add(avail_len);
             reader.consume(avail_len);
+            let total = drain_to_eol(reader, total)?;
             return Ok(BoundedLine::TooLong(total));
         }
         buf.extend_from_slice(available);
@@ -502,5 +594,60 @@ mod tests {
             hex,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+}
+
+#[cfg(test)]
+mod c_proc_2_wire_tests {
+    use super::{read_bounded_line, BoundedLine, WireErrorPayload};
+    use serde_json::json;
+    use std::io::BufReader;
+
+    struct ChunkedReader<'a> {
+        chunks: &'a [&'a [u8]],
+        idx: usize,
+    }
+    impl<'a> std::io::Read for ChunkedReader<'a> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.idx >= self.chunks.len() {
+                return Ok(0);
+            }
+            let c = self.chunks[self.idx];
+            let n = c.len().min(buf.len());
+            buf[..n].copy_from_slice(&c[..n]);
+            self.idx += 1;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn wire_error_payload_preserves_detail_and_bounded_line_drains_oversized_multichunk() {
+        let err = WireErrorPayload::new("E_CODE", "business", "executed", "never", "bad")
+            .with_detail(json!({"field": "x"}));
+        let round: WireErrorPayload =
+            serde_json::from_str(&serde_json::to_string(&err).unwrap()).unwrap();
+        assert_eq!(round.detail, json!({"field": "x"}));
+
+        let mut crlf_exact = BufReader::new(std::io::Cursor::new(b"12345\r\n"));
+        assert!(matches!(
+            read_bounded_line(&mut crlf_exact, 5).unwrap(),
+            BoundedLine::Line(v) if v == b"12345"
+        ));
+
+        let mut reader = BufReader::with_capacity(
+            4,
+            ChunkedReader {
+                chunks: &[b"abcd", b"efgh", b"ij\n", b"ok\n"],
+                idx: 0,
+            },
+        );
+        assert!(matches!(
+            read_bounded_line(&mut reader, 6).unwrap(),
+            BoundedLine::TooLong(_)
+        ));
+        assert!(matches!(
+            read_bounded_line(&mut reader, 6).unwrap(),
+            BoundedLine::Line(v) if v == b"ok"
+        ));
     }
 }

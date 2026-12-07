@@ -976,7 +976,7 @@ impl RunSession {
             set_startup_policy_for(&app.root, Some(policy));
         }
         if let Some(allow_list) = options.method_allow_list {
-            set_method_allow_list_for(&app.root, Some(allow_list));
+            set_method_allow_list_for(&app, Some(allow_list));
         }
         let config = LoaderConfig {
             path: config_path.to_string_lossy().into_owned(),

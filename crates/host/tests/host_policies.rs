@@ -1120,7 +1120,7 @@ async fn method_allow_list_enforces_host_bound_row_identity_without_trace_sink()
     let allow = MethodAllowList::new()
         .allow_row_method("worker-ro", "kv", "read")
         .allow_row_methods("worker-rw", "kv", ["read", "write"]);
-    set_method_allow_list_for(&app.root, Some(allow.clone()));
+    set_method_allow_list_for(&app, Some(allow.clone()));
     assert_eq!(method_allow_list_for(&app.root), Some(allow));
 
     let reads = Arc::new(AtomicUsize::new(0));
@@ -1220,7 +1220,7 @@ async fn method_allow_list_enforces_host_bound_row_identity_without_trace_sink()
         .await
         .is_ok());
     assert_eq!(writes.load(Ordering::SeqCst), 2);
-    set_method_allow_list_for(&app.root, Some(MethodAllowList::deny_all()));
+    set_method_allow_list_for(&app, Some(MethodAllowList::deny_all()));
     assert!(app
         .root
         .call_iface("kv", 1, "write", Config::Null)
@@ -1229,7 +1229,7 @@ async fn method_allow_list_enforces_host_bound_row_identity_without_trace_sink()
     assert_eq!(writes.load(Ordering::SeqCst), 2);
 
     // 清除白名单恢复无限制。
-    set_method_allow_list_for(&app.root, None);
+    set_method_allow_list_for(&app, None);
     assert!(method_allow_list_for(&app.root).is_none());
     assert!(ro_ctx
         .call_iface("kv", 1, "write", Config::Null)
@@ -1239,7 +1239,7 @@ async fn method_allow_list_enforces_host_bound_row_identity_without_trace_sink()
 
     // 不同 App 的策略完全隔离，互不泄漏。
     let app_other = App::new();
-    set_method_allow_list_for(&app.root, Some(MethodAllowList::deny_all()));
+    set_method_allow_list_for(&app, Some(MethodAllowList::deny_all()));
     assert!(method_allow_list_for(&app_other.root).is_none());
     assert!(!app_other.store.has_call_auth_hook());
     app_other.close().await;
@@ -1382,7 +1382,7 @@ async fn t2_host_ctx_call_iface_enforces_method_allow_list_and_returns_structure
     assert!(app.set_trace_sink(sink.clone()), "install trace sink");
 
     set_method_allow_list_for(
-        &app.root,
+        &app,
         Some(MethodAllowList::new().allow_plugin_method("t2-reader", "vault", "read")),
     );
 
@@ -1994,7 +1994,7 @@ async fn loader_mounted_t2_rows_enforce_per_row_allow_list_and_ctx_use_child_doe
     let app = App::new();
     assert!(!app.store.has_trace_sink(), "必须不依赖 TraceSink");
     set_method_allow_list_for(
-        &app.root,
+        &app,
         Some(
             MethodAllowList::new()
                 .allow_row_method("t2-ro", "t2vault", "read")
@@ -2502,14 +2502,13 @@ async fn reload_patch_io_error_attributes_exact_path_and_t2_auth_race_stays_stat
     // 模拟宿主在两次授权检查之间收紧白名单：第 1 次检查放行，第 2 次拒绝。
     let checks = Arc::new(AtomicUsize::new(0));
     let checks_c = checks.clone();
-    app2.store
-        .set_call_auth_hook(Some(Arc::new(move |_caller, _service, _method| {
-            if checks_c.fetch_add(1, Ordering::SeqCst) == 0 {
-                Ok(())
-            } else {
-                Err("concurrently tightened policy".to_string())
-            }
-        })));
+    app2.set_call_auth_hook(Some(Arc::new(move |_caller, _service, _method| {
+        if checks_c.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(())
+        } else {
+            Err("concurrently tightened policy".to_string())
+        }
+    })));
 
     let handle = RACE_CALLER_HANDLE.load(Ordering::SeqCst);
     assert_ne!(handle, 0);

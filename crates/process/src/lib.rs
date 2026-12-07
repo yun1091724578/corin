@@ -9,6 +9,8 @@
 //! - Generic `ExternService` + `Plugin` wrappers (`ProcessService` / `ProcessPlugin`) with
 //!   optional zero-dependency IO JSON Schema validation (`MethodIoSchema`).
 
+#![allow(clippy::result_large_err)]
+
 #[cfg(feature = "host")]
 pub mod blocking;
 #[cfg(feature = "host")]
@@ -37,7 +39,10 @@ pub use sandbox::{
     DefaultProcessLauncher, LaunchedProcess, ProcessLauncher, SandboxCapabilities,
     SandboxEnforcement, SandboxPolicy,
 };
-pub use schema::{validate_json_schema, validate_json_schema_definition, MethodIoSchema};
+pub use schema::{
+    validate_json_schema, validate_json_schema_definition, validate_json_schema_prevalidated,
+    MethodIoSchema,
+};
 #[cfg(feature = "host")]
 pub use service::{ProcessPlugin, ProcessService, ProcessServiceConfig};
 #[cfg(feature = "host")]
