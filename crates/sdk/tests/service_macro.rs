@@ -109,11 +109,8 @@ async fn service_macro_generates_key_and_typed_accessor() {
         Inject::of(&["greeter@1"]),
         |ctx: Ctx, _cfg| {
             Box::pin(async move {
-                let greeter = GreeterService::of(&ctx)?; // typed 访问器（`ResolveError` → `Error` 自动装箱）
-                let greeting = greeter
-                    .greet("World".into())
-                    .await
-                    .map_err(|err| -> cordis::core::Error { err.into() })?;
+                let greeter = GreeterClient::new(&ctx); // 默认强类型治理客户端
+                let greeting = greeter.greet("World".into()).await?;
                 T1_GREETING.lock().unwrap().push(greeting);
                 Ok(())
             })
@@ -176,7 +173,7 @@ async fn typed_accessor_and_json_adapter_dispatch_to_the_same_impl() {
         Inject::of(&["greeter@1"]),
         |ctx: Ctx, _cfg| {
             Box::pin(async move {
-                let greeter = GreeterService::of(&ctx)?;
+                let greeter = GreeterService::local_direct(&ctx)?;
                 let typed = greeter.greet("typed".into()).await.map_err(to_error)?;
 
                 // JSON 面：和 T2 调用者走同一条路（`call_iface` → `ExternService::call`）。
@@ -231,13 +228,16 @@ async fn typed_accessor_reports_type_mismatch_not_noinject() {
         Inject::of(&["greeter@1"]),
         |ctx: Ctx, _cfg| {
             Box::pin(async move {
-                let outcome = match ImpostorService::of(&ctx) {
+                let outcome = match ImpostorService::local_direct(&ctx) {
                     Ok(_) => "Ok(拿到了不该拿到的实现)".to_string(),
                     Err(ResolveError::TypeMismatch { name, expected }) => {
                         format!("TypeMismatch({name}, {expected})")
                     }
                     Err(other) => format!("{other:?}"),
                 };
+                #[allow(deprecated)]
+                let legacy_ok = ImpostorService::of(&ctx).is_err();
+                assert!(legacy_ok);
                 // 内核不变量：一个 key 在实现域内唯一。
                 let conflict = match GreeterService::provide(&ctx, Arc::new(GreeterImpl::default()))
                 {

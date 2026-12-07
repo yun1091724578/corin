@@ -62,7 +62,7 @@ struct ServiceArgs {
 fn parse_args(args: TokenStream, ident: &Ident) -> syn::Result<ServiceArgs> {
     let mut name = attr::snake_case(ident);
     let mut version = 1;
-    let mut trace_native_calls = false;
+    let mut trace_native_calls = true;
     let mut stream_window = None;
     let mut envelope = EnvelopeMode::Array;
     let mut variant_sha256 = None;
@@ -740,15 +740,12 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             }
         }
     });
-    let trace_native_method = if service_args.trace_native_calls {
-        Some(quote! {
-            fn trace_native_calls(&self) -> bool {
-                true
-            }
-        })
-    } else {
-        None
-    };
+    let trace_native_flag = service_args.trace_native_calls;
+    let trace_native_method = Some(quote! {
+        fn trace_native_calls(&self) -> bool {
+            #trace_native_flag
+        }
+    });
 
     let stream_methods_impl = if methods.iter().any(|m| m.is_stream) {
         let stream_cfg_flags = methods.iter().filter(|m| m.is_stream).map(|method| {
@@ -911,7 +908,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                         &self,
                         #(#sig_params),*
                     ) -> ::cordis::core::Result<::cordis::core::AsyncStream> {
-                        self.#m_with_ident(#(#fwd_args,)* ::cordis::core::CallOptions::new())
+                        self.#m_with_ident(#(#fwd_args,)* self.options.clone())
                     }
 
                     #(#cfgs)*
@@ -938,7 +935,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                         &self,
                         #(#sig_params),*
                     ) -> ::cordis::core::Result<#ok_ty> {
-                        self.#m_with_ident(#(#fwd_args,)* ::cordis::core::CallOptions::new()).await
+                        self.#m_with_ident(#(#fwd_args,)* self.options.clone()).await
                     }
 
                     #(#cfgs)*
@@ -985,11 +982,24 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             /// 注册键：`<name>@<major>`（§6.6 路线 1）。
             pub const KEY: &'static str = #key;
 
-            /// typed 访问器：**T1 专用**（`TypeId` 不跨编译单元稳定；T2/T3 走 `Ctx::call_iface`）。
-            pub fn of(
+            /// 仅 T1；返回实现对象的 `Arc`；不经过鉴权、调用拦截、统一追踪、跨载体适配。
+            ///
+            /// 默认跨载体治理调用请使用对应 `*Client::new(&ctx)`；仅在同进程内部高频直调等显式旁路场景使用本方法。
+            pub fn local_direct(
                 ctx: &::cordis::core::Ctx,
             ) -> ::core::result::Result<::std::sync::Arc<dyn #trait_ident>, ::cordis::core::ResolveError> {
                 ctx.iface::<dyn #trait_ident>(Self::KEY)
+            }
+
+            /// typed 访问器：**T1 专用**；已由 [`Self::local_direct`] 明确标识为显式旁路。
+            #[deprecated(
+                since = "0.3.0",
+                note = "use `<Trait>Client::new(&ctx)` for governed cross-carrier calls, or `local_direct(&ctx)` for an explicit T1 bypass"
+            )]
+            pub fn of(
+                ctx: &::cordis::core::Ctx,
+            ) -> ::core::result::Result<::std::sync::Arc<dyn #trait_ident>, ::cordis::core::ResolveError> {
+                Self::local_direct(ctx)
             }
 
             /// 把一个实现注册成这个服务：typed 面与 JSON 面指向**同一份实现**
@@ -1039,15 +1049,24 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
         #[derive(Clone)]
         #vis struct #client {
             ctx: ::cordis::core::Ctx,
+            options: ::cordis::core::CallOptions,
         }
 
         impl #client {
-            pub fn new(ctx: ::cordis::core::Ctx) -> Self {
-                Self { ctx }
+            pub fn new(ctx: &::cordis::core::Ctx) -> Self {
+                Self {
+                    ctx: ctx.clone(),
+                    options: ::cordis::core::CallOptions::new(),
+                }
             }
 
             pub fn from_ctx(ctx: &::cordis::core::Ctx) -> Self {
-                Self { ctx: ctx.clone() }
+                Self::new(ctx)
+            }
+
+            pub fn with_options(mut self, options: ::cordis::core::CallOptions) -> Self {
+                self.options = options;
+                self
             }
 
             #(#client_methods)*

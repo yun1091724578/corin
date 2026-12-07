@@ -1,18 +1,15 @@
 //! cordis 内核的最小 Rust 实现。
 //!
-//! 目标不是"翻译 TypeScript"，而是**提炼出 cordis 的语义内核**，并用 Rust 的表达力
-//! 把 JS 时代为了绕过语言限制而存在的部分（Proxy / 原型链 / 生成器 / Promise 接力链）
-//! 换成更短的等价物。逐条论证见各模块头部注释，结论汇总在 `docs/` 的方案文档里。
+//! 提炼出 cordis 的语义内核，并用 Rust 的表达力把 JS 时代绕过语言限制的部分
+//! 收敛为确定性生命周期监督树与跨载体统一控制面（见 ADR 0015）。
 //!
-//! 内核只做四件事：
-//! 1. **服务容器**：服务按 `(名字, 隔离域)` 注册，按"从请求者 fiber 沿父链向上冒泡"解析。
-//! 2. **epoch 驱动的生命周命期**：依赖集合的"版本指纹"一变就自动卸载/重载，
-//!    没有拓扑排序、没有手动编排启动顺序。
-//! 3. **可逆 effect**：一切注册都是 fiber 拥有的 effect，卸载时逆序释放。
-//! 4. **五种事件调度**：`emit` / `parallel` / `serial` / `bail` / `waterfall`。
-//!
-//! 其余（配置文件装载、隔离域编排、热更新、二进制插件 ABI）都在内核**之外**，
-//! 通过内核暴露的扩展点接入——这正是"任意插件可安装"的前提。
+//! 角色分层：
+//! 1. **一线主轴**：服务容器（按 `(名字, 隔离域)` 注册与沿父链冒泡解析）、epoch 驱动的
+//!    Fiber 生命周期、可逆 effect（卸载 LIFO 逆序释放）、`CallContext` / `CallOptions` /
+//!    `CancelToken` / `ErrorPayload` / `TraceSink` 统一治理管线。
+//! 2. **高级能力**：五种事件调度（`emit` / `parallel` / `serial` / `bail` / `waterfall`）、
+//!    `intercept` / `declare` 冒泡链与 `volatile` 热配置推送。
+//! 3. **宿主内部扩展点**：`hook_get` / `hook_set` / `hook_listener` 与外部载体（T2/T3）接入点。
 
 #![forbid(unsafe_code)]
 

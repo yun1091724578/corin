@@ -114,6 +114,16 @@ pub fn current_call_id() -> u64 {
 
 /// 调用 Span 作用域的 RAII 守卫：析构时恢复上一个 Span ID（含 unwind 路径）。
 /// 显式标记 `!Send + !Sync`，防止跨 `.await` 持有导致线程局部状态串线。
+///
+/// ```compile_fail
+/// fn assert_send<T: Send>(_: T) {}
+/// fn bad() {
+///     let _ = assert_send(async {
+///         let _g = cordis_core::enter_call_span(1);
+///         std::future::ready(()).await;
+///     });
+/// }
+/// ```
 pub struct CallSpanGuard {
     previous: u64,
     _not_send: std::marker::PhantomData<std::rc::Rc<()>>,

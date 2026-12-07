@@ -12,12 +12,13 @@
 //! # 五分钟速览
 //!
 //! 下面这段是**真编译**的 doctest（`cargo test -p rust-cordis-sdk --doc`）。
+//! 跨服务调用默认走 `#[cordis::service(envelope = "object")]` 生成的 `<Trait>Client`：
 //! 片段里的类型都是模块级 item（`#[cordis::plugin]` 会生成 `mod …{ use super::… }`），
 //! 所以用 `# fn main() {}` 阻止 rustdoc 把整段塞进 `fn main` 里。
 //!
 //! ```rust
 //! # fn main() {}
-//! #[cordis::service(name = "greeter", version = 1)]
+//! #[cordis::service(name = "greeter", version = 1, envelope = "object")]
 //! pub trait Greeter {
 //!     async fn greet(&self, who: String) -> Result<String, String>;
 //! }
@@ -40,24 +41,22 @@
 //!     async fn apply(&self, ctx: ::cordis::core::Ctx, _config: ::cordis::core::Config)
 //!         -> ::cordis::core::Result<()>
 //!     {
-//!         let greeter = GreeterService::of(&ctx)?;     // typed 面（T1）
-//!         let _ = greeter.greet("world".to_string()).await;
-//!         // 动态库调用者走 JSON 面，落到**同一份实现**：
-//!         //   ctx.call_iface("greeter@1", 1, "greet", json!(["world"]))
+//!         // 默认唯一主路径：经过鉴权、拦截、追踪与取消，T1 / T3 语义一致
+//!         let greeter = GreeterClient::new(&ctx);
+//!         let _ = greeter.greet("world".to_string()).await?;
 //!         Ok(())
 //!     }
 //! }
 //! ```
 //!
-//! # 三条必须知道的规则（D2）
+//! # 三条必须知道的规则（ADR 0015）
 //!
-//! 1. **键是 `<name>@<major>`**（§6.6 路线 1）：typed 服务的注册键带 major 版本，
-//!    `inject` 里也要写这个键（`inject("greeter@1")`）。同事不同 major 的服务可以共存；
+//! 1. **键是 `<name>@<major>`**：typed 服务的注册键带 major 版本，
+//!    `inject` / `optional_inject` 静态声明也要写这个键（`inject("greeter@1")`）。
+//!    `inject` 与 `optional_inject` 是**静态依赖声明**，`Ctx::require` / `Ctx::get` 是**运行期解析**；
 //!    **版本不匹配表现为"停在 Pending"**，不是"读到别的版本"。
-//! 2. **typed 面只在 T1 有效**：`TypeId` 不跨编译单元稳定 ⇒ 只有进程内（同一编译单元）
-//!    才能用 `GreeterService::of` 做类型化 downcast；T2/T3 一律走 JSON 面。
-//!    同一个 key **不允许**同时有 T1 与 T2 两个提供者（内核不变量：一个键一个实现），
-//!    需要同时服务两档时，由 T1 侧的实现持 `IfaceRef` 把 T2 的注册转发进来。
+//! 2. **默认走 `<Trait>Client`，直调必须显式旁路**：`<Trait>Client::new(&ctx)` 对 T1/T3 行为一致且默认带追踪与治理；
+//!    仅当需要同进程高频零拷贝直调且明确接受跳过鉴权/拦截/追踪时，才显式调用 `GreeterService::local_direct(&ctx)`。
 //! 3. **事件名逐字**：`#[event("tools/before-invoke")]` 产出的就是这一个字符串，
 //!    宏绝不加前缀——ABI 侧的拦截名是硬编码的，改了就静默失配。
 //!
@@ -72,6 +71,29 @@
 //! #[cordis::plugin]
 //! #[derive(Clone)]
 //! struct MissingApply;
+//! ```
+//!
+//! 非法 `envelope` 模式、多参数 `#[flatten]` 与未标注 `#[stream]` 的 `StreamSink` 同样在编译期拒绝：
+//!
+//! ```compile_fail
+//! #[cordis::service(envelope = "yaml")]
+//! pub trait BadEnvelope {
+//!     async fn ping(&self) -> Result<(), String>;
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! #[cordis::service(envelope = "object")]
+//! pub trait BadFlatten {
+//!     async fn run(&self, #[flatten] a: u32, b: u32) -> Result<(), String>;
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! #[cordis::service(envelope = "object")]
+//! pub trait BadStream {
+//!     async fn events(&self, sink: ::cordis::core::StreamSink) -> Result<(), String>;
+//! }
 //! ```
 
 pub use cordis_abi as abi;

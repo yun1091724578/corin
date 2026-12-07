@@ -106,13 +106,13 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         item: "CallOptions::with_deadline_ms",
         kind: "fn",
         source: "crates/core/src/context.rs",
-        marker: "pub fn with_deadline_ms(",
+        marker: "/// 以毫秒设置本次调用的端到端相对超时预算（`with_timeout(Duration::from_millis(ms))` 的便捷写法）。\n    pub fn with_deadline_ms(",
     },
     PublicItem {
         item: "CallOptions::with_correlation_id",
         kind: "fn",
         source: "crates/core/src/context.rs",
-        marker: "pub fn with_correlation_id(",
+        marker: "/// 显式覆盖本次调用的 `correlation_id`（优先级高于 `Ctx::with_correlation` 与 TLS 作用域）。\n    pub fn with_correlation_id(",
     },
     PublicItem {
         item: "CallContext::deadline_ms",
@@ -1518,6 +1518,18 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         source: "crates/process/src/sandbox.rs",
         marker: "pub struct DefaultProcessLauncher",
     },
+    PublicItem {
+        item: "ExternServiceWorkerAdapter",
+        kind: "struct",
+        source: "crates/process/src/async_worker.rs",
+        marker: "pub struct ExternServiceWorkerAdapter",
+    },
+    PublicItem {
+        item: "serve_extern_service",
+        kind: "fn",
+        source: "crates/process/src/async_worker.rs",
+        marker: "pub async fn serve_extern_service(",
+    },
 ];
 
 /// 跨 ABI 的 op 与宿主函数载荷（受控清单，必须覆盖所有 `OP_*` 与 `HostApi` 字段）。
@@ -2147,7 +2159,7 @@ pub struct Q {
             42,
             "ABI 字段总数漂移"
         );
-        assert_eq!(PUBLIC_ITEMS.len(), 245, "受控公开入口数量漂移");
+        assert_eq!(PUBLIC_ITEMS.len(), 247, "受控公开入口数量漂移");
         assert_eq!(PAYLOADS.len(), 35, "载荷清单数量漂移");
     }
 

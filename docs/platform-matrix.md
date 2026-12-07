@@ -61,3 +61,8 @@ CI run 记录，只有本地执行记录。
 | 跨载体调用控制面与协作取消传播（CallContext、Drop-to-Cancel、T2 OP_CANCEL 与可取消出站调用） | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/three_planes_core.rs` / `crates/host/tests/three_planes_op_cancel.rs` / `crates/host/tests/three_planes_t2_abortable.rs` |
 | T3 子进程载体生命周期、取消隔离、故障恢复与环境变量凭据清洗 | 通过 | 待验证 | 待验证 | 待验证 | `crates/process/tests/t3_carrier_contract.rs` |
 | T3 子进程载体协议版本协商、SHA-256 二进制固定与可选 IO JSON Schema 门禁 | 通过 | 待验证 | 待验证 | 待验证 | `crates/process/tests/t3_carrier_contract.rs` |
+| 未显式关闭直接丢弃 App 断环释放并同步触发取消（明确两层关闭边界） | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/weak_audit.rs` |
+| T3 ProcessPlugin 停机遵守 Theorem 63（先排空消费者与在飞调用再停 worker） | 通过 | 待验证 | 待验证 | 待验证 | `crates/process/tests/t3_carrier_contract.rs` |
+| 流的正常 close、消费端放弃与提供者失败为三个互斥终态（含 fail_after_drain 保帧） | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/stream.rs` |
+| 宿主鉴权钩子仅由宿主控制面安装，插件句柄无法覆盖或清空 | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/call_auth.rs` |
+| 强类型 Client 最短路径默认经完整治理管线且 T1 与 T3 载体语义等价 | 通过 | 待验证 | 待验证 | 待验证 | `crates/sdk/tests/mental_model_contract.rs` / `examples/modular-service-host/tests/carrier_equivalence.rs` |

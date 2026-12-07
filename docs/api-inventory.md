@@ -330,6 +330,8 @@
 | `LaunchedProcess` | struct | `crates/process/src/sandbox.rs` |
 | `ProcessLauncher` | trait | `crates/process/src/sandbox.rs` |
 | `DefaultProcessLauncher` | struct | `crates/process/src/sandbox.rs` |
+| `ExternServiceWorkerAdapter` | struct | `crates/process/src/async_worker.rs` |
+| `serve_extern_service` | fn | `crates/process/src/async_worker.rs` |
 
 ## 载荷格式
 

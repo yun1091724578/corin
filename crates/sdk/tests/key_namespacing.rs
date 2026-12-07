@@ -73,12 +73,12 @@ async fn key_namespacing_prevents_collision_between_two_tools_at_v1() {
         Inject::of(&["tools@2"]),
         |ctx: Ctx, _cfg| {
             Box::pin(async move {
-                let v2 = ToolsV2Service::of(&ctx)?;
+                let v2 = ToolsV2Service::local_direct(&ctx)?;
                 let answer = v2
                     .invoke("search".into())
                     .await
                     .map_err(|err| -> cordis::core::Error { err.into() })?;
-                let unseen = match ToolsV1Service::of(&ctx) {
+                let unseen = match ToolsV1Service::local_direct(&ctx) {
                     Ok(_) => "Ok(读到了没声明的版本)".to_string(),
                     Err(err) => err.to_string(),
                 };
@@ -101,7 +101,7 @@ async fn key_namespacing_prevents_collision_between_two_tools_at_v1() {
         Inject::of(&["tools@3"]),
         |ctx: Ctx, _cfg| {
             Box::pin(async move {
-                let _ = ToolsV2Service::of(&ctx);
+                let _ = ToolsV2Service::local_direct(&ctx);
                 Ok(())
             })
         },

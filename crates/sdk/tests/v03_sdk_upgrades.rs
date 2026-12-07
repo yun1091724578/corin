@@ -107,24 +107,36 @@ async fn object_envelope_flatten_variant_is_method_stream_and_typed_client() {
     );
 
     // Generated <Trait>Client
-    let client = ObjToolClient::from_ctx(&app.root);
+    let client = ObjToolClient::new(&app.root);
     assert_eq!(client.ping().await.unwrap(), "pong");
     assert_eq!(
         client.search("cordis".into(), Some(42)).await.unwrap(),
         "cordis:42"
     );
+    let client_with_opts = ObjToolClient::new(&app.root)
+        .with_options(CallOptions::new().with_correlation_id("cid-client-opts"));
+    assert_eq!(
+        client_with_opts
+            .run_dto(FlattenInput {
+                query: "dto".into(),
+                limit: 3,
+            })
+            .await
+            .unwrap(),
+        "dto#3"
+    );
     assert_eq!(
         client
             .run_dto_with(
                 FlattenInput {
-                    query: "dto".into(),
-                    limit: 3,
+                    query: "dto2".into(),
+                    limit: 4,
                 },
                 CallOptions::new().with_correlation_id("cid-client"),
             )
             .await
             .unwrap(),
-        "dto#3"
+        "dto2#4"
     );
 
     let mut stream = client

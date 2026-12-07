@@ -658,7 +658,7 @@ async fn run_session(app: &App, ctx: Ctx, handle: u64, prompt: &str) -> Result<R
 
 /// typed 访问器的薄包装。
 fn agent_of(ctx: &Ctx) -> Arc<dyn Agent> {
-    AgentService::of(ctx).expect("agent@1 必须已提供")
+    AgentService::local_direct(ctx).expect("agent@1 必须已提供")
 }
 
 /// 这场会话的三步计划：T1 钩子 / T2 iface（经 T1 目录转发）/ T2 异步（挂起后放行）。

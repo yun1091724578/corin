@@ -547,7 +547,7 @@ pub fn tool_plugin(agent: &str, tool: &str) -> Arc<dyn Plugin> {
             let tool = tool.clone();
             Box::pin(async move {
                 let owner = ctx.scope().map(|anchor| anchor.uid()).unwrap_or(0);
-                let tools = ToolsService::of(&ctx).map_err(|err| err.to_string())?;
+                let tools = ToolsService::local_direct(&ctx).map_err(|err| err.to_string())?;
                 tools
                     .register(
                         owner,
@@ -693,7 +693,7 @@ impl AgentDriver {
 
     fn llm(&self) -> Result<Arc<dyn Llm>, String> {
         let ctx = self.live()?;
-        LlmService::of(&ctx).map_err(|err| err.to_string())
+        LlmService::local_direct(&ctx).map_err(|err| err.to_string())
     }
 
     /// 一条 `sessions` 记录：走 **JSON 面**（T2 的提供者是动态库，只有这条路）。
@@ -710,7 +710,7 @@ impl AgentDriver {
     /// 目录回退（D2）：`tools/invoke` 上没人应答的工具，问 T1 的目录要不要把它
     /// 转发给 T2 的 iface。目录找不到、或那条登记没有 iface 面 ⇒ 可读错误。
     async fn call_catalog(&self, ctx: &Ctx, tool: &str, input: Value) -> Result<Value, String> {
-        let tools = ToolsService::of(ctx).map_err(|err| err.to_string())?;
+        let tools = ToolsService::local_direct(ctx).map_err(|err| err.to_string())?;
         tools.call(owner_chain(ctx), tool.to_string(), input).await
     }
 }
@@ -723,13 +723,13 @@ impl Agent for AgentDriver {
 
     async fn tools(&self) -> Result<Vec<String>, String> {
         let ctx = self.live()?;
-        let tools = ToolsService::of(&ctx).map_err(|err| err.to_string())?;
+        let tools = ToolsService::local_direct(&ctx).map_err(|err| err.to_string())?;
         tools.names(owner_chain(&ctx)).await
     }
 
     async fn run(&self, prompt: String) -> Result<Report, String> {
         let ctx = self.live()?;
-        let llm = LlmService::of(&ctx).map_err(|err| err.to_string())?;
+        let llm = LlmService::local_direct(&ctx).map_err(|err| err.to_string())?;
         let adapter = llm.adapter().await?;
         let plans = llm.plan(prompt.clone()).await?;
 

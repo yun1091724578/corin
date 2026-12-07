@@ -306,6 +306,31 @@ impl CallContext {
         self
     }
 
+    /// 为独立构造的 [`CallContext`] 绑定调用方身份（用于 T3 worker 桥接）。
+    pub fn with_caller(mut self, caller: CallerIdentity) -> Self {
+        self.caller = caller;
+        self
+    }
+
+    /// 为独立构造的 [`CallContext`] 绑定关联标识。
+    pub fn with_correlation_id(mut self, correlation_id: impl Into<Arc<str>>) -> Self {
+        self.correlation_id = Some(correlation_id.into());
+        self
+    }
+
+    /// 为独立构造的 [`CallContext`] 绑定相对超时预算（毫秒）。
+    pub fn with_deadline_ms(mut self, deadline_ms: u64) -> Self {
+        self.deadline_ms = Some(deadline_ms);
+        self
+    }
+
+    /// 为独立构造的 [`CallContext`] 绑定 Span 链标识。
+    pub fn with_span_ids(mut self, call_id: u64, parent_call_id: u64) -> Self {
+        self.call_id = call_id;
+        self.parent_call_id = parent_call_id;
+        self
+    }
+
     /// 调用点上的合并元数据 `d(k) ⊕ ι(k)`（M3，右偏）；无元数据时为 `None`。
     pub fn caller_meta(&self) -> Option<&Config> {
         self.caller_meta.as_ref()

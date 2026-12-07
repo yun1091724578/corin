@@ -16,6 +16,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
+pub mod carrier_equiv_contract;
+
 // ============================================================================
 // 1. T1 `kv@1` service
 // ============================================================================

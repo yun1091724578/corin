@@ -32,7 +32,7 @@ fn plan(tool: &str, input: Value) -> Plan {
 
 /// typed 访问器的薄包装（省得每处都写 `unwrap`）。
 fn agent_of(ctx: &Ctx) -> Arc<dyn Agent> {
-    AgentService::of(ctx).expect("agent@1 必须已提供")
+    AgentService::local_direct(ctx).expect("agent@1 必须已提供")
 }
 
 /// M11-1（**M4**）：作用域隔离——同名工具各答各的，跨作用域**没有人应答**。
@@ -142,7 +142,7 @@ async fn typed_services_are_callable_in_process_and_over_json() {
     assert_eq!(names, json!([]), "search 属于 alpha 的作用域，不在全局链上");
 
     // typed 面登记 ⇒ JSON 面读回（信封就是 `[a1…aN]`）
-    let tools = ToolsService::of(&ctx).unwrap();
+    let tools = ToolsService::local_direct(&ctx).unwrap();
     tools
         .register(0, "ping".into(), "探活".into(), None)
         .await
@@ -412,7 +412,7 @@ async fn r2_p2_scoped_tool_shadows_global_tool_with_same_name() {
         .provide_iface("tool.scoped-echo@1", Arc::new(ConstTool("scoped")))
         .unwrap();
 
-    let tools = ToolsService::of(&alpha).expect("tools@1");
+    let tools = ToolsService::local_direct(&alpha).expect("tools@1");
     tools
         .register(
             0,
@@ -539,7 +539,7 @@ async fn r3_p2_child_scope_tool_shadows_parent_and_global_across_hooks_and_catal
         .root
         .provide_iface("tool.child-hvi@1", Arc::new(TaggedIface("child-iface")))
         .unwrap();
-    let tools = ToolsService::of(&sub.ctx).unwrap();
+    let tools = ToolsService::local_direct(&sub.ctx).unwrap();
     tools
         .register(
             0,

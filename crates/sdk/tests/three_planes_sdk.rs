@@ -407,7 +407,7 @@ async fn service_macro_supports_call_context_stream_trace_and_window() {
     assert_eq!(second_stream.next().await.unwrap(), None);
 
     // 5. T1 typed 直调（CallContext::detached）
-    let typed = CtxSvcService::of(&app.root).unwrap();
+    let typed = CtxSvcService::local_direct(&app.root).unwrap();
     let typed_out = typed
         .aliased("typed".to_string(), cordis::CallContext::detached(None))
         .await
