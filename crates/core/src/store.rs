@@ -546,7 +546,7 @@ pub struct Store {
     call_auth_hooks: Mutex<Vec<(u64, CallAuthHook)>>,
     /// 宿主管理的 Fail-Closed 调用拦截器链（ADR 0014 平面二）；未安装时一次原子读跳过。
     has_call_interceptors: AtomicBool,
-    call_interceptors: Mutex<Vec<Arc<dyn crate::CallInterceptor>>>,
+    call_interceptors: Mutex<Vec<(u64, Arc<dyn crate::CallInterceptor>)>>,
     /// 内核原生调用 Span ID 分配器（最高位固定为 1，与 T2 `dispatch_id` 空间隔离）。
     next_native_call_id: AtomicU64,
     /// 生命周期三段等待预算（apply / drain / dispose；缺省全 `None`）。
@@ -716,10 +716,28 @@ impl Store {
         self.has_call_auth.load(Ordering::Acquire)
     }
 
-    pub(crate) fn add_call_interceptor(&self, interceptor: Arc<dyn crate::CallInterceptor>) {
-        let mut guard = self.call_interceptors.lock().unwrap();
-        guard.push(interceptor);
-        self.has_call_interceptors.store(true, Ordering::Release);
+    pub(crate) fn add_call_interceptor(
+        self: &Arc<Self>,
+        interceptor: Arc<dyn crate::CallInterceptor>,
+    ) -> crate::Disposable {
+        let id = self.hook_sn.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut guard = self.call_interceptors.lock().unwrap();
+            guard.push((id, interceptor));
+            self.has_call_interceptors.store(true, Ordering::Release);
+        }
+        let store = Arc::downgrade(self);
+        crate::Disposable::new(move || {
+            Box::pin(async move {
+                if let Some(store) = store.upgrade() {
+                    let mut guard = store.call_interceptors.lock().unwrap();
+                    guard.retain(|(entry_id, _)| *entry_id != id);
+                    store
+                        .has_call_interceptors
+                        .store(!guard.is_empty(), Ordering::Release);
+                }
+            })
+        })
     }
 
     pub(crate) fn has_call_interceptors(&self) -> bool {
@@ -727,7 +745,12 @@ impl Store {
     }
 
     pub(crate) fn call_interceptors_snapshot(&self) -> Vec<Arc<dyn crate::CallInterceptor>> {
-        self.call_interceptors.lock().unwrap().clone()
+        self.call_interceptors
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, interceptor)| Arc::clone(interceptor))
+            .collect()
     }
 
     pub(crate) fn alloc_native_call_id(&self) -> u64 {

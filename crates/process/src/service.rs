@@ -175,8 +175,14 @@ impl ProcessService {
     }
 
     fn build_call_meta(&self, call_ctx: &CallContext) -> WorkerCallMeta {
+        let deadline_ms = match (call_ctx.deadline_ms(), self.default_deadline_ms) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
         WorkerCallMeta {
-            deadline_ms: self.default_deadline_ms,
+            deadline_ms,
             correlation_id: call_ctx.correlation_id().map(str::to_string),
             caller: Some(WireCallerIdentity::from(call_ctx.caller())),
             call_id: (call_ctx.call_id() != 0).then_some(call_ctx.call_id()),

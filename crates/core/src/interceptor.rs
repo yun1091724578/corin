@@ -42,6 +42,19 @@ pub enum InterceptDecision {
     Deny(ErrorPayload),
 }
 
+/// 调用结算后的结构化结果详情（传递给 [`CallInterceptor::after_call_detail`]）。
+#[non_exhaustive]
+#[derive(Clone, Debug)]
+pub struct CallOutcomeDetail<'a> {
+    pub outcome: &'a Outcome,
+    pub elapsed: Duration,
+    pub error_code: Option<&'a str>,
+    pub error_category: Option<&'a str>,
+    pub error_certainty: Option<&'a str>,
+    pub error_retry: Option<&'a str>,
+    pub entered_provider: bool,
+}
+
 /// 宿主级服务调用拦截器（同时覆盖 T1/T2/T3 的 `call_iface` 与 `call_iface_stream`）。
 pub trait CallInterceptor: Send + Sync + 'static {
     /// 拦截器标识名（用于 panic 诊断与审计日志）。
@@ -61,6 +74,11 @@ pub trait CallInterceptor: Send + Sync + 'static {
     ///
     /// 仅对已进入过 `before_call` 的拦截器按逆序配对回调（对称 unwind）。
     fn after_call(&self, _call: &CallInvocation, _outcome: &Outcome, _elapsed: Duration) {}
+
+    /// 带结构化错误分类信息的调用结算观测点；默认转发到 [`CallInterceptor::after_call`]。
+    fn after_call_detail(&self, call: &CallInvocation, detail: &CallOutcomeDetail<'_>) {
+        self.after_call(call, detail.outcome, detail.elapsed);
+    }
 }
 
 struct CatchUnwindFuture<F> {
@@ -156,19 +174,18 @@ pub(crate) async fn run_before_interceptors(
     Ok(args)
 }
 
-/// 按逆序执行 `after_call` 通知（仅覆盖已进入 `before_call` 的前 `entered_count` 个拦截器）；
+/// 按逆序执行 `after_call_detail` 通知（仅覆盖已进入 `before_call` 的前 `entered_count` 个拦截器）；
 /// 单个观测器 panic 不会影响其他观测器或调用结算。
 pub(crate) fn run_after_interceptors(
     interceptors: &[Arc<dyn CallInterceptor>],
     entered_count: usize,
     call: &CallInvocation,
-    outcome: &Outcome,
-    elapsed: Duration,
+    detail: &CallOutcomeDetail<'_>,
 ) {
     let limit = entered_count.min(interceptors.len());
     for interceptor in interceptors[..limit].iter().rev() {
         let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            interceptor.after_call(call, outcome, elapsed);
+            interceptor.after_call_detail(call, detail);
         }));
     }
 }

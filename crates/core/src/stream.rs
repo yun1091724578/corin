@@ -365,6 +365,18 @@ impl StreamSink {
             || life.trailing_fault.is_some()
     }
 
+    pub(crate) async fn wait_finished(&self) {
+        let mut rx = self.state.done.subscribe();
+        if *rx.borrow() {
+            return;
+        }
+        while rx.changed().await.is_ok() {
+            if *rx.borrow() {
+                return;
+            }
+        }
+    }
+
     /// 非阻塞推一块：窗口满 ⇒ `Pending`（**块没被接受**），已收尾/消费者离场 ⇒ `Gone`。
     pub fn push(&self, chunk: Value) -> PushOutcome {
         self.push_with(chunk, None)

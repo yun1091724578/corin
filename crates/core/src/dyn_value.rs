@@ -161,6 +161,11 @@ pub trait ExternService: Send + Sync + 'static {
     fn is_async_stream(&self) -> bool {
         false
     }
+    /// 按方法名判定该方法是否为原生异步流（需 Tokio 运行时与活跃 fiber）；
+    /// 缺省退回服务级 [`ExternService::is_async_stream`]。
+    fn is_method_stream(&self, _method: &str) -> bool {
+        self.is_async_stream()
+    }
     /// 该 T1 原生服务是否希望由内核在 `call_iface` / `call_iface_stream` 结算时
     /// 写入 [`crate::TraceRecord`]（默认 `false`，保持 ADR 0009 §2.2 既有口径不变）。
     ///

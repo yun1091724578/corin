@@ -11,12 +11,13 @@ description = "Out-of-process Tier-3 supervised subprocess carrier for Cordis (N
 [features]
 default = ["host"]
 host = ["dep:cordis-core", "dep:tokio"]
+tokio-worker = ["dep:tokio"]
 
 [dependencies]
 cordis-core = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "sync", "time"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }

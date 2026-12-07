@@ -16,6 +16,7 @@
 
 #![forbid(unsafe_code)]
 
+mod blocking;
 mod cancel;
 mod context;
 mod dyn_value;
@@ -31,6 +32,7 @@ mod stream;
 mod trace;
 mod volatile;
 
+pub use blocking::{run_blocking_io, BlockingError};
 pub use cancel::CancelToken;
 pub use context::{
     CallContext, CallOptions, CallerIdentity, Context, Ctx, MethodUnauthorized, ResolvedConfig,
@@ -48,7 +50,7 @@ pub use fiber::{
 };
 pub use hook_scope::{ScopeAnchor, ScopePredicate};
 pub use iface::Iface;
-pub use interceptor::{CallInterceptor, CallInvocation, InterceptDecision};
+pub use interceptor::{CallInterceptor, CallInvocation, CallOutcomeDetail, InterceptDecision};
 pub use scope::Scope;
 pub use store::{
     unique_key, with_optional_inject, with_provision, CallAuthHook, Check, FnPlugin, GetHook, Impl,
@@ -148,12 +150,15 @@ impl App {
         self.store.add_call_auth_hook(hook)
     }
 
-    /// 注册宿主级 Fail-Closed 调用拦截器（ADR 0014 平面二）。
+    /// 注册宿主级 Fail-Closed 调用拦截器（ADR 0014 平面二），返回可逆 [`Disposable`]。
     ///
     /// 按注册顺序在 `call_iface` / `call_iface_stream` 执行提供者之前运行 `before_call`，
-    /// 并在结算后按逆序通知 `after_call`；未安装时热路径零锁零分配。
-    pub fn add_call_interceptor(&self, interceptor: Arc<dyn crate::CallInterceptor>) {
-        self.store.add_call_interceptor(interceptor);
+    /// 并在结算后按逆序通知 `after_call_detail` / `after_call`；未安装时热路径零锁零分配。
+    pub fn add_call_interceptor(
+        &self,
+        interceptor: Arc<dyn crate::CallInterceptor>,
+    ) -> crate::Disposable {
+        self.store.add_call_interceptor(interceptor)
     }
 
     /// 设置本 `App` 的生命周期三段等待预算（apply / drain / dispose）。

@@ -91,6 +91,15 @@
 | `App::add_call_auth_hook` | fn | `crates/core/src/lib.rs` |
 | `App::add_call_interceptor` | fn | `crates/core/src/lib.rs` |
 | `CallInterceptor` | trait | `crates/core/src/interceptor.rs` |
+| `CallOutcomeDetail` | struct | `crates/core/src/interceptor.rs` |
+| `CallInterceptor::after_call_detail` | fn | `crates/core/src/interceptor.rs` |
+| `CallOptions::with_timeout` | fn | `crates/core/src/context.rs` |
+| `CallOptions::with_deadline_ms` | fn | `crates/core/src/context.rs` |
+| `CallOptions::with_correlation_id` | fn | `crates/core/src/context.rs` |
+| `CallContext::deadline_ms` | fn | `crates/core/src/context.rs` |
+| `BlockingError` | enum | `crates/core/src/blocking.rs` |
+| `run_blocking_io` | fn | `crates/core/src/blocking.rs` |
+| `ExternService::is_method_stream` | fn | `crates/core/src/dyn_value.rs` |
 | `CallInvocation` | struct | `crates/core/src/interceptor.rs` |
 | `InterceptDecision` | enum | `crates/core/src/interceptor.rs` |
 | `CallContext::call_id` | fn | `crates/core/src/context.rs` |

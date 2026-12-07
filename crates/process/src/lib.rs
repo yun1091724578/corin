@@ -11,6 +11,8 @@
 
 #![allow(clippy::result_large_err)]
 
+#[cfg(feature = "tokio-worker")]
+pub mod async_worker;
 #[cfg(feature = "host")]
 pub mod blocking;
 #[cfg(feature = "host")]
@@ -27,6 +29,11 @@ mod transport;
 pub mod wire;
 pub mod worker;
 
+#[cfg(feature = "tokio-worker")]
+pub use async_worker::{
+    run_async_stdio_worker, run_async_stdio_worker_io, run_async_stdio_worker_with_config,
+    AsyncStreamSender, AsyncWorkerConfig, AsyncWorkerHandler, WorkerCancelToken,
+};
 #[cfg(feature = "host")]
 pub use blocking::{run_blocking_io, BlockingError};
 #[cfg(feature = "host")]

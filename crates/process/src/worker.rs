@@ -50,7 +50,7 @@ pub trait StdioWorkerHandler {
     }
 }
 
-fn write_worker_frame<W: Write>(
+pub(crate) fn write_worker_frame<W: Write>(
     writer: &mut W,
     frame: &WorkerToHost,
     max_frame_bytes: usize,

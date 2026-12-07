@@ -119,7 +119,7 @@ pub fn plugin(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 raw: ::cordis::core::Config,
             ) -> ::core::result::Result<::cordis::core::Config, ::cordis::core::ValidationError> {
                 let parsed = <#config>::parse(raw)?;
-                ::core::result::Result::Ok(parsed.to_config())
+                parsed.to_config()
             }
         }
     });

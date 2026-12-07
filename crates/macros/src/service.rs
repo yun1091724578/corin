@@ -44,11 +44,19 @@ pub fn service_impl(args: TokenStream, item: TokenStream) -> syn::Result<TokenSt
 
 // ------------------------------------------------------------------ 参数
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnvelopeMode {
+    Array,
+    Object,
+}
+
 struct ServiceArgs {
     name: String,
     version: u32,
     trace_native_calls: bool,
     stream_window: Option<usize>,
+    envelope: EnvelopeMode,
+    variant_sha256: Option<String>,
 }
 
 fn parse_args(args: TokenStream, ident: &Ident) -> syn::Result<ServiceArgs> {
@@ -56,6 +64,8 @@ fn parse_args(args: TokenStream, ident: &Ident) -> syn::Result<ServiceArgs> {
     let mut version = 1;
     let mut trace_native_calls = false;
     let mut stream_window = None;
+    let mut envelope = EnvelopeMode::Array;
+    let mut variant_sha256 = None;
     for meta in attr::metas(args)? {
         match &meta {
             Meta::NameValue(pair) if pair.path.is_ident("name") => name = attr::string_value(pair)?,
@@ -75,10 +85,26 @@ fn parse_args(args: TokenStream, ident: &Ident) -> syn::Result<ServiceArgs> {
                 }
                 stream_window = Some(w);
             }
+            Meta::NameValue(pair) if pair.path.is_ident("envelope") => {
+                let mode = attr::string_value(pair)?;
+                envelope = match mode.as_str() {
+                    "array" => EnvelopeMode::Array,
+                    "object" => EnvelopeMode::Object,
+                    _ => {
+                        return Err(syn::Error::new_spanned(
+                            pair,
+                            "`envelope` 只支持 `\"array\"` 或 `\"object\"`",
+                        ))
+                    }
+                };
+            }
+            Meta::NameValue(pair) if pair.path.is_ident("variant_sha256") => {
+                variant_sha256 = Some(attr::string_value(pair)?);
+            }
             other => {
                 return Err(syn::Error::new_spanned(
                     other,
-                    "只认 `name = \"…\"`、`version = 1`、`trace_native_calls = true|false` 与 `stream_window = 16` 四个参数",
+                    "只认 `name`、`version`、`trace_native_calls`、`stream_window`、`envelope` 与 `variant_sha256` 参数",
                 ))
             }
         }
@@ -88,6 +114,8 @@ fn parse_args(args: TokenStream, ident: &Ident) -> syn::Result<ServiceArgs> {
         version,
         trace_native_calls,
         stream_window,
+        envelope,
+        variant_sha256,
     })
 }
 
@@ -104,6 +132,7 @@ enum ParamKind {
 struct Param {
     attrs: Vec<Attribute>,
     is_mut: bool,
+    is_flatten: bool,
     ident: Ident,
     ty: Type,
     kind: ParamKind,
@@ -182,9 +211,12 @@ fn strip_method_stream_attr(attrs: &[Attribute]) -> syn::Result<(bool, Vec<Attri
     Ok((is_stream, kept))
 }
 
-fn strip_param_helper_attrs(attrs: &[Attribute]) -> syn::Result<(bool, bool, Vec<Attribute>)> {
+fn strip_param_helper_attrs(
+    attrs: &[Attribute],
+) -> syn::Result<(bool, bool, bool, Vec<Attribute>)> {
     let mut has_ctx = false;
     let mut has_sink = false;
+    let mut has_flatten = false;
     let mut kept = Vec::with_capacity(attrs.len());
     for a in attrs {
         if a.path().is_ident("ctx") {
@@ -203,6 +235,14 @@ fn strip_param_helper_attrs(attrs: &[Attribute]) -> syn::Result<(bool, bool, Vec
                 return Err(syn::Error::new_spanned(a, "重复的 `#[sink]` 属性"));
             }
             has_sink = true;
+        } else if a.path().is_ident("flatten") {
+            if !matches!(a.meta, Meta::Path(_)) {
+                return Err(syn::Error::new_spanned(a, "`#[flatten]` 不接受参数"));
+            }
+            if has_flatten {
+                return Err(syn::Error::new_spanned(a, "重复的 `#[flatten]` 属性"));
+            }
+            has_flatten = true;
         } else {
             kept.push(a.clone());
         }
@@ -213,7 +253,13 @@ fn strip_param_helper_attrs(attrs: &[Attribute]) -> syn::Result<(bool, bool, Vec
             "同一个参数不能同时标注 `#[ctx]` 与 `#[sink]`",
         ));
     }
-    Ok((has_ctx, has_sink, kept))
+    if has_flatten && (has_ctx || has_sink) {
+        return Err(syn::Error::new_spanned(
+            &attrs[0],
+            "`#[flatten]` 不能与 `#[ctx]` 或 `#[sink]` 同时标注在同一参数上",
+        ));
+    }
+    Ok((has_ctx, has_sink, has_flatten, kept))
 }
 
 // ------------------------------------------------------------------ 方法
@@ -306,7 +352,8 @@ impl Method {
                 ));
             }
 
-            let (has_ctx, has_sink, kept_param_attrs) = strip_param_helper_attrs(pat_attrs)?;
+            let (has_ctx, has_sink, has_flatten, kept_param_attrs) =
+                strip_param_helper_attrs(pat_attrs)?;
 
             if let Type::Reference(r) = &**ty {
                 if has_ctx || is_call_context_type(&r.elem) {
@@ -324,9 +371,21 @@ impl Method {
             }
 
             let kind = if has_ctx || is_call_context_type(ty) {
+                if has_flatten {
+                    return Err(syn::Error::new_spanned(
+                        ty,
+                        "`#[flatten]` 不能标注在 `CallContext` 参数上",
+                    ));
+                }
                 ctx_count += 1;
                 ParamKind::CallContext
             } else if has_sink || is_stream_sink_type(ty) {
+                if has_flatten {
+                    return Err(syn::Error::new_spanned(
+                        ty,
+                        "`#[flatten]` 不能标注在 `StreamSink` 参数上",
+                    ));
+                }
                 sink_count += 1;
                 ParamKind::StreamSink
             } else {
@@ -336,6 +395,7 @@ impl Method {
             params.push(Param {
                 attrs: kept_param_attrs,
                 is_mut: pattern.mutability.is_some(),
+                is_flatten: has_flatten,
                 ident: pattern.ident.clone(),
                 ty: (**ty).clone(),
                 kind,
@@ -375,6 +435,17 @@ impl Method {
                     span,
                     format!(
                         "服务方法 `{}` 声明了 `StreamSink` 参数，请在方法上标注 `#[stream]`",
+                        sig.ident
+                    ),
+                ));
+            }
+            let arg_count = params.iter().filter(|p| p.kind == ParamKind::Arg).count();
+            let has_flatten = params.iter().any(|p| p.is_flatten);
+            if has_flatten && arg_count != 1 {
+                return Err(syn::Error::new(
+                    span,
+                    format!(
+                        "服务方法 `{}` 使用 `#[flatten]` 时必须恰好声明 1 个业务参数",
                         sig.ident
                     ),
                 ));
@@ -442,6 +513,7 @@ fn convert_service_error_expr(companion: &Ident) -> TokenStream {
 fn build_open_and_takes(
     companion: &Ident,
     method: &Method,
+    envelope: EnvelopeMode,
 ) -> (TokenStream, Vec<TokenStream>, Vec<TokenStream>) {
     let json_args: Vec<&Param> = method
         .params
@@ -449,23 +521,56 @@ fn build_open_and_takes(
         .filter(|p| p.kind == ParamKind::Arg)
         .collect();
     let arity = json_args.len();
-    let open = if arity == 0 {
-        // 零参数方法不开游标：免得生成一个没用的绑定（也会招来 unused 警告）。
-        quote!(::cordis::typed::service::open(#companion::NAME, method.as_str(), args, 0)?;)
+    let is_flatten = json_args.iter().any(|p| p.is_flatten);
+    let (open, takes) = if is_flatten {
+        let param = json_args[0];
+        let arg_type = &param.ty;
+        let raw_name = param.ident.to_string();
+        let arg_name = raw_name.strip_prefix("r#").unwrap_or(&raw_name);
+        (
+            quote!(),
+            vec![
+                quote!(let a0: #arg_type = ::cordis::typed::service::open_flatten::<#arg_type>(#companion::NAME, method.as_str(), args, #arg_name)?;),
+            ],
+        )
+    } else if envelope == EnvelopeMode::Object {
+        let open = if arity == 0 {
+            quote!(let _ = ::cordis::typed::service::open_object(#companion::NAME, method.as_str(), args)?;)
+        } else {
+            quote!(let mut envelope = ::cordis::typed::service::open_object(#companion::NAME, method.as_str(), args)?;)
+        };
+        let takes = json_args
+            .iter()
+            .enumerate()
+            .map(|(index, param)| {
+                let bind = format_ident!("a{index}");
+                let arg_type = &param.ty;
+                let raw_name = param.ident.to_string();
+                let arg_name = raw_name.strip_prefix("r#").unwrap_or(&raw_name);
+                quote!(let #bind: #arg_type = envelope.take::<#arg_type>(#arg_name)?;)
+            })
+            .collect();
+        (open, takes)
     } else {
-        quote!(let mut envelope = ::cordis::typed::service::open(#companion::NAME, method.as_str(), args, #arity)?;)
+        let open = if arity == 0 {
+            // 零参数方法不开游标：免得生成一个没用的绑定（也会招来 unused 警告）。
+            quote!(::cordis::typed::service::open(#companion::NAME, method.as_str(), args, 0)?;)
+        } else {
+            quote!(let mut envelope = ::cordis::typed::service::open(#companion::NAME, method.as_str(), args, #arity)?;)
+        };
+        let takes = json_args
+            .iter()
+            .enumerate()
+            .map(|(index, param)| {
+                let bind = format_ident!("a{index}");
+                let arg_type = &param.ty;
+                let raw_name = param.ident.to_string();
+                let arg_name = raw_name.strip_prefix("r#").unwrap_or(&raw_name);
+                quote!(let #bind: #arg_type = envelope.take::<#arg_type>(#arg_name)?;)
+            })
+            .collect();
+        (open, takes)
     };
-    let takes: Vec<TokenStream> = json_args
-        .iter()
-        .enumerate()
-        .map(|(index, param)| {
-            let bind = format_ident!("a{index}");
-            let arg_type = &param.ty;
-            let raw_name = param.ident.to_string();
-            let arg_name = raw_name.strip_prefix("r#").unwrap_or(&raw_name);
-            quote!(let #bind: #arg_type = envelope.take::<#arg_type>(#arg_name)?;)
-        })
-        .collect();
 
     let mut next_arg_idx = 0usize;
     let call_args: Vec<TokenStream> = method
@@ -503,8 +608,14 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
     let trait_ident = item.ident.clone();
     let companion = format_ident!("{}Service", trait_ident);
     let adapter = format_ident!("{}JsonAdapter", trait_ident);
+    let client = format_ident!("{}Client", trait_ident);
     let name = service_args.name;
     let version = service_args.version;
+    let envelope = service_args.envelope;
+    let default_variant_expr = match service_args.variant_sha256.as_deref() {
+        Some(sha) => quote!(::core::option::Option::Some(::std::sync::Arc::<str>::from(#sha))),
+        None => quote!(::core::option::Option::None),
+    };
     let key = format!("{name}@{version}");
     let vis = item.vis.clone();
 
@@ -586,7 +697,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                 }
             }
         } else {
-            let (open, takes, call_args) = build_open_and_takes(&companion, method);
+            let (open, takes, call_args) = build_open_and_takes(&companion, method, envelope);
             let call = &method.ident;
             quote! {
                 #(#cfgs)*
@@ -651,7 +762,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             let raw_name = method.ident.to_string();
             let method_name = raw_name.strip_prefix("r#").unwrap_or(&raw_name);
             let cfgs = cfg_attrs(&method.attrs);
-            let (open, takes, call_args) = build_open_and_takes(&companion, method);
+            let (open, takes, call_args) = build_open_and_takes(&companion, method, envelope);
             let call = &method.ident;
             quote! {
                 #(#cfgs)*
@@ -669,10 +780,26 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                 }
             }
         });
+        let is_method_stream_arms = methods.iter().filter(|m| m.is_stream).map(|method| {
+            let raw_name = method.ident.to_string();
+            let method_name = raw_name.strip_prefix("r#").unwrap_or(&raw_name);
+            let cfgs = cfg_attrs(&method.attrs);
+            quote! {
+                #(#cfgs)*
+                #method_name => true,
+            }
+        });
         Some(quote! {
             fn is_async_stream(&self) -> bool {
                 let flags: &[()] = &[#(#stream_cfg_flags),*];
                 !flags.is_empty()
+            }
+
+            fn is_method_stream(&self, method: &str) -> bool {
+                match method {
+                    #(#is_method_stream_arms)*
+                    _ => false,
+                }
             }
 
             fn call_stream(
@@ -694,6 +821,150 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
     } else {
         None
     };
+
+    let client_methods: Vec<TokenStream> = methods
+        .iter()
+        .map(|method| {
+            let cfgs = cfg_attrs(&method.attrs);
+            let m_ident = &method.ident;
+            let m_with_ident = format_ident!("{}_with", m_ident);
+            let raw_name = m_ident.to_string();
+            let method_name = raw_name.strip_prefix("r#").unwrap_or(&raw_name);
+            let json_args: Vec<&Param> = method
+                .params
+                .iter()
+                .filter(|p| p.kind == ParamKind::Arg)
+                .collect();
+            let sig_params: Vec<TokenStream> = json_args
+                .iter()
+                .map(|p| {
+                    let ident = &p.ident;
+                    let ty = &p.ty;
+                    quote!(#ident: #ty)
+                })
+                .collect();
+            let fwd_args: Vec<TokenStream> = json_args
+                .iter()
+                .map(|p| {
+                    let ident = &p.ident;
+                    quote!(#ident)
+                })
+                .collect();
+            let is_flatten = json_args.iter().any(|p| p.is_flatten);
+            let encode_payload = if is_flatten {
+                let p = json_args[0];
+                let ident = &p.ident;
+                let raw_arg = ident.to_string();
+                let arg_name = raw_arg.strip_prefix("r#").unwrap_or(&raw_arg);
+                quote! {
+                    let __payload = ::cordis::typed::service::encode_arg(
+                        #companion::NAME,
+                        #method_name,
+                        #arg_name,
+                        #ident,
+                    )?;
+                }
+            } else if envelope == EnvelopeMode::Object {
+                let inserts = json_args.iter().map(|p| {
+                    let ident = &p.ident;
+                    let raw_arg = ident.to_string();
+                    let arg_name = raw_arg.strip_prefix("r#").unwrap_or(&raw_arg);
+                    quote! {
+                        __map.insert(
+                            #arg_name.to_string(),
+                            ::cordis::typed::service::encode_arg(
+                                #companion::NAME,
+                                #method_name,
+                                #arg_name,
+                                #ident,
+                            )?,
+                        );
+                    }
+                });
+                quote! {
+                    let mut __map = ::cordis::serde_json::Map::new();
+                    #(#inserts)*
+                    let __payload = ::cordis::core::Config::Object(__map);
+                }
+            } else {
+                let pushes = json_args.iter().map(|p| {
+                    let ident = &p.ident;
+                    let raw_arg = ident.to_string();
+                    let arg_name = raw_arg.strip_prefix("r#").unwrap_or(&raw_arg);
+                    quote! {
+                        ::cordis::typed::service::encode_arg(
+                            #companion::NAME,
+                            #method_name,
+                            #arg_name,
+                            #ident,
+                        )?
+                    }
+                });
+                quote! {
+                    let __payload = ::cordis::core::Config::Array(::std::vec![#(#pushes),*]);
+                }
+            };
+            if method.is_stream {
+                quote! {
+                    #(#cfgs)*
+                    pub fn #m_ident(
+                        &self,
+                        #(#sig_params),*
+                    ) -> ::cordis::core::Result<::cordis::core::AsyncStream> {
+                        self.#m_with_ident(#(#fwd_args,)* ::cordis::core::CallOptions::new())
+                    }
+
+                    #(#cfgs)*
+                    pub fn #m_with_ident(
+                        &self,
+                        #(#sig_params,)*
+                        opts: ::cordis::core::CallOptions,
+                    ) -> ::cordis::core::Result<::cordis::core::AsyncStream> {
+                        #encode_payload
+                        self.ctx.call_iface_stream_with(
+                            #companion::KEY,
+                            #companion::MAJOR,
+                            #method_name,
+                            __payload,
+                            opts,
+                        )
+                    }
+                }
+            } else {
+                let ok_ty = extract_result_ok_type(&method.output);
+                quote! {
+                    #(#cfgs)*
+                    pub async fn #m_ident(
+                        &self,
+                        #(#sig_params),*
+                    ) -> ::cordis::core::Result<#ok_ty> {
+                        self.#m_with_ident(#(#fwd_args,)* ::cordis::core::CallOptions::new()).await
+                    }
+
+                    #(#cfgs)*
+                    pub async fn #m_with_ident(
+                        &self,
+                        #(#sig_params,)*
+                        opts: ::cordis::core::CallOptions,
+                    ) -> ::cordis::core::Result<#ok_ty> {
+                        #encode_payload
+                        let __raw = self.ctx.call_iface_with(
+                            #companion::KEY,
+                            #companion::MAJOR,
+                            #method_name,
+                            __payload,
+                            opts,
+                        ).await?;
+                        ::cordis::typed::service::decode_reply::<#ok_ty>(
+                            #companion::NAME,
+                            #method_name,
+                            __raw,
+                        )
+                    }
+                }
+            }
+        })
+        .collect();
 
     Ok(quote! {
         #(#attrs)*
@@ -727,8 +998,17 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                 ctx: &::cordis::core::Ctx,
                 value: ::std::sync::Arc<T>,
             ) -> ::cordis::core::Result<::cordis::core::Disposable> {
+                Self::provide_with_variant(ctx, value, #default_variant_expr)
+            }
+
+            /// 带显式 `variant_sha256` 指纹注册服务（覆盖宏属性缺省值）。
+            pub fn provide_with_variant<T: #trait_ident + 'static>(
+                ctx: &::cordis::core::Ctx,
+                value: ::std::sync::Arc<T>,
+                variant_sha256: ::core::option::Option<::std::sync::Arc<str>>,
+            ) -> ::cordis::core::Result<::cordis::core::Disposable> {
                 let typed: ::std::sync::Arc<dyn #trait_ident> = value;
-                let json = Self::adapter(typed.clone());
+                let json = Self::adapter_with_variant(typed.clone(), variant_sha256);
                 ctx.provide(
                     Self::KEY,
                     ::cordis::core::Dyn::new(::cordis::core::Iface::<dyn #trait_ident>(typed))
@@ -740,17 +1020,47 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             pub fn adapter(
                 inner: ::std::sync::Arc<dyn #trait_ident>,
             ) -> ::std::sync::Arc<dyn ::cordis::core::ExternService> {
-                ::std::sync::Arc::new(#adapter { inner })
+                Self::adapter_with_variant(inner, #default_variant_expr)
             }
+
+            /// 带显式 `variant_sha256` 指纹构造 JSON 面适配器。
+            pub fn adapter_with_variant(
+                inner: ::std::sync::Arc<dyn #trait_ident>,
+                variant_sha256: ::core::option::Option<::std::sync::Arc<str>>,
+            ) -> ::std::sync::Arc<dyn ::cordis::core::ExternService> {
+                ::std::sync::Arc::new(#adapter {
+                    inner,
+                    variant_sha256,
+                })
+            }
+        }
+
+        /// 由 `#[cordis::service]` 生成的强类型客户端（跨 T1/T2/T3 统一走 `call_iface_with` / `call_iface_stream_with`）。
+        #[derive(Clone)]
+        #vis struct #client {
+            ctx: ::cordis::core::Ctx,
+        }
+
+        impl #client {
+            pub fn new(ctx: ::cordis::core::Ctx) -> Self {
+                Self { ctx }
+            }
+
+            pub fn from_ctx(ctx: &::cordis::core::Ctx) -> Self {
+                Self { ctx: ctx.clone() }
+            }
+
+            #(#client_methods)*
         }
 
         /// typed 服务的 JSON 面（由 `#[cordis::service]` 生成）。
         ///
         /// 与 typed 面持有**同一个** `Arc`：两条通道打到同一份实现。
         /// 支持按值声明 `CallContext`（或 `#[ctx]` 标注别名）、`#[stream]` + `StreamSink`
-        /// （或 `#[sink]` 标注别名），以及 `trace_native_calls = true` / `stream_window = N`。
+        /// （或 `#[sink]` 标注别名）、`#[flatten]`，以及 `trace_native_calls` / `stream_window` / `envelope` / `variant_sha256`。
         struct #adapter {
             inner: ::std::sync::Arc<dyn #trait_ident>,
+            variant_sha256: ::core::option::Option<::std::sync::Arc<str>>,
         }
 
         impl ::cordis::core::ExternService for #adapter {
@@ -769,6 +1079,10 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
 
             fn has_method(&self, method: &str) -> bool {
                 #has_method_body
+            }
+
+            fn variant_sha256(&self) -> ::core::option::Option<::std::sync::Arc<str>> {
+                self.variant_sha256.clone()
             }
 
             #stream_window_method
@@ -798,6 +1112,23 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             #stream_methods_impl
         }
     })
+}
+
+// ------------------------------------------------------------------ 辅助
+
+fn extract_result_ok_type(output: &Type) -> TokenStream {
+    if let Type::Path(tp) = output {
+        if let Some(last) = tp.path.segments.last() {
+            if last.ident == "Result" {
+                if let syn::PathArguments::AngleBracketed(args) = &last.arguments {
+                    if let Some(syn::GenericArgument::Type(ok_ty)) = args.args.first() {
+                        return quote!(#ok_ty);
+                    }
+                }
+            }
+        }
+    }
+    quote!(::cordis::core::Config)
 }
 
 // ------------------------------------------------------------------ impl 侧

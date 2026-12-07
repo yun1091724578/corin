@@ -1101,3 +1101,60 @@ async fn c_life_2_theorem63_teardown_drains_dependent_before_killing_t3_worker()
         "Theorem 63: 下游依赖方清理期间 T3 worker 必须仍存活直至 wait_for_dependents 完成"
     );
 }
+
+#[tokio::test]
+async fn c_upg_2_call_options_deadline_propagates_min_to_t3_worker() {
+    use cordis_core::{App, CallOptions, ErrorPayload};
+
+    let app = App::new();
+    let cfg = ProcessServiceConfig::new("t3deadline", 1, base_spec(vec![]))
+        .with_methods(["echo", "sleep", "stats"])
+        .with_default_deadline_ms(Some(5000));
+    app.plugin(
+        Arc::new(ProcessPlugin::new("t3-deadline-plugin", cfg)),
+        json!({}),
+    )
+    .await
+    .unwrap();
+
+    // Warm up the Python worker once.
+    app.root
+        .call_iface("t3deadline@1", 1, "echo", json!({"warmup": true}))
+        .await
+        .unwrap();
+
+    let err = app
+        .root
+        .call_iface_with(
+            "t3deadline@1",
+            1,
+            "sleep",
+            json!({ "ms": 5000 }),
+            CallOptions::new().with_deadline_ms(80),
+        )
+        .await
+        .unwrap_err();
+    let payload = err.downcast_ref::<ErrorPayload>().unwrap();
+    assert_eq!(payload.code, "host.timeout");
+    assert_eq!(payload.category, "timeout");
+
+    let mut drained = false;
+    for _ in 0..25 {
+        let stats = app
+            .root
+            .call_iface("t3deadline@1", 1, "stats", json!({}))
+            .await
+            .unwrap();
+        if stats["active_cancels"] == 0 {
+            drained = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        drained,
+        "CallOptions deadline timeout must cancel and drain T3 worker"
+    );
+
+    app.close().await;
+}

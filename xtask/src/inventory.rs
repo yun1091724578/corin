@@ -85,6 +85,60 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         marker: "pub trait CallInterceptor",
     },
     PublicItem {
+        item: "CallOutcomeDetail",
+        kind: "struct",
+        source: "crates/core/src/interceptor.rs",
+        marker: "pub struct CallOutcomeDetail",
+    },
+    PublicItem {
+        item: "CallInterceptor::after_call_detail",
+        kind: "fn",
+        source: "crates/core/src/interceptor.rs",
+        marker: "fn after_call_detail(",
+    },
+    PublicItem {
+        item: "CallOptions::with_timeout",
+        kind: "fn",
+        source: "crates/core/src/context.rs",
+        marker: "pub fn with_timeout(",
+    },
+    PublicItem {
+        item: "CallOptions::with_deadline_ms",
+        kind: "fn",
+        source: "crates/core/src/context.rs",
+        marker: "pub fn with_deadline_ms(",
+    },
+    PublicItem {
+        item: "CallOptions::with_correlation_id",
+        kind: "fn",
+        source: "crates/core/src/context.rs",
+        marker: "pub fn with_correlation_id(",
+    },
+    PublicItem {
+        item: "CallContext::deadline_ms",
+        kind: "fn",
+        source: "crates/core/src/context.rs",
+        marker: "/// 调用方通过 [`CallOptions`] 传入的相对超时预算（毫秒）。\n    pub fn deadline_ms(&self) -> Option<u64>",
+    },
+    PublicItem {
+        item: "BlockingError",
+        kind: "enum",
+        source: "crates/core/src/blocking.rs",
+        marker: "pub enum BlockingError",
+    },
+    PublicItem {
+        item: "run_blocking_io",
+        kind: "fn",
+        source: "crates/core/src/blocking.rs",
+        marker: "pub async fn run_blocking_io",
+    },
+    PublicItem {
+        item: "ExternService::is_method_stream",
+        kind: "fn",
+        source: "crates/core/src/dyn_value.rs",
+        marker: "fn is_method_stream(",
+    },
+    PublicItem {
         item: "CallInvocation",
         kind: "struct",
         source: "crates/core/src/interceptor.rs",
@@ -2093,7 +2147,7 @@ pub struct Q {
             42,
             "ABI 字段总数漂移"
         );
-        assert_eq!(PUBLIC_ITEMS.len(), 236, "受控公开入口数量漂移");
+        assert_eq!(PUBLIC_ITEMS.len(), 245, "受控公开入口数量漂移");
         assert_eq!(PAYLOADS.len(), 35, "载荷清单数量漂移");
     }
 

@@ -67,6 +67,96 @@ pub fn open(
     }
 }
 
+/// 对象参数信封游标（`#[cordis::service(envelope = "object")]` 使用）。
+pub struct ObjectEnvelope {
+    service: &'static str,
+    method: String,
+    fields: serde_json::Map<String, Config>,
+}
+
+impl ObjectEnvelope {
+    /// 按字段名取出参数；字段缺失时对 `Option<T>` 等可空类型回退 `Value::Null`，否则报错。
+    pub fn take<A: DeserializeOwned>(&mut self, name: &str) -> Result<A, Error> {
+        let raw = match self.fields.remove(name) {
+            Some(v) => v,
+            None => {
+                if let Ok(default_none) = serde_json::from_value::<A>(Config::Null) {
+                    return Ok(default_none);
+                }
+                return Err(message(
+                    self.service,
+                    &self.method,
+                    format!("缺参数 `{name}`（对象信封中未提供该字段）"),
+                ));
+            }
+        };
+        serde_json::from_value(raw).map_err(|err| {
+            message(
+                self.service,
+                &self.method,
+                format!("参数 `{name}` 解不出来: {err}"),
+            )
+        })
+    }
+}
+
+/// 校验对象信封形状并开一个游标（0 参数方法也接受 `Null` 或 `{}`）。
+pub fn open_object(
+    service: &'static str,
+    method: &str,
+    args: Config,
+) -> Result<ObjectEnvelope, Error> {
+    match args {
+        Config::Object(fields) => Ok(ObjectEnvelope {
+            service,
+            method: method.to_string(),
+            fields,
+        }),
+        Config::Null => Ok(ObjectEnvelope {
+            service,
+            method: method.to_string(),
+            fields: serde_json::Map::new(),
+        }),
+        other => Err(message(
+            service,
+            method,
+            format!("参数信封必须是 JSON 对象（或 Null），收到 {other}"),
+        )),
+    }
+}
+
+/// 校验并解出单个 `#[flatten]` DTO 参数。
+pub fn open_flatten<A: DeserializeOwned>(
+    service: &'static str,
+    method: &str,
+    args: Config,
+    name: &str,
+) -> Result<A, Error> {
+    serde_json::from_value(args)
+        .map_err(|err| message(service, method, format!("参数 `{name}` 解不出来: {err}")))
+}
+
+/// 客户端编码单个参数为 JSON。
+pub fn encode_arg<T: Serialize>(
+    service: &str,
+    method: &str,
+    name: &str,
+    value: T,
+) -> Result<Config, Error> {
+    serde_json::to_value(value)
+        .map_err(|err| message(service, method, format!("参数 `{name}` 无法序列化: {err}")))
+}
+
+/// 客户端解码服务返回值。
+pub fn decode_reply<T: DeserializeOwned>(
+    service: &str,
+    method: &str,
+    value: Config,
+) -> Result<T, Error> {
+    serde_json::from_value(value)
+        .map_err(|err| message(service, method, format!("返回值无法反序列化: {err}")))
+}
+
 /// 方法返回值 → JSON。
 pub fn reply<T: Serialize>(service: &str, method: &str, value: T) -> Result<Config, Error> {
     serde_json::to_value(value)
