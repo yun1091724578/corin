@@ -13,6 +13,8 @@ pub trait EquivContract {
         fail_after: bool,
         sink: StreamSink,
     ) -> Result<(), ErrorPayload>;
+    #[stream]
+    async fn panic_stream(&self, sink: StreamSink) -> Result<(), ErrorPayload>;
 }
 
 #[derive(Default)]
@@ -69,5 +71,11 @@ impl EquivContract for EquivImpl {
         }
         sink.close();
         Ok(())
+    }
+
+    async fn panic_stream(&self, sink: StreamSink) -> Result<(), ErrorPayload> {
+        let _ = sink.send(Value::from(1)).await;
+        tokio::task::yield_now().await;
+        panic!("boom inside stream provider");
     }
 }

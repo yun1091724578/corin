@@ -8,7 +8,9 @@ use crate::wire::{
     read_bounded_line, BoundedLine, HostToWorker, WireErrorCodes, WireErrorPayload, WorkerToHost,
     DEFAULT_MAX_FRAME_BYTES, DEFAULT_WIRE_PROTOCOL_VERSION,
 };
-use crate::worker::{write_worker_frame, WorkerRequest};
+use crate::worker::{
+    encode_bounded_worker_frame, write_encoded_line, write_worker_frame, WorkerRequest,
+};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -29,6 +31,30 @@ pub struct WorkerCancelToken {
 impl Default for WorkerCancelToken {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// RAII bridge linking a [`WorkerCancelToken`] to a [`cordis_core::CancelToken`];
+/// aborts its background relay task immediately on drop so normal calls never leak tasks.
+#[cfg(feature = "host")]
+pub struct CoreCancelBridge {
+    token: cordis_core::CancelToken,
+    handle: Option<tokio::task::JoinHandle<()>>,
+}
+
+#[cfg(feature = "host")]
+impl CoreCancelBridge {
+    pub fn token(&self) -> &cordis_core::CancelToken {
+        &self.token
+    }
+}
+
+#[cfg(feature = "host")]
+impl Drop for CoreCancelBridge {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
     }
 }
 
@@ -63,15 +89,18 @@ impl WorkerCancelToken {
     }
 
     #[cfg(feature = "host")]
-    pub fn to_core_cancel_token(&self) -> cordis_core::CancelToken {
+    pub fn bridge_core_cancel(&self) -> CoreCancelBridge {
         let core_tok = cordis_core::CancelToken::new();
         if self.is_cancelled() {
             core_tok.cancel();
-            return core_tok;
+            return CoreCancelBridge {
+                token: core_tok,
+                handle: None,
+            };
         }
         let worker_tok = self.clone();
         let core_clone = core_tok.clone();
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             tokio::select! {
                 _ = worker_tok.cancelled() => {
                     core_clone.cancel();
@@ -79,7 +108,10 @@ impl WorkerCancelToken {
                 _ = core_clone.cancelled() => {}
             }
         });
-        core_tok
+        CoreCancelBridge {
+            token: core_tok,
+            handle: Some(handle),
+        }
     }
 }
 
@@ -123,19 +155,17 @@ impl AsyncStreamSender {
             }
         }
         let frame = WorkerToHost::StreamChunk { id: self.id, chunk };
-        let encoded_len = serde_json::to_string(&frame)
-            .map(|s| s.len())
-            .map_err(|e| WireErrorPayload::protocol_unknown(&self.error_codes, e.to_string()))?;
-        if encoded_len > self.max_frame_bytes {
-            return Err(WireErrorPayload::protocol_unknown(
-                &self.error_codes,
-                format!(
-                    "worker stream chunk ({encoded_len} bytes) exceeds max_frame_bytes ({})",
-                    self.max_frame_bytes
-                ),
-            ));
-        }
-        self.out.send_frame(frame).await.map_err(|_| {
+        let line = encode_bounded_worker_frame(&frame, self.max_frame_bytes, &self.error_codes)
+            .map_err(|_| {
+                WireErrorPayload::protocol_unknown(
+                    &self.error_codes,
+                    format!(
+                        "worker stream chunk exceeded max_frame_bytes ({})",
+                        self.max_frame_bytes
+                    ),
+                )
+            })?;
+        self.out.send_encoded(line).await.map_err(|_| {
             WireErrorPayload::disconnected(&self.error_codes, "worker outbound channel closed")
         })
     }
@@ -202,7 +232,8 @@ const RECENTLY_CANCELLED_CAP: usize = 256;
 struct StdoutQueue {
     closed: bool,
     pongs: VecDeque<u64>,
-    frames: VecDeque<WorkerToHost>,
+    priority_lines: VecDeque<String>,
+    frames: VecDeque<String>,
 }
 
 struct StdoutWriter {
@@ -210,19 +241,29 @@ struct StdoutWriter {
     cv: Condvar,
     frame_slots: Semaphore,
     pong_cap: usize,
+    max_frame_bytes: usize,
+    error_codes: WireErrorCodes,
 }
 
 impl StdoutWriter {
-    fn new(frame_cap: usize, pong_cap: usize) -> Arc<Self> {
+    fn new(
+        frame_cap: usize,
+        pong_cap: usize,
+        max_frame_bytes: usize,
+        error_codes: WireErrorCodes,
+    ) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(StdoutQueue {
                 closed: false,
                 pongs: VecDeque::with_capacity(pong_cap),
+                priority_lines: VecDeque::new(),
                 frames: VecDeque::with_capacity(frame_cap),
             }),
             cv: Condvar::new(),
             frame_slots: Semaphore::new(frame_cap),
             pong_cap,
+            max_frame_bytes,
+            error_codes,
         })
     }
 
@@ -238,7 +279,26 @@ impl StdoutWriter {
         self.cv.notify_one();
     }
 
+    fn send_priority_frame(&self, frame: &WorkerToHost) {
+        let Ok(line) = encode_bounded_worker_frame(frame, self.max_frame_bytes, &self.error_codes)
+        else {
+            return;
+        };
+        let mut q = self.state.lock().unwrap();
+        if q.closed {
+            return;
+        }
+        q.priority_lines.push_back(line);
+        self.cv.notify_one();
+    }
+
     async fn send_frame(&self, frame: WorkerToHost) -> Result<(), ()> {
+        let line = encode_bounded_worker_frame(&frame, self.max_frame_bytes, &self.error_codes)
+            .map_err(|_| ())?;
+        self.send_encoded(line).await
+    }
+
+    async fn send_encoded(&self, line: String) -> Result<(), ()> {
         let permit = self.frame_slots.acquire().await.map_err(|_| ())?;
         permit.forget();
         let mut q = self.state.lock().unwrap();
@@ -246,7 +306,7 @@ impl StdoutWriter {
             self.frame_slots.add_permits(1);
             return Err(());
         }
-        q.frames.push_back(frame);
+        q.frames.push_back(line);
         self.cv.notify_one();
         Ok(())
     }
@@ -258,15 +318,20 @@ impl StdoutWriter {
         self.cv.notify_all();
     }
 
-    fn pop_next(&self) -> Option<WorkerToHost> {
+    fn pop_next(&self) -> Option<String> {
         let mut q = self.state.lock().unwrap();
         loop {
             if let Some(seq) = q.pongs.pop_front() {
-                return Some(WorkerToHost::Pong { seq });
+                if let Ok(line) = serde_json::to_string(&WorkerToHost::Pong { seq }) {
+                    return Some(line);
+                }
             }
-            if let Some(frame) = q.frames.pop_front() {
+            if let Some(line) = q.priority_lines.pop_front() {
+                return Some(line);
+            }
+            if let Some(line) = q.frames.pop_front() {
                 self.frame_slots.add_permits(1);
-                return Some(frame);
+                return Some(line);
             }
             if q.closed {
                 return None;
@@ -276,15 +341,59 @@ impl StdoutWriter {
     }
 }
 
+struct CloseStdoutOnDrop(Arc<StdoutWriter>);
+
+impl Drop for CloseStdoutOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+#[derive(Clone, Copy)]
+enum InFlightKind {
+    Req,
+    Stream,
+}
+
 struct InFlightGuard {
     id: u64,
+    kind: InFlightKind,
+    settled: bool,
+    stdout: Arc<StdoutWriter>,
     active: Arc<Mutex<HashMap<u64, WorkerCancelToken>>>,
     stream_credits: Arc<Mutex<HashMap<u64, Arc<Semaphore>>>>,
     idle_notify: Arc<Notify>,
 }
 
+impl InFlightGuard {
+    fn mark_settled(&mut self) {
+        self.settled = true;
+    }
+}
+
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
+        if !self.settled {
+            let panic_err = WireErrorPayload::new(
+                "host_panic",
+                "internal",
+                "unknown",
+                "never",
+                "worker request task panicked before sending settlement frame",
+            );
+            let frame = match self.kind {
+                InFlightKind::Req => WorkerToHost::Res {
+                    id: self.id,
+                    ok: None,
+                    err: Some(panic_err),
+                },
+                InFlightKind::Stream => WorkerToHost::StreamEnd {
+                    id: self.id,
+                    err: Some(panic_err),
+                },
+            };
+            self.stdout.send_priority_frame(&frame);
+        }
         self.stream_credits.lock().unwrap().remove(&self.id);
         let empty = {
             let mut map = self.active.lock().unwrap();
@@ -360,7 +469,7 @@ where
     )?;
 
     let (in_tx, mut in_rx) = mpsc::channel::<InboundEvent>(outbound_cap);
-    let stdout = StdoutWriter::new(outbound_cap, pong_cap);
+    let stdout = StdoutWriter::new(outbound_cap, pong_cap, max_frame_bytes, error_codes.clone());
 
     let stdout_in = stdout.clone();
     let reader_handle = std::thread::Builder::new()
@@ -404,13 +513,13 @@ where
             }
         })?;
 
-    let writer_codes = error_codes.clone();
     let stdout_out = stdout.clone();
     let writer_handle = std::thread::Builder::new()
         .name("cordis-worker-stdout".to_string())
         .spawn(move || -> io::Result<()> {
-            while let Some(frame) = stdout_out.pop_next() {
-                write_worker_frame(&mut writer, &frame, max_frame_bytes, &writer_codes)?;
+            let _close_guard = CloseStdoutOnDrop(stdout_out.clone());
+            while let Some(line) = stdout_out.pop_next() {
+                write_encoded_line(&mut writer, line)?;
             }
             Ok(())
         })?;
@@ -529,9 +638,33 @@ where
                         continue;
                     };
                     let token = WorkerCancelToken::new();
-                    active.lock().unwrap().insert(id, token.clone());
-                    let guard = InFlightGuard {
+                    let inserted = {
+                        let mut map = active.lock().unwrap();
+                        if let std::collections::hash_map::Entry::Vacant(e) = map.entry(id) {
+                            e.insert(token.clone());
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !inserted {
+                        let _ = stdout
+                            .send_frame(WorkerToHost::Res {
+                                id,
+                                ok: None,
+                                err: Some(WireErrorPayload::protocol_unknown(
+                                    &error_codes,
+                                    format!("duplicate in-flight request id {id}"),
+                                )),
+                            })
+                            .await;
+                        continue;
+                    }
+                    let mut guard = InFlightGuard {
                         id,
+                        kind: InFlightKind::Req,
+                        settled: false,
+                        stdout: stdout.clone(),
                         active: active.clone(),
                         stream_credits: stream_credits.clone(),
                         idle_notify: idle_notify.clone(),
@@ -540,7 +673,6 @@ where
                     let stdout = stdout.clone();
                     tokio::spawn(async move {
                         let _permit = permit;
-                        let _guard = guard;
                         let req = WorkerRequest {
                             id,
                             method,
@@ -569,7 +701,9 @@ where
                                 err: Some(err),
                             },
                         };
+                        guard.mark_settled();
                         let _ = stdout.send_frame(reply).await;
+                        drop(guard);
                     });
                 }
                 HostToWorker::ReqStream {
@@ -615,10 +749,33 @@ where
                     let credits = Arc::new(Semaphore::new(
                         (initial_credits.max(1) as usize).min(Semaphore::MAX_PERMITS),
                     ));
-                    active.lock().unwrap().insert(id, token.clone());
+                    let inserted = {
+                        let mut map = active.lock().unwrap();
+                        if let std::collections::hash_map::Entry::Vacant(e) = map.entry(id) {
+                            e.insert(token.clone());
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !inserted {
+                        let _ = stdout
+                            .send_frame(WorkerToHost::StreamEnd {
+                                id,
+                                err: Some(WireErrorPayload::protocol_unknown(
+                                    &error_codes,
+                                    format!("duplicate in-flight stream request id {id}"),
+                                )),
+                            })
+                            .await;
+                        continue;
+                    }
                     stream_credits.lock().unwrap().insert(id, credits.clone());
-                    let guard = InFlightGuard {
+                    let mut guard = InFlightGuard {
                         id,
+                        kind: InFlightKind::Stream,
+                        settled: false,
+                        stdout: stdout.clone(),
                         active: active.clone(),
                         stream_credits: stream_credits.clone(),
                         idle_notify: idle_notify.clone(),
@@ -628,7 +785,6 @@ where
                     let codes = error_codes.clone();
                     tokio::spawn(async move {
                         let _permit = permit;
-                        let _guard = guard;
                         let req = WorkerRequest {
                             id,
                             method,
@@ -653,9 +809,11 @@ where
                             handler.handle_stream(req, token.clone(), sink),
                         )
                         .await;
+                        guard.mark_settled();
                         let _ = stdout
                             .send_frame(WorkerToHost::StreamEnd { id, err: res.err() })
                             .await;
+                        drop(guard);
                     });
                 }
             },
@@ -724,25 +882,46 @@ async fn run_with_deadline<T>(
     }
 }
 
+#[cfg(feature = "host")]
+type OnConfigureCallback = Arc<
+    dyn Fn(Value) -> Pin<Box<dyn Future<Output = Result<(), WireErrorPayload>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Bridge any `#[cordis::service]` (`Arc<dyn ExternService>`) directly onto the T3 async stdio worker runtime.
 #[cfg(feature = "host")]
 pub struct ExternServiceWorkerAdapter {
     service: Arc<dyn cordis_core::ExternService>,
+    on_configure: Option<OnConfigureCallback>,
 }
 
 #[cfg(feature = "host")]
 impl ExternServiceWorkerAdapter {
     pub fn new(service: Arc<dyn cordis_core::ExternService>) -> Self {
-        Self { service }
+        Self {
+            service,
+            on_configure: None,
+        }
+    }
+
+    pub fn with_on_configure<F, Fut>(mut self, callback: F) -> Self
+    where
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), WireErrorPayload>> + Send + 'static,
+    {
+        self.on_configure = Some(Arc::new(move |cfg| Box::pin(callback(cfg))));
+        self
     }
 
     fn build_call_context(
         &self,
         req: &WorkerRequest,
         cancel: &WorkerCancelToken,
-    ) -> cordis_core::CallContext {
+    ) -> (cordis_core::CallContext, CoreCancelBridge) {
+        let bridge = cancel.bridge_core_cancel();
         let mut ctx = cordis_core::CallContext::detached(None)
-            .with_cancel(cancel.to_core_cancel_token())
+            .with_cancel(bridge.token().clone())
             .with_span_ids(req.call_id.unwrap_or(0), req.parent_call_id.unwrap_or(0));
         if let Some(cid) = req.correlation_id.as_deref() {
             ctx = ctx.with_correlation_id(cid);
@@ -758,7 +937,7 @@ impl ExternServiceWorkerAdapter {
                 is_root: caller.is_root,
             });
         }
-        ctx
+        (ctx, bridge)
     }
 
     fn map_core_error(
@@ -779,13 +958,23 @@ impl AsyncWorkerHandler for ExternServiceWorkerAdapter {
         self.service.methods()
     }
 
+    fn on_configure(
+        &self,
+        config: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<(), WireErrorPayload>> + Send + '_>> {
+        match &self.on_configure {
+            Some(cb) => cb(config),
+            None => Box::pin(async { Ok(()) }),
+        }
+    }
+
     fn handle(
         &self,
         req: WorkerRequest,
         cancel: WorkerCancelToken,
     ) -> Pin<Box<dyn Future<Output = Result<Value, WireErrorPayload>> + Send + '_>> {
         Box::pin(async move {
-            let call_ctx = self.build_call_context(&req, &cancel);
+            let (call_ctx, _cancel_bridge) = self.build_call_context(&req, &cancel);
             self.service
                 .call(call_ctx, req.method, req.args)
                 .await
@@ -800,7 +989,8 @@ impl AsyncWorkerHandler for ExternServiceWorkerAdapter {
         sender: AsyncStreamSender,
     ) -> Pin<Box<dyn Future<Output = Result<(), WireErrorPayload>> + Send + '_>> {
         Box::pin(async move {
-            let call_ctx = self.build_call_context(&req, &cancel);
+            let (call_ctx, cancel_bridge) = self.build_call_context(&req, &cancel);
+            let core_cancel = cancel_bridge.token().clone();
             let window = self.service.stream_window().max(1);
             let (sink, mut stream) = cordis_core::StreamSink::new(window);
             let svc = self.service.clone();
@@ -808,7 +998,7 @@ impl AsyncWorkerHandler for ExternServiceWorkerAdapter {
             let args = req.args;
             let prod = tokio::spawn(async move {
                 if let Err(err) = svc.call_stream(call_ctx, method, args, sink.clone()).await {
-                    sink.fail_boxed_error(err);
+                    sink.fail_after_drain_boxed(err);
                 }
             });
 
@@ -837,11 +1027,27 @@ impl AsyncWorkerHandler for ExternServiceWorkerAdapter {
                 }
             }
             drop(stream);
-            let _ = prod.await;
-            match forward_err {
-                Some(err) => Err(err),
-                None => Ok(()),
+            if let Some(err) = forward_err {
+                core_cancel.cancel();
+                drop(cancel_bridge);
+                prod.abort();
+                let _ = prod.await;
+                return Err(err);
             }
+            let prod_res = prod.await;
+            drop(cancel_bridge);
+            if let Err(join_err) = prod_res {
+                if join_err.is_panic() {
+                    return Err(WireErrorPayload::new(
+                        "host_panic",
+                        "internal",
+                        "unknown",
+                        "never",
+                        "worker stream provider panicked",
+                    ));
+                }
+            }
+            Ok(())
         })
     }
 }
@@ -1222,6 +1428,284 @@ mod tests {
             drain_res.first(),
             Some(WorkerToHost::Res { id: 12, ok: Some(v), err: None }) if *v == serde_json::json!({"drained": true})
         ));
+        worker_task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn panicking_req_and_stream_tasks_settle_host_panic_and_broken_writer_never_deadlocks() {
+        // 1. Panicking Req & ReqStream handlers must emit host_panic instead of hanging host.
+        struct PanicHandler;
+        impl AsyncWorkerHandler for PanicHandler {
+            fn capabilities(&self) -> Vec<String> {
+                vec!["boom".into(), "boom_stream".into()]
+            }
+            fn handle(
+                &self,
+                _req: WorkerRequest,
+                _cancel: WorkerCancelToken,
+            ) -> Pin<Box<dyn Future<Output = Result<Value, WireErrorPayload>> + Send + '_>>
+            {
+                Box::pin(async move {
+                    panic!("intentional req panic");
+                })
+            }
+            fn handle_stream(
+                &self,
+                _req: WorkerRequest,
+                _cancel: WorkerCancelToken,
+                _sink: AsyncStreamSender,
+            ) -> Pin<Box<dyn Future<Output = Result<(), WireErrorPayload>> + Send + '_>>
+            {
+                Box::pin(async move {
+                    panic!("intentional stream panic");
+                })
+            }
+        }
+
+        let (host_tx, worker_rx) = std::sync::mpsc::channel();
+        let (worker_tx, host_rx) = std::sync::mpsc::channel();
+        let worker_task = tokio::spawn(async move {
+            run_async_stdio_worker_io(
+                BufReader::new(PipeReader {
+                    rx: worker_rx,
+                    buf: Vec::new(),
+                    pos: 0,
+                }),
+                PipeWriter { tx: worker_tx },
+                PanicHandler,
+                AsyncWorkerConfig::default(),
+            )
+            .await
+        });
+        let _hello = recv_frames(&host_rx);
+
+        send_frame(
+            &host_tx,
+            &HostToWorker::Req {
+                id: 1,
+                method: "boom".into(),
+                args: Value::Null,
+                deadline_ms: None,
+                correlation_id: None,
+                caller: None,
+                call_id: None,
+                parent_call_id: None,
+            },
+        );
+        let req_res = recv_frames(&host_rx);
+        assert!(matches!(
+            req_res.first(),
+            Some(WorkerToHost::Res { id: 1, ok: None, err: Some(e) }) if e.code == "host_panic"
+        ));
+
+        send_frame(
+            &host_tx,
+            &HostToWorker::ReqStream {
+                id: 2,
+                method: "boom_stream".into(),
+                args: Value::Null,
+                initial_credits: 2,
+                deadline_ms: None,
+                correlation_id: None,
+                caller: None,
+                call_id: None,
+                parent_call_id: None,
+            },
+        );
+        let stream_res = recv_frames(&host_rx);
+        assert!(matches!(
+            stream_res.first(),
+            Some(WorkerToHost::StreamEnd { id: 2, err: Some(e) }) if e.code == "host_panic"
+        ));
+        send_frame(&host_tx, &HostToWorker::Shutdown { deadline_ms: 500 });
+        worker_task.await.unwrap().unwrap();
+
+        // 2. BrokenPipe in writer thread closes StdoutWriter via RAII guard so senders never deadlock.
+        struct BrokenAfterOneWriter {
+            writes: usize,
+            broken_notify: Arc<Notify>,
+        }
+        impl Write for BrokenAfterOneWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.writes += 1;
+                if self.writes > 1 {
+                    self.broken_notify.notify_waiters();
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken"));
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (host_tx2, worker_rx2) = std::sync::mpsc::channel();
+        let broken_notify = Arc::new(Notify::new());
+        let broken_notify_w = broken_notify.clone();
+        let broken_wait = broken_notify.notified();
+        let cfg = AsyncWorkerConfig {
+            outbound_queue_capacity: 8,
+            ..AsyncWorkerConfig::default()
+        };
+        let worker_task2 = tokio::spawn(async move {
+            run_async_stdio_worker_io(
+                BufReader::new(PipeReader {
+                    rx: worker_rx2,
+                    buf: Vec::new(),
+                    pos: 0,
+                }),
+                BrokenAfterOneWriter {
+                    writes: 0,
+                    broken_notify: broken_notify_w,
+                },
+                PanicHandler,
+                cfg,
+            )
+            .await
+        });
+        for id in 1..=20 {
+            send_frame(
+                &host_tx2,
+                &HostToWorker::Req {
+                    id,
+                    method: "boom".into(),
+                    args: Value::Null,
+                    deadline_ms: None,
+                    correlation_id: None,
+                    caller: None,
+                    call_id: None,
+                    parent_call_id: None,
+                },
+            );
+        }
+        broken_wait.await;
+        drop(host_tx2);
+        let res = tokio::time::timeout(Duration::from_secs(2), worker_task2)
+            .await
+            .expect("broken writer must never deadlock worker")
+            .unwrap();
+        assert!(res.is_err());
+    }
+
+    #[cfg(feature = "host")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn core_cancel_bridge_aborts_on_drop_and_extern_adapter_supports_configure_and_stream_panic(
+    ) {
+        // 1. CoreCancelBridge aborts its background task when dropped after normal completion.
+        let tok = WorkerCancelToken::new();
+        for _ in 0..50 {
+            let bridge = tok.bridge_core_cancel();
+            assert!(!bridge.token().is_cancelled());
+            drop(bridge);
+        }
+        tokio::task::yield_now().await;
+
+        // 2. ExternServiceWorkerAdapter::with_on_configure + stream producer panic propagation.
+        struct Svc;
+        impl cordis_core::ExternService for Svc {
+            fn service(&self) -> &str {
+                "svc"
+            }
+            fn version(&self) -> u32 {
+                1
+            }
+            fn methods(&self) -> Vec<String> {
+                vec!["panic_stream".into()]
+            }
+            fn is_async_stream(&self) -> bool {
+                true
+            }
+            fn call(
+                &self,
+                _ctx: cordis_core::CallContext,
+                _method: String,
+                _args: cordis_core::Config,
+            ) -> cordis_core::BoxFuture<cordis_core::Result<cordis_core::Config>> {
+                Box::pin(async { Ok(Value::Null) })
+            }
+            fn call_stream(
+                &self,
+                _ctx: cordis_core::CallContext,
+                _method: String,
+                _args: cordis_core::Config,
+                sink: cordis_core::StreamSink,
+            ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+                Box::pin(async move {
+                    let _ = sink.send(serde_json::json!(1)).await;
+                    panic!("stream producer exploded");
+                })
+            }
+        }
+
+        let adapter =
+            ExternServiceWorkerAdapter::new(Arc::new(Svc)).with_on_configure(|cfg| async move {
+                if cfg.get("reject").and_then(|v| v.as_bool()) == Some(true) {
+                    return Err(WireErrorPayload::new(
+                        "bad_cfg",
+                        "business",
+                        "not_executed",
+                        "never",
+                        "rejected",
+                    ));
+                }
+                Ok(())
+            });
+
+        let (host_tx, worker_rx) = std::sync::mpsc::channel();
+        let (worker_tx, host_rx) = std::sync::mpsc::channel();
+        let worker_task = tokio::spawn(async move {
+            run_async_stdio_worker_io(
+                BufReader::new(PipeReader {
+                    rx: worker_rx,
+                    buf: Vec::new(),
+                    pos: 0,
+                }),
+                PipeWriter { tx: worker_tx },
+                adapter,
+                AsyncWorkerConfig::default(),
+            )
+            .await
+        });
+        let _hello = recv_frames(&host_rx);
+
+        send_frame(
+            &host_tx,
+            &HostToWorker::Configure {
+                id: 1,
+                config: serde_json::json!({"reject": true}),
+            },
+        );
+        let cfg_res = recv_frames(&host_rx);
+        assert!(matches!(
+            cfg_res.first(),
+            Some(WorkerToHost::Res { id: 1, err: Some(e), .. }) if e.code == "bad_cfg"
+        ));
+
+        send_frame(
+            &host_tx,
+            &HostToWorker::ReqStream {
+                id: 2,
+                method: "panic_stream".into(),
+                args: Value::Null,
+                initial_credits: 4,
+                deadline_ms: None,
+                correlation_id: None,
+                caller: None,
+                call_id: None,
+                parent_call_id: None,
+            },
+        );
+        let mut seen = Vec::new();
+        while seen.len() < 2 {
+            seen.extend(recv_frames(&host_rx));
+        }
+        assert!(matches!(&seen[0], WorkerToHost::StreamChunk { id: 2, .. }));
+        assert!(matches!(
+            &seen[1],
+            WorkerToHost::StreamEnd { id: 2, err: Some(e) } if e.code == "host_panic"
+        ));
+
+        send_frame(&host_tx, &HostToWorker::Shutdown { deadline_ms: 500 });
         worker_task.await.unwrap().unwrap();
     }
 }

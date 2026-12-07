@@ -50,12 +50,11 @@ pub trait StdioWorkerHandler {
     }
 }
 
-pub(crate) fn write_worker_frame<W: Write>(
-    writer: &mut W,
+pub(crate) fn encode_bounded_worker_frame(
     frame: &WorkerToHost,
     max_frame_bytes: usize,
     error_codes: &WireErrorCodes,
-) -> io::Result<()> {
+) -> io::Result<String> {
     let mut line =
         serde_json::to_string(frame).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     if line.len() > max_frame_bytes {
@@ -97,10 +96,20 @@ pub(crate) fn write_worker_frame<W: Write>(
             ));
         }
     }
+    Ok(line)
+}
+
+pub(crate) fn write_worker_frame<W: Write>(
+    writer: &mut W,
+    frame: &WorkerToHost,
+    max_frame_bytes: usize,
+    error_codes: &WireErrorCodes,
+) -> io::Result<()> {
+    let line = encode_bounded_worker_frame(frame, max_frame_bytes, error_codes)?;
     write_encoded_line(writer, line)
 }
 
-fn write_encoded_line<W: Write>(writer: &mut W, mut line: String) -> io::Result<()> {
+pub(crate) fn write_encoded_line<W: Write>(writer: &mut W, mut line: String) -> io::Result<()> {
     line.push('\n');
     writer.write_all(line.as_bytes())?;
     writer.flush()

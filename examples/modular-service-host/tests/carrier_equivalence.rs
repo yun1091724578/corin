@@ -1,5 +1,6 @@
 use cordis_core::{
-    to_error_payload, App, CallOptions, CancelToken, Config, Outcome, TraceRecord, TraceSink,
+    to_error_payload, App, BoxFuture, CallInterceptor, CallInvocation, CallOptions,
+    CallOutcomeDetail, CancelToken, Config, InterceptDecision, Outcome, TraceRecord, TraceSink,
 };
 use cordis_process::{default_safe_env_allowlist, ProcessPlugin, ProcessServiceConfig, WorkerSpec};
 use modular_service_host::carrier_equiv_contract::{
@@ -18,18 +19,72 @@ impl TraceSink for TraceCollector {
     }
 }
 
+struct RecordingInterceptor {
+    before: Arc<Mutex<Vec<(String, String)>>>,
+    after: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl CallInterceptor for RecordingInterceptor {
+    fn name(&self) -> &str {
+        "equiv-recorder"
+    }
+
+    fn before_call(
+        &self,
+        call: CallInvocation,
+        args: Config,
+        _cancel: CancelToken,
+    ) -> BoxFuture<std::result::Result<InterceptDecision, cordis_core::ErrorPayload>> {
+        let before = self.before.clone();
+        Box::pin(async move {
+            before
+                .lock()
+                .unwrap()
+                .push((call.service.to_string(), call.method.to_string()));
+            Ok(InterceptDecision::AllowWithArgs(args))
+        })
+    }
+
+    fn after_call_detail(&self, call: &CallInvocation, detail: &CallOutcomeDetail<'_>) {
+        let kind = match detail.outcome {
+            Outcome::Ok => "ok".to_string(),
+            Outcome::Err(code) => format!("err:{code}"),
+        };
+        self.after
+            .lock()
+            .unwrap()
+            .push((call.method.to_string(), kind));
+    }
+}
+
 async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, label: &str) {
+    let before = Arc::new(Mutex::new(Vec::new()));
+    let after = Arc::new(Mutex::new(Vec::new()));
+    let interceptor = app.add_call_interceptor(Arc::new(RecordingInterceptor {
+        before: before.clone(),
+        after: after.clone(),
+    }));
     let client = EquivContractClient::new(&app.root);
 
-    // 1. Success call + TraceRecord Ok
-    let before = traces.lock().unwrap().len();
+    // 1. Success call + TraceRecord Ok + CallInterceptor Value detail
+    let before_tr = traces.lock().unwrap().len();
     assert_eq!(
         client.echo("hello".into()).await.unwrap(),
         "echo:hello",
         "{label}"
     );
-    let rec = traces.lock().unwrap()[before].clone();
+    let rec = traces.lock().unwrap()[before_tr].clone();
     assert_eq!(rec.outcome, Outcome::Ok, "{label}: expected Ok trace");
+    assert_eq!(
+        before.lock().unwrap().last().cloned(),
+        Some(("equiv@1".to_string(), "echo".to_string())),
+        "{label}"
+    );
+    assert_eq!(
+        after.lock().unwrap().last().cloned(),
+        Some(("echo".to_string(), "ok".to_string())),
+        "{label}"
+    );
 
     // 2. Structured ErrorPayload preservation (code, category, certainty, retry, detail)
     let err = client.echo("fail".into()).await.unwrap_err();
@@ -113,7 +168,25 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
     assert_eq!(err_payload.code, "equiv.stream_fail", "{label}");
     assert_eq!(err_payload.detail, json!({ "emitted": 2 }), "{label}");
 
-    // 7. Auth hook denies both T1 and T3 identically
+    // 7. Stream producer panic surfaces Err (never silent Ok(None) EOF) on both T1 and T3
+    let mut panicking = client.panic_stream().unwrap();
+    let mut panic_err = None;
+    loop {
+        match panicking.next().await {
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(e) => {
+                panic_err = Some(e);
+                break;
+            }
+        }
+    }
+    assert!(
+        panic_err.is_some(),
+        "{label}: stream provider panic must surface Err, never silent EOF"
+    );
+
+    // 8. Auth hook denies both T1 and T3 identically
     app.set_call_auth_hook(Some(Arc::new(|_caller, _svc, _m| Err("denied".into()))));
     let auth_err = client.echo("blocked".into()).await.unwrap_err();
     assert_eq!(
@@ -122,6 +195,7 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         "{label}"
     );
     app.set_call_auth_hook(None);
+    interceptor.run().await;
 }
 
 #[tokio::test]
@@ -151,7 +225,7 @@ async fn t1_and_t3_carriers_satisfy_identical_client_contract_matrix() {
         spec.heartbeat_interval = Duration::from_millis(200);
         spec.heartbeat_timeout = Duration::from_secs(2);
         let cfg = ProcessServiceConfig::new("equiv", 1, spec)
-            .with_methods(["echo", "slow_wait", "count_stream"])
+            .with_methods(["echo", "slow_wait", "count_stream", "panic_stream"])
             .with_eager_start(true);
         app.plugin(Arc::new(ProcessPlugin::new("equiv-t3", cfg)), Config::Null)
             .await

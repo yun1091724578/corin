@@ -97,6 +97,10 @@
 | `CallOptions::with_deadline_ms` | fn | `crates/core/src/context.rs` |
 | `CallOptions::with_correlation_id` | fn | `crates/core/src/context.rs` |
 | `CallContext::deadline_ms` | fn | `crates/core/src/context.rs` |
+| `CallContext::with_caller` | fn | `crates/core/src/context.rs` |
+| `CallContext::with_correlation_id` | fn | `crates/core/src/context.rs` |
+| `CallContext::with_deadline_ms` | fn | `crates/core/src/context.rs` |
+| `CallContext::with_span_ids` | fn | `crates/core/src/context.rs` |
 | `BlockingError` | enum | `crates/core/src/blocking.rs` |
 | `run_blocking_io` | fn | `crates/core/src/blocking.rs` |
 | `ExternService::is_method_stream` | fn | `crates/core/src/dyn_value.rs` |
@@ -330,6 +334,7 @@
 | `LaunchedProcess` | struct | `crates/process/src/sandbox.rs` |
 | `ProcessLauncher` | trait | `crates/process/src/sandbox.rs` |
 | `DefaultProcessLauncher` | struct | `crates/process/src/sandbox.rs` |
+| `CoreCancelBridge` | struct | `crates/process/src/async_worker.rs` |
 | `ExternServiceWorkerAdapter` | struct | `crates/process/src/async_worker.rs` |
 | `serve_extern_service` | fn | `crates/process/src/async_worker.rs` |
 

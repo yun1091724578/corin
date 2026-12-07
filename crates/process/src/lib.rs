@@ -35,7 +35,7 @@ pub use async_worker::{
     AsyncStreamSender, AsyncWorkerConfig, AsyncWorkerHandler, WorkerCancelToken,
 };
 #[cfg(all(feature = "host", feature = "tokio-worker"))]
-pub use async_worker::{serve_extern_service, ExternServiceWorkerAdapter};
+pub use async_worker::{serve_extern_service, CoreCancelBridge, ExternServiceWorkerAdapter};
 #[cfg(feature = "host")]
 pub use blocking::{run_blocking_io, BlockingError};
 #[cfg(feature = "host")]

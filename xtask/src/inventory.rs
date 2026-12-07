@@ -121,6 +121,30 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         marker: "/// 调用方通过 [`CallOptions`] 传入的相对超时预算（毫秒）。\n    pub fn deadline_ms(&self) -> Option<u64>",
     },
     PublicItem {
+        item: "CallContext::with_caller",
+        kind: "fn",
+        source: "crates/core/src/context.rs",
+        marker: "pub fn with_caller(",
+    },
+    PublicItem {
+        item: "CallContext::with_correlation_id",
+        kind: "fn",
+        source: "crates/core/src/context.rs",
+        marker: "/// 为独立构造的 [`CallContext`] 绑定关联标识。\n    pub fn with_correlation_id(",
+    },
+    PublicItem {
+        item: "CallContext::with_deadline_ms",
+        kind: "fn",
+        source: "crates/core/src/context.rs",
+        marker: "/// 为独立构造的 [`CallContext`] 绑定相对超时预算（毫秒）。\n    pub fn with_deadline_ms(",
+    },
+    PublicItem {
+        item: "CallContext::with_span_ids",
+        kind: "fn",
+        source: "crates/core/src/context.rs",
+        marker: "pub fn with_span_ids(",
+    },
+    PublicItem {
         item: "BlockingError",
         kind: "enum",
         source: "crates/core/src/blocking.rs",
@@ -1519,6 +1543,12 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         marker: "pub struct DefaultProcessLauncher",
     },
     PublicItem {
+        item: "CoreCancelBridge",
+        kind: "struct",
+        source: "crates/process/src/async_worker.rs",
+        marker: "pub struct CoreCancelBridge",
+    },
+    PublicItem {
         item: "ExternServiceWorkerAdapter",
         kind: "struct",
         source: "crates/process/src/async_worker.rs",
@@ -2159,7 +2189,7 @@ pub struct Q {
             42,
             "ABI 字段总数漂移"
         );
-        assert_eq!(PUBLIC_ITEMS.len(), 247, "受控公开入口数量漂移");
+        assert_eq!(PUBLIC_ITEMS.len(), 252, "受控公开入口数量漂移");
         assert_eq!(PAYLOADS.len(), 35, "载荷清单数量漂移");
     }
 

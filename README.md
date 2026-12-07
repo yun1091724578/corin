@@ -13,7 +13,7 @@ Cordis 的 Rust 实现：确定性生命周期监督树（Fiber）+ 强类型跨
 ## 30 行最短路径示例
 
 ```rust
-use cordis::core::{App, Config, Ctx, Inject};
+use cordis::core::App;
 use cordis::ErrorPayload;
 use std::sync::Arc;
 
