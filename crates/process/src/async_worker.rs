@@ -204,6 +204,7 @@ pub trait AsyncWorkerHandler: Send + Sync + 'static {
 /// Runtime configuration for [`run_async_stdio_worker_with_config`] and [`run_async_stdio_worker_io`].
 #[derive(Debug, Clone)]
 pub struct AsyncWorkerConfig {
+    pub protocol_version: String,
     pub worker_version: String,
     pub max_frame_bytes: usize,
     pub max_inflight: usize,
@@ -216,6 +217,7 @@ pub struct AsyncWorkerConfig {
 impl Default for AsyncWorkerConfig {
     fn default() -> Self {
         Self {
+            protocol_version: DEFAULT_WIRE_PROTOCOL_VERSION.to_string(),
             worker_version: env!("CARGO_PKG_VERSION").to_string(),
             max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
             max_inflight: 64,
@@ -459,7 +461,7 @@ where
     write_worker_frame(
         &mut writer,
         &WorkerToHost::Hello {
-            proto: DEFAULT_WIRE_PROTOCOL_VERSION.to_string(),
+            proto: config.protocol_version.clone(),
             worker_version: config.worker_version.clone(),
             pid: std::process::id(),
             capabilities,
