@@ -151,6 +151,15 @@ impl App {
     }
 
     /// 叠加式追加宿主方法调用授权钩子，返回可逆 [`Disposable`]；所有已安装钩子均须放行。
+    ///
+    /// 插件持有的 `Ctx` / `Store` 无法直接追加授权钩子：
+    ///
+    /// ```compile_fail
+    /// use std::sync::Arc;
+    /// use cordis_core::App;
+    /// let app = App::new();
+    /// let _ = app.root.store.add_call_auth_hook(Arc::new(|_, _, _| Ok(())));
+    /// ```
     pub fn add_call_auth_hook(&self, hook: crate::CallAuthHook) -> crate::Disposable {
         self.store.add_call_auth_hook(hook)
     }

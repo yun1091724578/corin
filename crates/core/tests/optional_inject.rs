@@ -432,3 +432,126 @@ async fn optional_consumer_default_untraced_service_still_drains_in_flight_call(
     );
     app.close().await;
 }
+
+#[tokio::test]
+async fn self_spawning_untraced_stream_provider_drains_in_flight_before_dispose() {
+    use cordis_core::{BoxFuture, CallContext, ExternService, StreamSink};
+
+    // Hand-written ExternService (default `trace_native_calls() == false`) whose `call_stream`
+    // spawns its own background task and returns `Ready(Ok(()))` before closing the sink.
+    struct SelfSpawningStreamSvc {
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        in_flight: Arc<AtomicUsize>,
+    }
+    impl ExternService for SelfSpawningStreamSvc {
+        fn service(&self) -> &str {
+            "self-spawn-stream"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn methods(&self) -> Vec<String> {
+            vec!["watch".to_string()]
+        }
+        fn call(
+            &self,
+            _ctx: CallContext,
+            _m: String,
+            _a: Config,
+        ) -> BoxFuture<cordis_core::Result<Config>> {
+            Box::pin(async { Ok(Config::Null) })
+        }
+        fn call_stream(
+            &self,
+            _ctx: CallContext,
+            _m: String,
+            _a: Config,
+            sink: StreamSink,
+        ) -> BoxFuture<cordis_core::Result<()>> {
+            let entered = self.entered.clone();
+            let release = self.release.clone();
+            let in_flight = self.in_flight.clone();
+            in_flight.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let _ = sink.send(Config::from("chunk-1")).await;
+                entered.notify_one();
+                release.notified().await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                sink.close();
+            });
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let app = App::new();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let disposer_saw_in_flight = Arc::new(AtomicUsize::new(999));
+
+    let entered_c = entered.clone();
+    let release_c = release.clone();
+    let in_flight_c = in_flight.clone();
+    let disposer_saw_c = disposer_saw_in_flight.clone();
+
+    let provider = plugin_fn(
+        "self-spawn-stream-provider",
+        Inject::default(),
+        move |ctx: Ctx, _cfg| {
+            let entered_c = entered_c.clone();
+            let release_c = release_c.clone();
+            let in_flight_c = in_flight_c.clone();
+            let disposer_saw_c = disposer_saw_c.clone();
+            Box::pin(async move {
+                let in_flight_d = in_flight_c.clone();
+                ctx.effect(move |_| {
+                    cordis_core::Disposable::new(move || {
+                        Box::pin(async move {
+                            disposer_saw_c
+                                .store(in_flight_d.load(Ordering::SeqCst), Ordering::SeqCst);
+                        })
+                    })
+                });
+                ctx.provide_iface(
+                    "self-spawn-stream@1",
+                    Arc::new(SelfSpawningStreamSvc {
+                        entered: entered_c,
+                        release: release_c,
+                        in_flight: in_flight_c,
+                    }),
+                )?;
+                Ok(())
+            })
+        },
+    );
+    let prov = app.plugin(provider, Config::Null).await.unwrap();
+
+    let mut stream = app
+        .root
+        .call_iface_stream("self-spawn-stream@1", 1, "watch", Config::Null)
+        .expect("open self-spawning stream");
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .expect("stream task should enter within 5s");
+    assert_eq!(stream.next().await.unwrap(), Some(Config::from("chunk-1")));
+
+    let dispose_task = tokio::spawn(async move { prov.dispose().await });
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert_eq!(
+        disposer_saw_in_flight.load(Ordering::SeqCst),
+        999,
+        "自派生流尚未收尾，provider disposer 不得提前运行"
+    );
+
+    release.notify_one();
+    assert_eq!(stream.next().await.unwrap(), None);
+    drop(stream);
+    dispose_task.await.unwrap();
+    assert_eq!(
+        disposer_saw_in_flight.load(Ordering::SeqCst),
+        0,
+        "provider disposer 执行时自派生流必须已排空"
+    );
+    app.close().await;
+}

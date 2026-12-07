@@ -187,6 +187,9 @@ struct Life {
     trailing: Option<Value>,
     /// 等待中的 credit 回调 id（"满了 ⇒ 记下它 ⇒ 每取走一块唤醒一个"）。
     waiting: VecDeque<u64>,
+    /// 绑定到本流活跃期的在途调用守卫（自派生流提供者在 `Poll::Ready(Ok(()))` 且流未收尾时挂载）。
+    /// 一旦流进入终态或在析构时释放，确保提供者卸载前等待流结束。
+    in_flight_guard: Option<crate::context::InFlightCallGuard>,
 }
 
 impl StreamState {
@@ -197,7 +200,7 @@ impl StreamState {
         fault: Option<StreamFault>,
         fault_code: Option<Box<str>>,
     ) -> bool {
-        let waiting = {
+        let (waiting, guard) = {
             let mut life = self.life.lock().unwrap();
             if life.outcome.is_some() {
                 return false;
@@ -209,7 +212,10 @@ impl StreamState {
                 life.trailing_fault = None;
                 life.trailing = None;
             }
-            life.waiting.drain(..).collect::<Vec<_>>()
+            (
+                life.waiting.drain(..).collect::<Vec<_>>(),
+                life.in_flight_guard.take(),
+            )
         };
         if let Some(observer) = self.observer.get() {
             observer.finished(&outcome, waiting);
@@ -218,6 +224,7 @@ impl StreamState {
         // 于是"收尾后才订阅"的发送者/消费者不会错过。
         // 必须在 observer.finished 之后调用，确保消费端读到 EOF/Err 时 TraceRecord 已落盘。
         self.done.send_replace(true);
+        drop(guard);
         true
     }
 
@@ -229,7 +236,7 @@ impl StreamState {
         trailing_fault: StreamFault,
         fault_code: Option<Box<str>>,
     ) -> bool {
-        let waiting = {
+        let (waiting, guard) = {
             let mut life = self.life.lock().unwrap();
             if life.outcome.is_some() {
                 return false;
@@ -237,12 +244,16 @@ impl StreamState {
             life.outcome = Some(outcome.clone());
             life.fault_code = fault_code;
             life.trailing_fault = Some(trailing_fault);
-            life.waiting.drain(..).collect::<Vec<_>>()
+            (
+                life.waiting.drain(..).collect::<Vec<_>>(),
+                life.in_flight_guard.take(),
+            )
         };
         if let Some(observer) = self.observer.get() {
             observer.finished(&outcome, waiting);
         }
         self.done.send_replace(true);
+        drop(guard);
         true
     }
 
@@ -300,6 +311,7 @@ impl StreamSink {
                 fault_code: None,
                 trailing: None,
                 waiting: VecDeque::new(),
+                in_flight_guard: None,
             }),
             gone: AtomicBool::new(false),
             done,
@@ -318,6 +330,19 @@ impl StreamSink {
                 call_cancel: None,
             },
         )
+    }
+
+    pub(crate) fn attach_in_flight_guard(&self, guard: crate::context::InFlightCallGuard) {
+        let leftover = {
+            let mut life = self.state.life.lock().unwrap();
+            if life.outcome.is_none() {
+                life.in_flight_guard = Some(guard);
+                None
+            } else {
+                Some(guard)
+            }
+        };
+        drop(leftover);
     }
 
     /// 装配观察者（宿主用）。**先装配者生效**——一条流只有一次机会。
@@ -479,7 +504,7 @@ impl StreamSink {
     /// 由消费者读完通道缓冲后紧接着读出，再收到 `Ok(None)`——绝不因窗口满而静默丢件；
     /// 流同时立即进入 `Closed`，不会绕过背压上限。
     pub fn close_with(&self, chunk: Value) -> PushOutcome {
-        let waiting = {
+        let (waiting, guard) = {
             let mut life = self.state.life.lock().unwrap();
             if life.outcome.is_some() || self.state.gone.load(Ordering::SeqCst) {
                 return PushOutcome::Gone;
@@ -496,12 +521,16 @@ impl StreamSink {
                 }
             }
             life.outcome = Some(StreamOutcome::Closed);
-            life.waiting.drain(..).collect::<Vec<_>>()
+            (
+                life.waiting.drain(..).collect::<Vec<_>>(),
+                life.in_flight_guard.take(),
+            )
         };
         if let Some(observer) = self.state.observer.get() {
             observer.finished(&StreamOutcome::Closed, waiting);
         }
         self.state.done.send_replace(true);
+        drop(guard);
         PushOutcome::Sent
     }
 

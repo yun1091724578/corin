@@ -118,6 +118,8 @@ async fn run() -> Result<(), String> {
     .with_methods(["ping"])
     .with_method_schema("ping", MethodIoSchema::input_only(t3_schema));
     let _t3_plugin = ProcessPlugin::new("package-check-t3", t3_cfg);
+    // 编译期校验打包产物暴露的一线 T3 `serve_service` + `ServiceContract` 入口。
+    let _ = cordis_process::serve_service::<SdkProbeService, SdkProbeImpl>;
 
     app.root
         .provide(

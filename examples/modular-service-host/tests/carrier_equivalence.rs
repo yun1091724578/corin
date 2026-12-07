@@ -183,27 +183,29 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         "{label}"
     );
 
-    // 6. Concurrent multiplexing: fast call completes while slow_wait is in flight
+    // 6. Concurrent multiplexing (causal proof): fast `echo` must complete BEFORE `slow_wait` is cancelled.
     let conc_cancel = CancelToken::new();
-    let conc_trigger = conc_cancel.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        conc_trigger.cancel();
-    });
-    let conc_started = std::time::Instant::now();
     let slow_client = EquivContractClient::new(&app.root)
-        .with_options(CallOptions::new().with_cancel(conc_cancel));
-    let (slow_res, fast_res) =
-        tokio::join!(slow_client.slow_wait(), client.echo("concurrent".into()));
+        .with_options(CallOptions::new().with_cancel(conc_cancel.clone()));
+    let slow_task = tokio::spawn(async move { slow_client.slow_wait().await });
+    // Let `slow_wait` enter in-flight state (5s sleep unless cancelled), then call `echo` while it is blocked.
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let fast_res =
+        tokio::time::timeout(Duration::from_millis(500), client.echo("concurrent".into()))
+            .await
+            .unwrap_or_else(|_| panic!("{label}: fast echo serialized behind in-flight slow_wait"))
+            .unwrap();
+    assert_eq!(fast_res, "echo:concurrent", "{label}");
+    // Only cancel `slow_wait` after `echo` has already completed.
+    conc_cancel.cancel();
+    let slow_res = tokio::time::timeout(Duration::from_secs(1), slow_task)
+        .await
+        .unwrap_or_else(|_| panic!("{label}: slow_wait did not settle after cancel"))
+        .unwrap();
     assert_eq!(
         to_error_payload(slow_res.unwrap_err().as_ref()).code,
         "host_cancel",
         "{label}"
-    );
-    assert_eq!(fast_res.unwrap(), "echo:concurrent", "{label}");
-    assert!(
-        conc_started.elapsed() < Duration::from_secs(1),
-        "{label}: concurrent calls must not serialize behind slow_wait"
     );
 
     // 7. Clean stream close -> all chunks + EOF + TraceRecord Outcome::Ok (not cancelled!)

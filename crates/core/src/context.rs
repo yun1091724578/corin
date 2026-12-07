@@ -562,7 +562,15 @@ impl CallProgress {
     }
 }
 
-struct InFlightCallGuard(Option<Arc<Fiber>>);
+fn stream_panic_payload(message: impl Into<String>) -> crate::ErrorPayload {
+    crate::ErrorPayload::new(message)
+        .with_code("host_panic")
+        .with_category("internal")
+        .with_certainty("unknown")
+        .with_retry("never")
+}
+
+pub(crate) struct InFlightCallGuard(Option<Arc<Fiber>>);
 
 impl InFlightCallGuard {
     fn new(fiber: Option<Arc<Fiber>>) -> Self {
@@ -1541,15 +1549,11 @@ impl Context {
                                 g.settle(crate::trace::Outcome::Err("host_panic".into()));
                             }
                         }
-                        let err = crate::ErrorPayload::new(format!(
+                        let err = stream_panic_payload(format!(
                             "流式服务同步入口执行 panic: {}",
                             crate::panic_message(&*payload)
-                        ))
-                        .with_code("host_panic")
-                        .with_category("internal")
-                        .with_certainty("unknown")
-                        .with_retry("never");
-                        sink.fail_error(err);
+                        ));
+                        sink.fail_error_payload(err);
                         std::panic::resume_unwind(payload);
                     }
                 }
@@ -1584,15 +1588,11 @@ impl Context {
                         g.settle(crate::trace::Outcome::Err("host_panic".into()));
                     }
                 }
-                let err = crate::ErrorPayload::new(format!(
+                let err = stream_panic_payload(format!(
                     "流式服务同步前缀执行 panic: {}",
                     crate::panic_message(&*payload)
-                ))
-                .with_code("host_panic")
-                .with_category("internal")
-                .with_certainty("unknown")
-                .with_retry("never");
-                sink.fail_error(err);
+                ));
+                sink.fail_error_payload(err);
                 std::panic::resume_unwind(payload);
             }
         };
@@ -1612,6 +1612,9 @@ impl Context {
                     {
                         g.progress.mark_provider_entered();
                     }
+                }
+                if !sink.is_finished() {
+                    sink.attach_in_flight_guard(in_flight_guard);
                 }
                 stream.attach_call_cancel(cancel_slot);
                 if let Some(dur) = timeout {
@@ -1716,13 +1719,9 @@ impl Context {
                                         "host_panic".into(),
                                     ));
                                     if !self.sink.is_finished() {
-                                        self.sink.fail_error(
-                                            crate::ErrorPayload::new("流式服务提供者执行 panic")
-                                                .with_code("host_panic")
-                                                .with_category("internal")
-                                                .with_certainty("unknown")
-                                                .with_retry("never"),
-                                        );
+                                        self.sink.fail_error_payload(stream_panic_payload(
+                                            "流式服务提供者执行 panic",
+                                        ));
                                     }
                                 } else {
                                     let err = crate::StreamError::new(
