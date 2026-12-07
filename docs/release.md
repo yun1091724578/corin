@@ -13,6 +13,12 @@
 
 ## 版本摘要
 
+- **`0.3.0`**（待发布）：
+  - **强类型 Client 成为默认服务调用路径**：`#[cordis::service]` 生成 `<Trait>Client`，T1/T3 统一经过鉴权、拦截、追踪与协作取消；新增推荐新服务使用的 `envelope = "object"` 按参数名编码，保留默认位置数组信封作为兼容形态。原 `<Trait>Service::of` 弃用，治理调用迁移到 `<Trait>Client::new(&ctx)`，明确的同进程旁路使用 `<Trait>Service::local_direct(&ctx)`。
+  - **调用控制面与结构化结算增强**：`CallOptions` 新增 `with_timeout` / `with_deadline_ms` / `with_correlation_id`；`CallInterceptor::after_call_detail` 提供结构化错误分类，`App::add_call_interceptor` 现在返回可逆 `Disposable`；阻塞 I/O 统一经 `run_blocking_io` 卸载到 Tokio blocking pool，并保持协作取消边界。
+  - **异步 T3 Worker 与一线启动入口**：`rust-cordis-process` 新增 `tokio-worker` feature、并发请求多路复用、独立 Ping/Pong、deadline、取消、信用制流背压及 panic/断写收尾；`serve_service(<Trait>Service, Arc<Impl>, AsyncWorkerConfig)` 直接复用同一份服务契约，无需手写 JSON 分发。
+  - **生命周期与流终态收敛**：在途调用跟踪经 `ExternService::track_in_flight_calls` 与 tracing 解耦；`ProcessPlugin` 在消费者及在飞调用排空后再停 worker；流正常关闭、消费端放弃与提供者失败保持互斥，T1/T3 提供者 panic 统一为 `host_panic`；意外 `drop(app)` 明确不执行任何 effect disposer，正常关闭仍须 `app.close().await`。
+  - **迁移说明**：既有位置数组信封无需修改；`of(...)` 可暂时继续使用但会产生弃用警告。直接以语句调用 `app.add_call_interceptor(...);` 的代码无需修改；把该函数作为函数指针或显式标注 `()` 返回值的代码需改为 `Disposable`，需要提前摘除拦截器时保存返回值并调用 `.run().await`。
 - **`0.2.2`**（tag `v0.2.2`）：
   - **拦截器逆序解退与统一 Span 追踪**：`rust-cordis-core` 仅对实际进入的 `before_call` 拦截器执行逆序 `after_call` 解退，无 `TraceSink` 场景与 `spawn_native_task` 失败分支均保留完整 Span 树与 `LifecycleUnavailable` trace 归因。
   - **T3 流控信用合并与背压健壮性**：`rust-cordis-process` 新增 `O(1)` 合并的 `FrameWriter::send_stream_credit` 与统一取消/信用清理（`excise_unsent_request_and_clear_credits`）、`call_stream` 信用发送失败无损排空，以及 `worker.rs` 超大错误响应降级。
