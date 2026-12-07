@@ -13,7 +13,7 @@
 
 ## 版本摘要
 
-- **`0.3.0`**（待发布）：
+- **`0.3.0`**（tag `v0.3.0`）：
   - **强类型 Client 成为默认服务调用路径**：`#[cordis::service]` 生成 `<Trait>Client`，T1/T3 统一经过鉴权、拦截、追踪与协作取消；新增推荐新服务使用的 `envelope = "object"` 按参数名编码，保留默认位置数组信封作为兼容形态。原 `<Trait>Service::of` 弃用，治理调用迁移到 `<Trait>Client::new(&ctx)`，明确的同进程旁路使用 `<Trait>Service::local_direct(&ctx)`。
   - **调用控制面与结构化结算增强**：`CallOptions` 新增 `with_timeout` / `with_deadline_ms` / `with_correlation_id`；`CallInterceptor::after_call_detail` 提供结构化错误分类，`App::add_call_interceptor` 现在返回可逆 `Disposable`；阻塞 I/O 统一经 `run_blocking_io` 卸载到 Tokio blocking pool，并保持协作取消边界。
   - **异步 T3 Worker 与一线启动入口**：`rust-cordis-process` 新增 `tokio-worker` feature、并发请求多路复用、独立 Ping/Pong、deadline、取消、信用制流背压及 panic/断写收尾；`serve_service(<Trait>Service, Arc<Impl>, AsyncWorkerConfig)` 直接复用同一份服务契约，无需手写 JSON 分发。

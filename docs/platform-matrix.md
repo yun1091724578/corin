@@ -8,20 +8,19 @@
 > `Windows GNU` 是本地 `cargo.cmd` 的工具链；`Windows MSVC` 是 GitHub Actions
 > `windows-latest` 的默认目标，必须单独记录，不能拿 GNU 结果代替。
 
-当前基线：2026-11-25 在
-run [`45573749789`](https://github.com/yun1091724578/rust-cordis/actions/runs/45573749789)
-（main，commit `29a9c75`）三平台（Windows MSVC / Linux / macOS）完整通过
+当前基线：2026-12-07 在
+run [`47828011591`](https://github.com/yun1091724578/rust-cordis/actions/runs/47828011591)
+（main，commit `502e061`）三平台（Windows MSVC / Linux / macOS）完整通过
 `cargo test --workspace --all-targets --locked`、`cargo test --workspace --doc --locked`、
-`cargo xtask consumer`、`cargo xtask demo` 与 `cargo xtask e2e`，且 `lint`、`msrv`（rustc 1.85.0）与 `package` 全绿；
-Windows GNU 另有 2026-11-25 本地 `.\cargo.cmd test --workspace --offline`、`clippy -D warnings`、
-`xtask docs/matrix/inventory/arch` 全量通过。历史基线：`v0.1.1` 的
+`cargo xtask consumer`、`cargo xtask demo` 与 `cargo xtask e2e`，且 `lint`、`msrv`（rustc 1.85.0）、`semver` 与 `package` 全绿；
+Windows GNU 同日在本地对同一提交完整通过 `cargo xtask ci`、`cargo xtask package-check --offline` 与 Rust 1.85.0 workspace 检查。历史基线：`v0.1.1` 的
 run [`42332542433`](https://github.com/yun1091724578/rust-cordis/actions/runs/42332542433)
 （commit `8ab64f9`）/ [`42332542329`](https://github.com/yun1091724578/rust-cordis/actions/runs/42332542329)，
 以及 2026-11-02/03 的 [`41460414477`](https://github.com/yun1091724578/rust-cordis/actions/runs/41460414477)
 / [`41560497289`](https://github.com/yun1091724578/rust-cordis/actions/runs/41560497289)。
 逐条保证的测试名见 `docs/support-contract.md`。
 
-**这是快照，不是持续保证。** 上表状态对应上述 run / commit 与 2026-11-25 的 Windows GNU
+**这是快照，不是持续保证。** 上表状态对应上述 run / commit 与 2026-12-07 的 Windows GNU
 本地执行；此后任何提交都必须重跑三平台并更新本表，旧值不自动延续。Windows GNU 列没有
 CI run 记录，只有本地执行记录。
 
@@ -56,13 +55,13 @@ CI run 记录，只有本地执行记录。
 | 重复成功/失败/丢弃 Future/卸载/waterfall/stream/重载后资源计数回到基线 | 通过 | 通过 | 通过 | 通过 | `crates/host/tests/resource_baseline.rs` |
 | 多轮暂存后台账回到基线 | 通过 | 通过 | 通过 | 通过 | `crates/host/tests/staged.rs` |
 | 冻结 ABI v1 真 cdylib × 新宿主 | 通过 | 通过 | 通过 | 通过 | `crates/host/tests/frozen_plugin.rs` |
-| 声明式可选依赖（含跨 ABI OP_CAPABILITIES 预挂载探测、挂载后硬封闭与审阅口径一致） | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/three_planes_core.rs` / `crates/core/tests/runtime_cycles.rs` / `crates/sdk/tests/three_planes_sdk.rs` / `crates/host/tests/three_planes_capabilities.rs` / `crates/cli/tests/optional_inject_parity.rs` |
-| 内核、T1 TraceSink 与 `#[cordis::service]` 统一保留单一 TypeId 的结构化 ErrorPayload 错误码 | 通过 | 待验证 | 待验证 | 待验证 | `crates/host/tests/three_planes_capabilities.rs` / `crates/core/tests/three_planes_core.rs` / `crates/sdk/tests/three_planes_sdk.rs` |
-| 跨载体调用控制面与协作取消传播（CallContext、Drop-to-Cancel、T2 OP_CANCEL 与可取消出站调用） | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/three_planes_core.rs` / `crates/host/tests/three_planes_op_cancel.rs` / `crates/host/tests/three_planes_t2_abortable.rs` |
-| T3 子进程载体生命周期、取消隔离、故障恢复与环境变量凭据清洗 | 通过 | 待验证 | 待验证 | 待验证 | `crates/process/tests/t3_carrier_contract.rs` |
-| T3 子进程载体协议版本协商、SHA-256 二进制固定与可选 IO JSON Schema 门禁 | 通过 | 待验证 | 待验证 | 待验证 | `crates/process/tests/t3_carrier_contract.rs` |
-| 未显式关闭直接丢弃 App 断环释放并同步触发取消（明确两层关闭边界） | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/weak_audit.rs` |
-| T3 ProcessPlugin 停机遵守 Theorem 63（先排空消费者与在飞调用再停 worker） | 通过 | 待验证 | 待验证 | 待验证 | `crates/process/tests/t3_carrier_contract.rs` |
-| 流的正常 close、消费端放弃与提供者失败为三个互斥终态（含 fail_after_drain 保帧） | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/stream.rs` |
-| 宿主鉴权钩子仅由宿主控制面安装，插件句柄无法覆盖或清空 | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/call_auth.rs` |
-| 强类型 Client 最短路径默认经完整治理管线且 T1 与 T3 载体语义等价（已验证核心矩阵） | 通过 | 待验证 | 待验证 | 待验证 | `crates/sdk/tests/mental_model_contract.rs` / `examples/modular-service-host/tests/carrier_equivalence.rs` |
+| 声明式可选依赖（含跨 ABI OP_CAPABILITIES 预挂载探测、挂载后硬封闭与审阅口径一致） | 通过 | 通过 | 通过 | 通过 | `crates/core/tests/three_planes_core.rs` / `crates/core/tests/runtime_cycles.rs` / `crates/sdk/tests/three_planes_sdk.rs` / `crates/host/tests/three_planes_capabilities.rs` / `crates/cli/tests/optional_inject_parity.rs` |
+| 内核、T1 TraceSink 与 `#[cordis::service]` 统一保留单一 TypeId 的结构化 ErrorPayload 错误码 | 通过 | 通过 | 通过 | 通过 | `crates/host/tests/three_planes_capabilities.rs` / `crates/core/tests/three_planes_core.rs` / `crates/sdk/tests/three_planes_sdk.rs` |
+| 跨载体调用控制面与协作取消传播（CallContext、Drop-to-Cancel、T2 OP_CANCEL 与可取消出站调用） | 通过 | 通过 | 通过 | 通过 | `crates/core/tests/three_planes_core.rs` / `crates/host/tests/three_planes_op_cancel.rs` / `crates/host/tests/three_planes_t2_abortable.rs` |
+| T3 子进程载体生命周期、取消隔离、故障恢复与环境变量凭据清洗 | 通过 | 通过 | 通过 | 通过 | `crates/process/tests/t3_carrier_contract.rs` |
+| T3 子进程载体协议版本协商、SHA-256 二进制固定与可选 IO JSON Schema 门禁 | 通过 | 通过 | 通过 | 通过 | `crates/process/tests/t3_carrier_contract.rs` |
+| 未显式关闭直接丢弃 App 断环释放并同步触发取消（明确两层关闭边界） | 通过 | 通过 | 通过 | 通过 | `crates/core/tests/weak_audit.rs` |
+| T3 ProcessPlugin 停机遵守 Theorem 63（先排空消费者与在飞调用再停 worker） | 通过 | 通过 | 通过 | 通过 | `crates/process/tests/t3_carrier_contract.rs` |
+| 流的正常 close、消费端放弃与提供者失败为三个互斥终态（含 fail_after_drain 保帧） | 通过 | 通过 | 通过 | 通过 | `crates/core/tests/stream.rs` |
+| 宿主鉴权钩子仅由宿主控制面安装，插件句柄无法覆盖或清空 | 通过 | 通过 | 通过 | 通过 | `crates/core/tests/call_auth.rs` |
+| 强类型 Client 最短路径默认经完整治理管线且 T1 与 T3 载体语义等价（已验证核心矩阵） | 通过 | 通过 | 通过 | 通过 | `crates/sdk/tests/mental_model_contract.rs` / `examples/modular-service-host/tests/carrier_equivalence.rs` |
