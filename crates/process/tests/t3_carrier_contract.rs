@@ -1158,3 +1158,99 @@ async fn c_upg_2_call_options_deadline_propagates_min_to_t3_worker() {
 
     app.close().await;
 }
+
+#[ignore = "nightly soak: run via `cargo xtask soak [cycles]`"]
+#[tokio::test]
+async fn repeated_t3_soak_cycles_leave_no_residue() {
+    use cordis_core::CloseStatus;
+
+    let cycles: usize = std::env::var("CORDIS_T3_SOAK_CYCLES")
+        .or_else(|_| std::env::var("CORDIS_SOAK_CYCLES"))
+        .ok()
+        .and_then(|raw| raw.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(20);
+
+    let restart_every = 50usize;
+    let mut app: Option<App> = None;
+
+    for cycle in 1..=cycles {
+        if app.is_none() {
+            let fresh = App::new();
+            let cfg = ProcessServiceConfig::new("t3soak", 1, base_spec(vec![]))
+                .with_methods(["echo", "sleep", "stats"]);
+            fresh
+                .plugin(
+                    Arc::new(ProcessPlugin::new("t3-soak-plugin", cfg)),
+                    json!({}),
+                )
+                .await
+                .expect("mount T3 soak plugin");
+            app = Some(fresh);
+        }
+        let current = app.as_ref().expect("mounted soak app");
+
+        // 1. Value RPC echo round-trip.
+        let out = current
+            .root
+            .call_iface("t3soak@1", 1, "echo", json!({ "cycle": cycle }))
+            .await
+            .expect("T3 soak echo RPC must succeed");
+        assert_eq!(out["args"]["cycle"], json!(cycle));
+
+        // 2. Periodic cancel + drain check to catch lingering active_cancels or worker leaks.
+        if cycle % 5 == 0 || cycle == cycles {
+            let cancel = CancelToken::new();
+            let trigger = cancel.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                trigger.cancel();
+            });
+            let err = current
+                .root
+                .call_iface_with(
+                    "t3soak@1",
+                    1,
+                    "sleep",
+                    json!({ "ms": 5000 }),
+                    CallOptions::new().with_cancel(cancel),
+                )
+                .await
+                .expect_err("cancelled sleep must fail");
+            let payload = err
+                .downcast_ref::<ErrorPayload>()
+                .expect("cancelled T3 call must yield ErrorPayload");
+            assert_eq!(payload.code, "host_cancel");
+
+            let mut drained = false;
+            for _ in 0..30 {
+                let stats = current
+                    .root
+                    .call_iface("t3soak@1", 1, "stats", json!({}))
+                    .await
+                    .expect("T3 soak stats RPC");
+                if stats["active_cancels"] == 0 {
+                    drained = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(
+                drained,
+                "T3 soak cycle {cycle}: worker active_cancels failed to drain to 0"
+            );
+        }
+
+        // 3. Periodic full App::close_with_report to exercise worker teardown & process reaping.
+        if cycle % restart_every == 0 || cycle == cycles {
+            let closing = app.take().expect("soak app present");
+            let report = closing.close_with_report(None).await;
+            assert_eq!(
+                report.status,
+                CloseStatus::Completed,
+                "T3 soak cycle {cycle}: expected Completed close report, got {report:?}"
+            );
+        }
+    }
+    println!("t3 soak completed: {cycles} cycles, all close reports Completed");
+}
