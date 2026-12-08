@@ -157,7 +157,7 @@ async fn service_impl_macro_lets_authors_write_async_fn() {
     assert_eq!(typed.calls().await.unwrap(), 2);
 }
 
-/// M6-4：typed 访问器与 JSON 适配器打到**同一份实现**（D2 的 T1/T2 规则的基础）。
+/// M6-4：typed 访问器与 JSON 适配器打到**同一份实现**。
 #[tokio::test]
 async fn typed_accessor_and_json_adapter_dispatch_to_the_same_impl() {
     let app = App::new();
@@ -176,7 +176,7 @@ async fn typed_accessor_and_json_adapter_dispatch_to_the_same_impl() {
                 let greeter = GreeterService::local_direct(&ctx)?;
                 let typed = greeter.greet("typed".into()).await.map_err(to_error)?;
 
-                // JSON 面：和 T2 调用者走同一条路（`call_iface` → `ExternService::call`）。
+                // JSON 面：和跨载体调用者走同一条路（`call_iface` → `ExternService::call`）。
                 let json_out = ctx
                     .call_iface("greeter@1", 1, "greet", json!(["json"]))
                     .await?;

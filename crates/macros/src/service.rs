@@ -286,7 +286,7 @@ impl Method {
             return Err(syn::Error::new(
                 span,
                 format!(
-                    "服务方法 `{}` 必须是 `async fn`（跨 ABI 的调用点只能 await）",
+                    "服务方法 `{}` 必须是 `async fn`（跨载体调用点只能 await）",
                     sig.ident
                 ),
             ));
@@ -1003,7 +1003,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             }
 
             /// 把一个实现注册成这个服务：typed 面与 JSON 面指向**同一份实现**
-            /// （D2 的 T1/T2 规则：一个 key 在实现域内只能有一个实现）。
+            /// （一个 key 在实现域内只能有一个实现）。
             pub fn provide<T: #trait_ident + 'static>(
                 ctx: &::cordis::core::Ctx,
                 value: ::std::sync::Arc<T>,
@@ -1026,7 +1026,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                 )
             }
 
-            /// JSON 面适配器（T2/T3 调用者与 `Ctx::call_iface` 走它）。
+            /// JSON 面适配器（`<Trait>Client`、T3 载体与 `Ctx::call_iface` 走它）。
             pub fn adapter(
                 inner: ::std::sync::Arc<dyn #trait_ident>,
             ) -> ::std::sync::Arc<dyn ::cordis::core::ExternService> {
@@ -1054,7 +1054,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             }
         }
 
-        /// 由 `#[cordis::service]` 生成的强类型客户端（跨 T1/T2/T3 统一走 `call_iface_with` / `call_iface_stream_with`）。
+        /// 由 `#[cordis::service]` 生成的强类型客户端（跨 T1/T3 统一走 `call_iface_with` / `call_iface_stream_with`）。
         #[derive(Clone)]
         #vis struct #client {
             ctx: ::cordis::core::Ctx,

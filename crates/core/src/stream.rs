@@ -7,11 +7,11 @@
 //! 注意它意味着"**块没有被接受**"，提供者必须在窗口腾出位置后重推这一块。
 //!
 //! # 背压的两半
-//! - **同进程（T1）**：`sink.send(chunk).await` 自己等窗口——`tokio::sync::mpsc`
-//!   就是这个语义，零 ABI 成本，提供者不需要认识 credit。
-//! - **跨 ABI（T2 提供者）**：插件不能在 FFI 里 await，所以走 `push`（非阻塞）+
+//! - **异步推送（T1 / 异步载体）**：`sink.send(chunk).await` 自己等窗口——`tokio::sync::mpsc`
+//!   提供有界背压，提供者不需要手动处理 credit。
+//! - **非阻塞推送 + Observer 回调**：不支持 await 的外部适配层可走 `push`（非阻塞）+
 //!   登记一个 credit 回调 id（[`StreamSink::push_awaiting`]）。消费者每取走一块，
-//!   [`StreamObserver::credit_available`] 被调用一次，宿主据此回调插件"又有位置了"。
+//!   [`StreamObserver::credit_available`] 被调用一次，载体据此推进外部背压。
 //!
 //! # 收尾恰好一次
 //! `close`（正常）/ `fail`（失败）/ 丢弃（消费者）三者谁先到谁生效：
@@ -19,16 +19,16 @@
 //! - `fail` **立刻给 `Err`**，缓冲丢弃——"流断了就断了"，部分数据不作数
 //!   （与真实 LLM 流的处置一致：出错的那一轮产出不作数）；
 //! - 消费者丢弃 ⇒ 提供者的下一次推送拿到 [`PushOutcome::Gone`]，**等待中的 credit
-//!   回调交给 observer**（宿主据此告诉插件"别推了"）；
+//!   回调交给 observer**（载体据此通知提供者停止推送）；
 //! - 提供者丢光手柄（没有 `close`）⇒ 消费者读到 `Ok(None)`（"不会再有人写了"）。
 //!
-//! # 这一层不知道 ABI 存在
-//! 只用 `tokio::sync`。宿主通过 [`StreamObserver`] 装配自己的记账（派发记录、credit
-//! 投递、卸载排水），core 不认识 `HostApi`、`dispatch_id` 或任何 FFI 类型。
+//! # 这一层与载体解耦
+//! 只用 `tokio::sync`。宿主/载体通过 [`StreamObserver`] 装配自己的记账（追踪结算、credit
+//! 投递、卸载排水），core 不认识任何外部传输或线协议类型。
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
@@ -40,8 +40,8 @@ pub const STREAM_WINDOW: usize = 4;
 
 /// 内核流式通道产生的结构化错误分类。
 ///
-/// 不依赖 `cordis-abi`，由宿主层（`cordis-host::payload_of`）或上层消费者映射为
-/// ADR 0004 `ErrorPayload`，消除流取消/异常终止/生命周期关闭退化为非结构化纯文本的问题。
+/// 由 [`crate::to_error_payload`] 统一映射为 [`crate::ErrorPayload`]，
+/// 消除流取消/异常终止/生命周期关闭退化为非结构化纯文本的问题。
 #[non_exhaustive]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StreamErrorKind {
@@ -141,12 +141,15 @@ struct StreamState {
     done: watch::Sender<bool>,
     /// 外部观察者（宿主装配；同进程直连的 T1 不需要它）。
     observer: OnceLock<Arc<dyn StreamObserver>>,
+    /// 活跃的 `StreamSink` 克隆计数：归零时触发隐式 `Closed` 结算，确保未显式调用 `close()`
+    /// 的提供者同样释放 `in_flight_guard`、通知观察者并唤醒超时守卫，而不丢失缓冲块。
+    sink_count: AtomicUsize,
     window: usize,
 }
 
 struct StreamFault {
     /// 首次读取时交付的完整错误对象（保留具体类型，使调用方能 `downcast_ref::<T>()`，
-    /// 例如 `cordis_abi::ErrorPayload`）。
+    /// 例如 [`crate::ErrorPayload`]）。
     error: Option<crate::Error>,
     /// 保留可读消息：若消费者在首次 `Err` 后再次轮询 `next()`，仍返回等价文本错误。
     message: String,
@@ -288,13 +291,90 @@ impl StreamState {
         }
         life.trailing_fault.as_mut().map(StreamFault::take)
     }
+
+    fn fail_boxed_error(&self, err: crate::Error) -> PushOutcome {
+        let message = err.to_string();
+        let code = crate::classify_error_code(err.as_ref(), "stream_failed")
+            .into_owned()
+            .into_boxed_str();
+        if self.finish(
+            StreamOutcome::Failed(message),
+            Some(StreamFault::from_error(err)),
+            Some(code),
+        ) {
+            PushOutcome::Sent
+        } else {
+            PushOutcome::Gone
+        }
+    }
+
+    async fn wait_finished(&self) {
+        let mut rx = self.done.subscribe();
+        if *rx.borrow() {
+            return;
+        }
+        while rx.changed().await.is_ok() {
+            if *rx.borrow() {
+                return;
+            }
+        }
+    }
+}
+
+/// 轻量的流终态观察/超时句柄：仅持有 `Arc<StreamState>`，不持有 `mpsc::Sender`，
+/// 也不增加 `sink_count`，避免超时守护任务阻止隐式 EOF（通道断开）结算。
+#[derive(Clone)]
+pub(crate) struct StreamWatcher {
+    state: Arc<StreamState>,
+}
+
+impl StreamWatcher {
+    pub(crate) async fn wait_finished(&self) {
+        self.state.wait_finished().await;
+    }
+
+    pub(crate) fn fail_error_payload(&self, payload: crate::ErrorPayload) -> PushOutcome {
+        self.state.fail_boxed_error(Box::new(payload))
+    }
+}
+
+/// 弱引用流终态探针：供注册到 `StreamState.observer` 的观察者读取 `failed_code`，
+/// 避免 `StreamState -> Observer -> StreamSink -> StreamState` 强引用环以及泄漏 `mpsc::Sender`。
+#[derive(Clone)]
+pub(crate) struct WeakStreamWatcher {
+    state: Weak<StreamState>,
+}
+
+impl WeakStreamWatcher {
+    pub(crate) fn failed_code(&self) -> Option<Box<str>> {
+        self.state.upgrade().and_then(|s| s.failed_code())
+    }
 }
 
 /// 提供者侧的推送句柄。克隆廉价（`mpsc::Sender` + `Arc`）。
-#[derive(Clone)]
 pub struct StreamSink {
     tx: mpsc::Sender<Value>,
     state: Arc<StreamState>,
+}
+
+impl Clone for StreamSink {
+    fn clone(&self) -> Self {
+        self.state.sink_count.fetch_add(1, Ordering::Relaxed);
+        Self {
+            tx: self.tx.clone(),
+            state: self.state.clone(),
+        }
+    }
+}
+
+impl Drop for StreamSink {
+    fn drop(&mut self) {
+        if self.state.sink_count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            // 最后一个提供者句柄离场：若尚未显式 `close`/`fail`，按正常 `Closed` 终态结算，
+            // 释放移交的 `in_flight_guard`、通知观察者并唤醒终态守卫；已缓冲块仍保留供消费者读完。
+            self.state.finish(StreamOutcome::Closed, None, None);
+        }
+    }
 }
 
 impl StreamSink {
@@ -316,6 +396,7 @@ impl StreamSink {
             gone: AtomicBool::new(false),
             done,
             observer: OnceLock::new(),
+            sink_count: AtomicUsize::new(1),
             window,
         });
         (
@@ -390,15 +471,15 @@ impl StreamSink {
             || life.trailing_fault.is_some()
     }
 
-    pub(crate) async fn wait_finished(&self) {
-        let mut rx = self.state.done.subscribe();
-        if *rx.borrow() {
-            return;
+    pub(crate) fn watcher(&self) -> StreamWatcher {
+        StreamWatcher {
+            state: self.state.clone(),
         }
-        while rx.changed().await.is_ok() {
-            if *rx.borrow() {
-                return;
-            }
+    }
+
+    pub(crate) fn weak_watcher(&self) -> WeakStreamWatcher {
+        WeakStreamWatcher {
+            state: Arc::downgrade(&self.state),
         }
     }
 
@@ -564,19 +645,7 @@ impl StreamSink {
 
     /// 直接以 [`crate::Error`] 失败收尾（避免 `Box<T>` 误走 `Into<Error>` 双重装箱）。
     pub fn fail_boxed_error(&self, err: crate::Error) -> PushOutcome {
-        let message = err.to_string();
-        let code = crate::classify_error_code(err.as_ref(), "stream_failed")
-            .into_owned()
-            .into_boxed_str();
-        if self.state.finish(
-            StreamOutcome::Failed(message),
-            Some(StreamFault::from_error(err)),
-            Some(code),
-        ) {
-            PushOutcome::Sent
-        } else {
-            PushOutcome::Gone
-        }
+        self.state.fail_boxed_error(err)
     }
 
     /// 直接以 [`crate::ErrorPayload`] 失败收尾（避免 `Box<ErrorPayload>` 双重装箱丢失元数据）。
@@ -631,7 +700,7 @@ pub struct AsyncStream {
     /// 真正等待任务结束由 fiber 卸载路径负责。
     cancel: Option<CancelToken>,
     /// 关联的 `CallContext` 取消槽位：丢弃流时同步触发 `cancel_on_drop()`，
-    /// 唤醒正在观察 `call_ctx.cancel()` 的 T1/T2 提供者。
+    /// 唤醒正在观察 `call_ctx.cancel()` 的 T1/T3 提供者。
     call_cancel: Option<Arc<crate::context::CallCancelSlot>>,
 }
 
@@ -726,6 +795,9 @@ impl AsyncStream {
     }
 
     fn end(&self) -> Result<Option<Value>> {
+        // 防御性收口：即使绕过 `StreamSink::drop` 进入隐式 Disconnected EOF，
+        // 也确保按正常 `Closed` 终态结算并释放 `in_flight_guard`。
+        self.state.finish(StreamOutcome::Closed, None, None);
         match self.state.take_end_fault() {
             Some(fault) => Err(fault),
             None => Ok(None),

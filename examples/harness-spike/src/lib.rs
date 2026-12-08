@@ -1,23 +1,20 @@
-//! harness-spike 的**领域层**（M11）：一个够小的 agent harness，两层落地共用同一份。
+//! harness-spike 的**领域层**：一个够小的进程内（T1）agent harness 参考实现。
 //!
 //! # 它要证明什么
 //! 论文里的 harness（agent 循环、工具、会话日志、子代理树、拦截器）**不需要新内核机制**：
-//! 这里用到的面全部是文档化的（T1/T2 标准插件面），一行内核代码都没有为了
-//! spike 改过。三样东西是领域词汇，**不进 SDK**：`tools` / `sessions` / `llm`。
+//! 这里用到的面全部是文档化的标准插件面，一行内核代码都没有为了 spike 改过。
+//! 三样东西是领域词汇，**不进 SDK**：`tools` / `sessions` / `llm`。
 //!
-//! # 两层怎么分工（D9）
-//! - **`cargo test`（无 DLL）**：本模块 + `tests/e2e.rs`。作用域隔离、typed 服务与事件、
+//! # 验证方式
+//! - **`cargo test -p harness-spike`**：本模块 + `tests/e2e.rs`。作用域隔离、typed 服务与事件、
 //!   replay 适配器的确定性、原地换适配器的 epoch —— 全部走进程内路径（内存版 `sessions`）。
-//! - **`cargo run -p harness-spike`（真 DLL）**：`src/main.rs`。`sessions` 换成
-//!   `harness_tool.dll` 提供的 T2 实现（**载体钉死为 T2**，否则重载复用同一个
-//!   `Arc<dyn Plugin>` ⇒ seq 连续是假通过），再加 A4/A9/A10/A11 的断言。
 //!
 //! # 三个服务（都是 `#[cordis::service]`，键 = `<name>@<major>`）
 //! | 键 | 是什么 | 谁提供 |
 //! |---|---|---|
 //! | `tools@1` | 工具目录（名字的真相） | `tools_plugin()`（T1） |
-//! | `llm@1` | LLM 适配器 | **registry 槽位**（⇒ 可原地换，A7） |
-//! | `sessions@1` | append-only 会话日志（`seq` 连续） | 测试层 = `memory_sessions_plugin()`；二进制层 = DLL |
+//! | `llm@1` | LLM 适配器 | **registry 槽位**（⇒ 可原地换） |
+//! | `sessions@1` | append-only 会话日志（`seq` 连续） | `memory_sessions_plugin()`（T1） |
 //! | `agent@1` | agent 循环本身 | `AgentLoop`（T1，`#[cordis::plugin]`） |
 //!
 //! **执行的真相在钩子上**：工具的实现是 `tools/invoke`（bail）上的监听器，
@@ -27,7 +24,7 @@
 //! # 事件（`#[cordis::events]`，名字逐字）
 //! - `agent/pre-step`（emit）：每轮开始，只有观察；
 //! - `tools/before-invoke`（waterfall）：**调用前**的拦截链，链尾把载荷原样交回；
-//!   动态库拦截器在 `next` 回来后改写它（A9）；
+//!   拦截器监听器可在 `next` 回来后改写调用载荷与结果；
 //! - `tools/invoke`（bail）：真正的执行，第一个表态的监听器赢（同步的、挂起的都算）。
 //!
 //! # 作用域（M4）
@@ -140,8 +137,8 @@ pub trait Tools {
     /// 登记一个工具。`owner` 是登记者的作用域 uid（`0` = 全局；
     /// 作用域 ctx 上用 `ctx.scope().map(|a| a.uid())` 取）。
     ///
-    /// `iface` 非空 ⇒ **T2 提供者**：T1 侧当场解析它并留下一个 [`IfaceRef`]
-    /// （D2 的"工具的 T1 服务持引用把 T2 的注册转发进来"）；解析不到就报错。
+    /// `iface` 非空 ⇒ **基于 `ExternService` 的提供者**：目录侧当场解析它并留下一个 [`IfaceRef`]
+    /// 供后续转发调用；解析不到就报错。
     async fn register(
         &self,
         owner: u64,
@@ -158,7 +155,7 @@ pub trait Tools {
     /// 按作用域链列出可见的工具名（`owners` 见 [`owner_chain`]）。
     async fn names(&self, owners: Vec<u64>) -> Result<Vec<String>, String>;
 
-    /// 调一个**带 iface 的**工具（T2 转发）。`owners` 的用途与 [`Tools::names`] 相同：
+    /// 调一个**带 iface 的**工具（经 `ExternService` 转发）。`owners` 的用途与 [`Tools::names`] 相同：
     /// 同名工具分属不同作用域时，由调用方的链选定。目录里的 iface 约定只有一个方法
     /// `call`（入参是裸 JSON，与 `greeting` 那种写法一致，不走信封）。
     ///
@@ -243,7 +240,7 @@ pub fn owner_chain(ctx: &Ctx) -> Vec<u64> {
 struct ToolEntry {
     desc: String,
     iface: Option<String>,
-    /// T2 转发面（D2）：**T1 侧持引用**，T2 卸载后调用会得到可读错误。
+    /// `ExternService` 转发面：目录侧持引用，提供者卸载后调用会得到可读错误。
     target: Option<IfaceRef>,
 }
 
@@ -279,7 +276,7 @@ impl Tools for ToolsImpl {
             Some(key) => {
                 let ctx = self.live_ctx()?;
                 // **宽容读**（`strict = false`）：登记常常发生在**提供者自己的 apply 里**
-                // （T2 插件边装载边登记它的 iface），那时提供者还在 LOADING——
+                // （插件边装载边登记它的 iface），那时提供者还在 LOADING——
                 // 严格读要求提供者 ACTIVE，会在这里把刚 provide 好的接口判成"不存在"。
                 let adapter = ctx
                     .store
@@ -696,7 +693,7 @@ impl AgentDriver {
         LlmService::local_direct(&ctx).map_err(|err| err.to_string())
     }
 
-    /// 一条 `sessions` 记录：走 **JSON 面**（T2 的提供者是动态库，只有这条路）。
+    /// 一条 `sessions` 记录：走统一 **JSON 面**（与跨载体调用路径一致）。
     /// 返回值是分配的 `seq`；**返回即已落盘**（flush 屏障在提供者那一侧）。
     async fn append(&self, ctx: &Ctx, record: Value) -> Result<u64, String> {
         let out = ctx
@@ -707,8 +704,8 @@ impl AgentDriver {
             .ok_or_else(|| format!("sessions.append 的应答不是 seq：{out}"))
     }
 
-    /// 目录回退（D2）：`tools/invoke` 上没人应答的工具，问 T1 的目录要不要把它
-    /// 转发给 T2 的 iface。目录找不到、或那条登记没有 iface 面 ⇒ 可读错误。
+    /// 目录回退：`tools/invoke` 上没人应答的工具，问目录要不要把它
+    /// 转发给登记的 `ExternService` iface。目录找不到、或那条登记没有 iface 面 ⇒ 可读错误。
     async fn call_catalog(&self, ctx: &Ctx, tool: &str, input: Value) -> Result<Value, String> {
         let tools = ToolsService::local_direct(ctx).map_err(|err| err.to_string())?;
         tools.call(owner_chain(ctx), tool.to_string(), input).await
@@ -783,7 +780,7 @@ impl Agent for AgentDriver {
             collect(&mut stages, &invoke.stages);
 
             // ③ 执行：先按最内层作用域查目录 iface 转发面（避免外层钩子抢跑遮蔽内层 iface 工具）；
-            //    若最内层登记为钩子型工具（无 iface）或未在目录登记（如 T2 异步钩子），再派发 `tools/invoke`。
+            //    若最内层登记为钩子型工具（无 iface）或未在目录登记，再派发 `tools/invoke`。
             match self
                 .call_catalog(&ctx, &invoke.tool, invoke.input.clone())
                 .await

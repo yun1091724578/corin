@@ -111,13 +111,13 @@ impl CallOptions {
 
     /// 绑定调用方显式取消令牌：
     /// - 调前已取消 ⇒ 不执行提供者（ADR 0003 `host_cancel` + `not_executed`）；
-    /// - 调中取消 ⇒ 唤醒 T1 提供者的 [`CallContext::cancel`]，并向 T2 动态库投递 `OP_CANCEL`。
+    /// - 调中取消 ⇒ 唤醒 T1 提供者的 [`CallContext::cancel`]，并由 T3 载体转发 `Cancel` 帧。
     pub fn with_cancel(mut self, cancel: crate::CancelToken) -> Self {
         self.cancel = Some(cancel);
         self
     }
 
-    /// 设置本次调用的端到端相对超时预算（覆盖 T1/T2/T3）。
+    /// 设置本次调用的端到端相对超时预算（覆盖 T1/T3）。
     pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.timeout = Some(timeout);
         self
@@ -374,7 +374,7 @@ impl CallContext {
     /// 完整协作取消令牌（惰性物化）：任一取消源（显式 [`CallOptions::with_cancel`]、
     /// 提供方活跃代次卸载、调用 Future/Stream 被丢弃）触发时均会立即置位并唤醒。
     ///
-    /// 调用方卸载通过托管任务（`spawn_scoped`）或 T2 派发树清理释放 Future / 触发显式令牌传播，
+    /// 调用方卸载通过托管任务（`spawn_scoped`）清理释放 Future / 触发显式令牌传播，
     /// 不在调用方尚未进入 teardown 闭环前抢跑；若发起调用时提供方已处于 `Unloading` 阶段
     /// （优雅退出期清理调用），也不会误挂接已取消的代次令牌。
     pub fn cancel(&self) -> &crate::CancelToken {
@@ -383,7 +383,7 @@ impl CallContext {
 
     /// 仅包含调用方侧取消源（显式令牌 ∪ Future/Stream 丢弃，不含提供方卸载）的取消令牌。
     ///
-    /// 供跨边界载体（如 T2 `PluginIface`）区分「调用方主动取消（`host_cancel`）」与
+    /// 供跨边界载体（如 T3 `ProcessService`）区分「调用方主动取消（`host_cancel`）」与
     /// 「提供方实例卸载排水（`host_lifecycle`）」。
     pub fn caller_cancel(&self) -> &crate::CancelToken {
         self.cancel_slot.caller_token()
@@ -610,7 +610,7 @@ struct PreparedIfaceCall {
 
 impl PreparedIfaceCall {
     /// 统一判定本次调用是否需要向 `CURRENT_SPAN_ID` 压入 Span 作用域：
-    /// 只要开启 `TraceSink` 或安装了 `CallInterceptor`（且提供者非 T2 独占派发），
+    /// 只要开启 `TraceSink` 或安装了 `CallInterceptor`（且提供者允许追踪原生调用），
     /// 就传播 `call_id`，避免仅装拦截器时子调用丢失 `parent_call_id`。
     fn active_span_id(&self) -> u64 {
         if (self.traced || self.has_interceptors) && self.iface.trace_native_calls() {
@@ -881,7 +881,7 @@ impl Context {
     ///
     /// 用于单机多会话并发：每个会话派生一份带 `session_id` / `run_id` 的 ctx，
     /// 其后代 ctx（`extend`/`filter`/`isolate`/`intercept`）自动继承该标识，
-    /// 所有经它发起的 `call_iface` 及其下游 T2→T2 调用链（含 `STATUS_PENDING` 续延）
+    /// 所有经它发起的 `call_iface` 及其下游跨载体调用链
     /// 都会把同一 `correlation_id` 写入 `TraceRecord`。
     pub fn with_correlation(self: &Ctx, id: impl Into<Arc<str>>) -> Ctx {
         Self::assemble(
@@ -1056,7 +1056,7 @@ impl Context {
         self.store.set(self, name, value)
     }
 
-    /// 注册一个**带方法的服务**（跨 ABI 可调用的接口）。
+    /// 注册一个**带方法的服务**（跨载体统一可调用接口）。
     ///
     /// `version` 是接口版本：接口只能**追加方法**，所以请求方用 ≤ 的版本总能工作。
     pub fn provide_iface(
@@ -1103,7 +1103,7 @@ impl Context {
     /// 4. 方法不存在 → 明确报错并**列出可用方法**（可执行的诊断）。
     ///
     /// 「有没有可调用面孔」的唯一判据是 [`crate::Dyn::adapter`]（M6）——于是
-    /// `ctx.provide_iface`（T2 提供者）与 `#[cordis::service]` 的 typed 服务
+    /// `ctx.provide_iface`（含 T3 载体）与 `#[cordis::service]` 的 typed 服务
     /// 走的是**同一条**调用路径。
     pub fn call_iface(
         self: &Ctx,
@@ -1469,7 +1469,7 @@ impl Context {
         let shared_settlement = settlement.map(|g| Arc::new(std::sync::Mutex::new(Some(g))));
         if let Some(slot) = &shared_settlement {
             struct TraceStreamObserver {
-                sink: crate::StreamSink,
+                state: crate::stream::WeakStreamWatcher,
                 settlement: Arc<std::sync::Mutex<Option<CallSettlementGuard>>>,
             }
             impl crate::StreamObserver for TraceStreamObserver {
@@ -1485,7 +1485,7 @@ impl Context {
                             crate::StreamOutcome::Closed => crate::trace::Outcome::Ok,
                             crate::StreamOutcome::Failed(_) | crate::StreamOutcome::Abandoned => {
                                 let code = self
-                                    .sink
+                                    .state
                                     .failed_code()
                                     .unwrap_or_else(|| "stream_failed".into());
                                 crate::trace::Outcome::Err(code)
@@ -1496,7 +1496,7 @@ impl Context {
                 }
             }
             sink.observe(Arc::new(TraceStreamObserver {
-                sink: sink.clone(),
+                state: sink.weak_watcher(),
                 settlement: Arc::clone(slot),
             }));
         }
@@ -1619,7 +1619,7 @@ impl Context {
                 stream.attach_call_cancel(cancel_slot);
                 if let Some(dur) = timeout {
                     if !sink.is_finished() && tokio::runtime::Handle::try_current().is_ok() {
-                        let watch_sink = sink.clone();
+                        let watch_sink = sink.watcher();
                         let watch_cancel = cancel_slot_watch;
                         let svc = service.to_string();
                         let mth = method.to_string();
@@ -1694,7 +1694,7 @@ impl Context {
                 let task_sink = sink.clone();
                 let task_settlement = shared_settlement.clone();
                 if let Err(err) = fiber.spawn_native_task(cancel.clone(), async move {
-                    let _in_flight_guard = in_flight_guard;
+                    let mut in_flight_guard = Some(in_flight_guard);
                     struct StreamTaskPanicGuard {
                         sink: crate::StreamSink,
                         settled: bool,
@@ -1784,7 +1784,10 @@ impl Context {
                                         };
                                         guard.settle_guard(outcome);
                                     } else {
-                                        // 后台移交 sink 的场景：保留 TraceStreamObserver 直到 sink 真正收尾。
+                                        // 后台移交 sink 的场景：保留 TraceStreamObserver 与在途排空守卫直到 sink 真正收尾。
+                                        if let Some(in_flight) = in_flight_guard.take() {
+                                            task_sink.attach_in_flight_guard(in_flight);
+                                        }
                                         let _ = guard.settlement.take();
                                     }
                                 }
@@ -1815,7 +1818,7 @@ impl Context {
                 }
                 if let Some(dur) = timeout {
                     if !sink.is_finished() && tokio::runtime::Handle::try_current().is_ok() {
-                        let watch_sink = sink.clone();
+                        let watch_sink = sink.watcher();
                         let watch_cancel = cancel_slot_watch;
                         let svc = service.to_string();
                         let mth = method.to_string();

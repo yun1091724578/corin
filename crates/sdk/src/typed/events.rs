@@ -1,9 +1,8 @@
 //! typed 事件的载荷编解码与 typed `next`（M6）。
 //!
-//! 载荷的**线上形态**是 `Dyn::new(ExternValue(json))`——与宿主把 ABI 载荷翻成
-//! `Args` 时用的 `json_to_args` 逐字相同。于是：
-//! - typed 监听器（T1）与动态库监听器（T2）看到的是**同一份 JSON**（A9）；
-//! - `next` 接力（含跨 ABI 的 `ctx_next`）传的也还是同一份 JSON。
+//! 载荷的**线上形态**是 `Dyn::new(ExternValue(json))`，与 JSON 事件边界保持一致：
+//! - typed 监听器与弱类型 JSON 监听器看到的是**同一份 JSON**；
+//! - `next` 接力传的也还是同一份 JSON。
 
 use cordis_core::{Args, BoxFuture, Config, Ctx, Dyn, Error, ExternValue, Level, Next, Ret};
 use serde::de::DeserializeOwned;

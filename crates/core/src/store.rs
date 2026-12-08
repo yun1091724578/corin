@@ -547,14 +547,14 @@ pub struct Store {
     /// 宿主管理的 Fail-Closed 调用拦截器链（ADR 0014 平面二）；未安装时一次原子读跳过。
     has_call_interceptors: AtomicBool,
     call_interceptors: Mutex<Vec<(u64, Arc<dyn crate::CallInterceptor>)>>,
-    /// 内核原生调用 Span ID 分配器（最高位固定为 1，与 T2 `dispatch_id` 空间隔离）。
+    /// 内核原生调用 Span ID 分配器（最高位固定为 1，单调递增）。
     next_native_call_id: AtomicU64,
     /// 生命周期三段等待预算（apply / drain / dispose；缺省全 `None`）。
     lifecycle_policy: Mutex<crate::fiber::LifecyclePolicy>,
     /// 活动中的关闭报告收集器（弱引用，报告返回后自动过期清理）。
     cleanup_collectors: Mutex<Vec<CleanupCollector>>,
     cleanup_error_sn: AtomicU64,
-    /// 因等待预算到期而被移交到后台继续收尾的清理任务台账（例如保活中的动态库排水）。
+    /// 因等待预算到期而被移交到后台继续收尾的清理任务台账。
     background_cleanups: Mutex<Vec<BackgroundCleanupEntry>>,
     background_cleanup_sn: AtomicU64,
     background_cleanup_notify: tokio::sync::Notify,
@@ -989,7 +989,7 @@ impl Store {
     /// 写出一个逐跳记录；未安装 sink 时只做一次原子读。
     ///
     /// **T1 插件可以调用本方法伪造记录**（编译进宿主的受信域，见 ADR 0009 §2.2）；
-    /// T2 无法经 ABI 触达。防伪造不在 0.1 的安全承诺内。
+    /// T3 子进程无法直接触达本方法。防伪造不在内核单层安全承诺内。
     ///
     /// sink 的 panic 会被截获并丢弃这一条记录，不会打穿宿主任务（与 log sink
     /// 同一处置：记录出口是宿主注入的第三方代码）。

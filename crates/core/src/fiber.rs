@@ -336,9 +336,9 @@ impl LifecyclePolicy {
 pub enum CleanupErrorKind {
     /// 原生 `Disposable` 恢复回调 panic 或被取消。
     DisposerPanic,
-    /// 宿主/载体登记的清理回调失败（例如 T2 `OP_CLEANUP` 返回错误）。
+    /// 宿主/载体登记的清理回调失败。
     HostCleanup,
-    /// 宿主/载体卸载通知失败（例如 T2 `OP_DISPOSE` 返回错误）。
+    /// 宿主/载体卸载通知失败。
     HostDispose,
     /// 生命周期内部清理任务异常或状态迁移 panic。
     InternalCleanup,
@@ -976,7 +976,7 @@ pub struct Fiber {
     error: Mutex<Option<Error>>,
     /// 清理/卸载阶段收集到的结构化错误（带单调序号用于并发收集器去重）。
     cleanup_errors: Mutex<Vec<(u64, CleanupError)>>,
-    /// 本子树是否启用了带等待预算的关闭路径（供宿主决定是否把同步 OP_CLEANUP / OP_DISPOSE 移交 blocking 池）。
+    /// 本子树是否启用了带等待预算的关闭路径（供宿主决定是否把同步清理回调移交 blocking 池）。
     budgeted_dispose: AtomicBool,
     /// 每次 `load()` 递增的装载代次，防止上一代失败后台清理误清下一代的 `committed` 视图。
     load_gen: AtomicU64,
@@ -1326,7 +1326,7 @@ impl Fiber {
 
     /// 记录一条结构化清理错误，并向覆盖本 fiber 的活动关闭报告收集器广播。
     ///
-    /// 宿主载体（如 T2 `OP_CLEANUP` / `OP_DISPOSE`）可通过本入口把清理失败汇总到
+    /// 宿主载体可通过本入口把清理失败汇总到
     /// [`Fiber::cleanup_errors`] 与 [`CloseReport::errors`] 中，避免只打日志而丢给调用方。
     pub fn record_cleanup_error(&self, kind: CleanupErrorKind, message: impl Into<String>) {
         let _ = self.record_cleanup_error_with_seq(kind, message);
@@ -1353,7 +1353,7 @@ impl Fiber {
         (seq, entry)
     }
 
-    /// 登记一条与本 fiber 关联的后台延后清理任务（例如排水超时后继续等待原生调用退出并保活动态库）。
+    /// 登记一条与本 fiber 关联的后台延后清理任务（例如排水超时后继续等待在途调用退出并清理外部资源）。
     pub fn defer_background_cleanup(&self) -> BackgroundCleanupGuard {
         let latest_timeout = self
             .cleanup_errors
@@ -1390,12 +1390,12 @@ impl Fiber {
         self.store.wait_background_cleanups_under(self.id).await;
     }
 
-    /// 标记本 fiber 正在按带等待预算的路径处置（供宿主把同步 `OP_CLEANUP`/`OP_DISPOSE` 移交阻塞池）。
+    /// 标记本 fiber 正在按带等待预算的路径处置（供宿主把同步清理回调移交阻塞池）。
     pub(crate) fn mark_budgeted_dispose(&self) {
         self.budgeted_dispose.store(true, Ordering::SeqCst);
     }
 
-    /// 宿主是否应把同步卸载/清理调用（`OP_CLEANUP`/`OP_DISPOSE`）移交 blocking 线程池以保证等待预算可触发。
+    /// 宿主是否应把同步卸载/清理调用移交 blocking 线程池以保证等待预算可触发。
     pub fn should_offload_dispose(&self) -> bool {
         if self.store.lifecycle_policy().dispose_timeout_ms.is_some()
             || self.budgeted_dispose.load(Ordering::SeqCst)
@@ -4024,11 +4024,11 @@ impl Fiber {
     ///
     /// - `timeout` 为 `Some(d)` 时优先使用本次调用的等待预算；为 `None` 时回退到
     ///   [`LifecyclePolicy::dispose_timeout_ms`]（同样为 `None` 表示不设上限）；
-    /// - 汇总本 fiber 及其全部后代子树上的清理错误（原生 disposer panic、宿主
-    ///   `OP_CLEANUP` / `OP_DISPOSE` 失败、内部清理异常与超时）；若此前已由无报告的
+    /// - 汇总本 fiber 及其全部后代子树上的清理错误（原生 disposer panic、宿主/载体
+    ///   清理回调失败、内部清理异常与超时）；若此前已由无报告的
     ///   [`Fiber::dispose`] 完成处置，再次调用仅能返回本 fiber 自身记录到的清理错误；
     /// - 等待超时时立刻返回 [`CloseStatus::TimedOut`]（`still_running == true`），
-    ///   共享清理任务与后台延后清理任务仍继续运行，不破坏同进程动态库与在途调用保活；
+    ///   共享清理任务与后台延后清理任务仍继续运行，避免在途调用尚未退出前过早释放关联资源；
     /// - 在受管后台任务内部重入调用时返回 [`CloseStatus::Deferred`]（`still_running == true`）。
     pub fn dispose_with_report(
         self: &Arc<Self>,

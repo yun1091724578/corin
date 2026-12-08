@@ -2,7 +2,7 @@
 //!
 //! Designed for single-host multi-session concurrent AI Agents running on top
 //! of `rust-cordis`:
-//! - Coexisting T2 plugin versions register under distinct service keys
+//! - Coexisting T3/T1 plugin versions register under distinct service keys
 //!   (e.g. `solver.v1@1`, `solver.v2@1`) instead of overwriting a live label;
 //! - Each session pins to one version on first acquire so multi-turn agent
 //!   runs never drift mid-conversation;

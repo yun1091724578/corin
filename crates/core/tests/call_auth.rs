@@ -354,3 +354,93 @@ async fn c_sec_1_composable_auth_disposed_get_and_version_zero_check() {
 
     app.close().await;
 }
+
+#[tokio::test]
+async fn method_allow_list_enforces_host_bound_identity_and_declared_injects() {
+    use cordis_core::{
+        method_allow_list_for, set_method_allow_list_for, with_optional_inject, MethodAllowList,
+    };
+
+    let app = App::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let stream_calls = Arc::new(AtomicUsize::new(0));
+    app.root
+        .provide_iface(
+            "kv",
+            Arc::new(CountingIface {
+                calls: calls.clone(),
+                stream_calls: stream_calls.clone(),
+            }),
+        )
+        .expect("provide kv");
+
+    let reader_plugin = with_optional_inject(
+        plugin_fn("reader-plugin", Inject::of(&["kv"]), |_ctx, _| {
+            Box::pin(async { Ok(()) })
+        }),
+        vec!["metrics".into()],
+    );
+
+    let policy = MethodAllowList::new()
+        .allow_row_method("row-reader", "kv", "read")
+        .allow_plugin_declared_injects(reader_plugin.as_ref());
+    set_method_allow_list_for(&app, Some(policy.clone()));
+    assert_eq!(method_allow_list_for(&app.root), Some(policy.clone()));
+
+    // 插件通过公开 Store::set_extension::<MethodAllowList> 写入不得污染或伪造回读槽位。
+    app.root.store.set_extension(MethodAllowList::deny_all());
+    assert_eq!(method_allow_list_for(&app.root), Some(policy));
+
+    let row_fiber = app.store.plugin_with_host_label(
+        &app.root,
+        plugin_fn("untrusted-name", Inject::of(&["kv"]), |_ctx, _| {
+            Box::pin(async { Ok(()) })
+        }),
+        Config::Null,
+        Inject::of(&["kv"]),
+        &[],
+        Some("row-reader"),
+    );
+    row_fiber.settle().await;
+    let row_ctx = row_fiber.ctx();
+
+    // row-reader 仅放行 read，拒绝 write。
+    assert_eq!(
+        row_ctx
+            .call_iface("kv", 1, "read", Config::Null)
+            .await
+            .unwrap()["method"],
+        "read"
+    );
+    let denied = row_ctx
+        .call_iface("kv", 1, "write", Config::Null)
+        .await
+        .expect_err("write must be denied");
+    assert!(denied.downcast_ref::<MethodUnauthorized>().is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // allow_plugin_declared_injects 放行 reader-plugin 调用其声明的 kv。
+    let plugin_fiber = app.plugin(reader_plugin, Config::Null).await.unwrap();
+    let plugin_ctx = plugin_fiber.ctx();
+    assert_eq!(
+        plugin_ctx
+            .call_iface("kv", 1, "write", Config::Null)
+            .await
+            .unwrap()["method"],
+        "write"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    // UID_DISPOSED 上下文即使 root 也必须被拒绝。
+    row_fiber.dispose().await;
+    let disposed_err = MethodAllowList::new()
+        .check(&row_ctx.caller_identity(), "kv", "read")
+        .expect_err("UID_DISPOSED must fail closed");
+    assert!(disposed_err.contains("UID_DISPOSED"));
+
+    // 清除策略后恢复默认放行。
+    set_method_allow_list_for(&app, None);
+    assert!(method_allow_list_for(&app.root).is_none());
+
+    app.close().await;
+}

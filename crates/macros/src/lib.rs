@@ -47,9 +47,9 @@ fn finish(result: syn::Result<proc_macro2::TokenStream>) -> TokenStream {
 ///
 /// 生成的伴生类型是 `<Trait>Service`，它的四个公开面：
 /// - `NAME` / `MAJOR` / `KEY`（`KEY = "<name>@<major>"`，§6.6 路线 1）；
-/// - `of(ctx) -> Result<Arc<dyn Trait>, ResolveError>`：typed 访问器（**T1 专用**）；
+/// - `local_direct(ctx) -> Result<Arc<dyn Trait>, ResolveError>`：显式同进程 typed 直调旁路（**T1 专用**）；
 /// - `provide(ctx, Arc<T>)`：注册（typed 面 + JSON 面指向同一份实现）；
-/// - `adapter(Arc<dyn Trait>)`：JSON 面适配器（T2/T3 调用者用）。
+/// - `adapter(Arc<dyn Trait>)`：JSON 面适配器（`<Trait>Client` 与 T3 载体统一走它）。
 ///
 /// **写死的规则**：
 /// - 方法必须是 `async fn`、接收者必须是 `&self`、不能有泛型/`impl Trait` 参数（否则不是
@@ -140,7 +140,7 @@ pub fn events(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// **参数**（都可省略）：
 /// - `name = "…"`：显示名（默认 = 类型名）；`key = "…"`：注册表身份键（默认 = 显示名）；
-/// - `version = "…"`：可选诊断/身份元数据；不是 ABI 版本，不参与 ABI 匹配；
+/// - `version = "…"`：可选诊断/身份元数据；不参与服务 key 的 major 匹配；
 /// - `inject(a, "b@1")`：依赖声明。裸标识符当**字符串**用（`inject(tools)` = `"tools"`）；
 ///   要命名空间就写字面量（`inject("tools@1")`）——宏不替你猜 major；
 /// - `provision(a, "b@1")`、`volatile("cache.dir", data)`：同一套字面规则；

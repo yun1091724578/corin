@@ -1,8 +1,8 @@
 //! 流（ADR 0001 §5）：窗口 / 背压 / close / fail / drop / 单件流。
 //!
-//! 这一层**没有 ABI、没有宿主**：`StreamSink` / `AsyncStream` 是"一次调用产出多块"
-//! 的唯一设施——T1 插件直接用它的异步一半（`send().await` 自己等窗口，零 ABI 成本），
-//! 宿主侧的 T2 流建在它的非阻塞一半（`push`）上。
+//! 这一层与载体解耦：`StreamSink` / `AsyncStream` 是"一次调用产出多块"
+//! 的唯一设施——异步提供者用它的异步一半（`send().await` 自己等窗口），
+//! 非阻塞适配器建在它的非阻塞一半（`push` + `StreamObserver`）上。
 //!
 //! 语义契约（本文件逐条钉死）：
 //! - **窗口**：缓冲里最多 [`STREAM_WINDOW`] 块；窗口满了再推 ⇒ [`PushOutcome::Pending`]

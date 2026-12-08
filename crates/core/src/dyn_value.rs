@@ -58,7 +58,7 @@ pub fn panic_message(payload: &(dyn Any + Send)) -> String {
 /// # 服务值的 JSON 面（M6）
 /// 服务值除了被 downcast，还可以带一个**按方法名调用的面孔**（[`Dyn::with_adapter`]）：
 /// T1 typed 服务的注册值就是"typed 面 + JSON 面"的组合，两条通道因此指向同一个实现
-/// （D2 的 T1/T2 规则，见 [`crate::Iface`]）。判据只有 [`Dyn::adapter`] 一个。
+/// （见 [`crate::Iface`]）。判据只有 [`Dyn::adapter`] 一个。
 #[derive(Clone)]
 pub struct Dyn(Arc<dyn Any + Send + Sync>, Option<Arc<dyn ExternService>>);
 
@@ -78,17 +78,16 @@ impl Dyn {
     /// 给这个服务值挂上 **JSON 面**（M6）：一个按方法名调用的适配器。
     ///
     /// 于是同一个注册值既能被 T1 用 `ctx.iface::<dyn T>(key)` 类型化地拿回来，
-    /// 又能被 T2/T3 用 `ctx.call_iface(key, …)` 调到——**同一份实现**。
+    /// 又能被统一调用管线与 T3 用 `ctx.call_iface(key, …)` 调到——**同一份实现**。
     pub fn with_adapter(self, adapter: Arc<dyn ExternService>) -> Self {
         Self(self.0, Some(adapter))
     }
 
     /// 「能被按方法名调用吗」的**唯一判据**：显式挂上的适配器，或值本身就是
-    /// [`IfaceRef`]（T2 提供者注册服务接口用的那条既有通道）。
+    /// [`IfaceRef`]（外部载体通过 `provide_iface` 注册服务接口用的通道）。
     ///
     /// 把两条通道收在这里，是因为"什么算可调用接口"必须只有一个答案——
-    /// 否则同一个服务会随读取入口时而可调、时而不可调（读取语义的统一口径同
-    /// `host::encode_service`）。
+    /// 否则同一个服务会随读取入口时而可调、时而不可调。
     pub fn adapter(&self) -> Option<Arc<dyn ExternService>> {
         match &self.1 {
             Some(adapter) => Some(adapter.clone()),
@@ -116,10 +115,10 @@ impl std::fmt::Debug for Dyn {
     }
 }
 
-/// 跨 ABI 边界的服务值：JSON 表示。
+/// 跨载体边界的服务值：JSON 表示。
 ///
-/// Rust 进程内插件之间可以直接传 `Arc<T>`（零拷贝、类型安全）；一旦越过 C ABI，
-/// 类型标识本身就不可能稳定，所以**跨 ABI 的服务值一律降级为 JSON**。
+/// 同进程插件之间可以直接传 `Arc<T>`（零拷贝、类型安全）；一旦跨出进程或载体边界，
+/// Rust 类型标识不再稳定，因此**跨边界的值一律以 JSON 表示**。
 /// 这个类型就是那条边界线的显式标记。
 #[derive(Clone, Debug)]
 pub struct ExternValue(pub Config);
@@ -132,10 +131,10 @@ pub struct ExternValue(pub Config);
 /// cordis 文档里那句"其他插件通过 key 查找服务，而非导入具体实现"要落地，
 /// 就必须有一条"按方法名调用"的通道。
 ///
-/// # 为什么是 trait 而不是 vtable
-/// 内核**不知道 C ABI 的存在**。它只知道三件事：这个服务叫什么、接口版本是多少、
-/// 能不能按方法名调用。路由到具体插件、JSON 编解码、跨边界错误映射，
-/// 全部是载体层（`cordis-host`）的事。于是换载体（WASM/进程外）不动内核。
+/// # 为什么是 trait 而不是具体载体协议
+/// 内核不感知具体传输载体。它只知道三件事：这个服务叫什么、接口版本是多少、
+/// 能不能按方法名调用。跨进程路由、JSON 编解码与传输错误映射全部由外部载体层
+/// （例如 `rust-cordis-process`）实现，于是换载体（子进程/WASM）不动内核。
 ///
 /// # 版本协商规则
 /// **请求版本 ≤ 提供版本即兼容**（接口只能追加方法，不能改已有方法的语义）。
@@ -166,11 +165,8 @@ pub trait ExternService: Send + Sync + 'static {
     fn is_method_stream(&self, _method: &str) -> bool {
         self.is_async_stream()
     }
-    /// 该 T1 原生服务是否希望由内核在 `call_iface` / `call_iface_stream` 结算时
-    /// 写入 [`crate::TraceRecord`]（默认 `false`，保持 ADR 0009 §2.2 既有口径不变）。
-    ///
-    /// T2 宿主桥接（`PluginIface`）由宿主在 `call_inbound` 自行记账，保持默认 `false`。
-    /// T1 原生关键服务（如 LLM Provider）覆写返回 `true` 即可获得完整的 T1 逐跳可观测性。
+    /// 该服务是否由内核在 `call_iface` / `call_iface_stream` 结算时
+    /// 写入 [`crate::TraceRecord`]（默认 `false`；`#[cordis::service]` 与 `ProcessService` 默认覆写为 `true`）。
     fn trace_native_calls(&self) -> bool {
         false
     }
@@ -178,8 +174,7 @@ pub trait ExternService: Send + Sync + 'static {
     ///
     /// T1 原生服务（含手写与宏生成）与 T3 `ProcessService` 均由内核在
     /// `Fiber::unload` 执行 `dispose_effects` 之前等待在途调用排空；
-    /// 仅当外部载体（如 T2 `PluginIface`）在自身 `dispose_effects` 内
-    /// 独占管理并中止挂起派发时，才覆写为 `false` 以避免与卸载排水互相等待。
+    /// 若自定义外部载体在自身 `dispose_effects` 内独占管理并中止挂起派发，可覆写为 `false`。
     fn track_in_flight_calls(&self) -> bool {
         true
     }
@@ -194,7 +189,7 @@ pub trait ExternService: Send + Sync + 'static {
     ///
     /// `ctx` 是本次调用的正交控制面上下文（[`crate::CallContext`]），收敛了：
     /// - `ctx.caller_meta()`：调用点上的合并元数据 `d(k) ⊕ ι(k)`（M3，论文 §6.3）；
-    /// - `ctx.cancel()`：跨 T1/T2 统一的协作取消令牌（显式取消 / 调用方或提供方卸载 / Future 丢弃）；
+    /// - `ctx.cancel()`：跨 T1/T3 统一的协作取消令牌（显式取消 / 调用方或提供方卸载 / Future 丢弃）；
     /// - `ctx.caller()` / `ctx.correlation_id()`：宿主绑定的调用方身份与关联标识。
     ///
     /// **内核只传递它，策略留给提供者**——访问控制、审计、取消响应与按调用方切换行为都在这层之上。
@@ -208,8 +203,7 @@ pub trait ExternService: Send + Sync + 'static {
     /// 按**流**调用一个方法（ADR 0001 §5）：提供者把结果逐块推给 `sink`。
     ///
     /// 默认实现 = **长度 1 的流**：拿 [`ExternService::call`] 的返回值推一块然后收尾。
-    /// 于是"不写流式代码的提供者"也能被流式调用——调用方不需要在两类提供者之间分叉，
-    /// 跨 ABI 的提供者更是零成本（宿主那边同样只补了一件值）。
+    /// 于是"不写流式代码的提供者"也能被流式调用——调用方不需要在两类提供者之间分叉。
     fn call_stream(
         &self,
         ctx: crate::CallContext,

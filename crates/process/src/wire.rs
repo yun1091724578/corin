@@ -35,8 +35,8 @@ impl Default for WireErrorCodes {
     }
 }
 
-/// Serializable mirror of `cordis_core::CallerIdentity` carried explicitly across the process
-/// boundary (T2 ABI does not carry caller identity; T3 wire envelopes do).
+/// Serializable mirror of `cordis_core::CallerIdentity` carried explicitly across the T3 process
+/// boundary in wire envelopes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireCallerIdentity {
     pub fiber_uid: u64,

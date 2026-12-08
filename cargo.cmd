@@ -7,7 +7,7 @@ rem
 rem Usage:
 rem   cargo.cmd test --workspace --offline
 rem   cargo.cmd fetch
-rem   cargo.cmd run -p demo
+rem   cargo.cmd run -p modular-service-host
 setlocal
 if not defined CARGO_HOME set "CARGO_HOME=E:\cordis-cache\cargo-home"
 if not exist "%CARGO_HOME%" mkdir "%CARGO_HOME%"

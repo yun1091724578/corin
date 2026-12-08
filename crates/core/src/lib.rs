@@ -9,7 +9,7 @@
 //!    `CancelToken` / `ErrorPayload` / `TraceSink` 统一治理管线。
 //! 2. **高级能力**：五种事件调度（`emit` / `parallel` / `serial` / `bail` / `waterfall`）、
 //!    `intercept` / `declare` 冒泡链与 `volatile` 热配置推送。
-//! 3. **宿主内部扩展点**：`hook_get` / `hook_set` / `hook_listener` 与外部载体（T2/T3）接入点。
+//! 3. **宿主内部扩展点**：`hook_get` / `hook_set` / `hook_listener` 与外部载体（T3）接入点。
 
 #![forbid(unsafe_code)]
 
@@ -23,6 +23,7 @@ mod fiber;
 mod hook_scope;
 mod iface;
 mod interceptor;
+mod policy;
 mod scope;
 mod store;
 mod stream;
@@ -48,6 +49,10 @@ pub use fiber::{
 pub use hook_scope::{ScopeAnchor, ScopePredicate};
 pub use iface::Iface;
 pub use interceptor::{CallInterceptor, CallInvocation, CallOutcomeDetail, InterceptDecision};
+pub use policy::{
+    lifecycle_policy_for, method_allow_list_for, set_lifecycle_policy_for,
+    set_method_allow_list_for, MethodAllowList,
+};
 pub use scope::Scope;
 pub use store::{
     unique_key, with_optional_inject, with_provision, CallAuthHook, Check, FnPlugin, GetHook, Impl,

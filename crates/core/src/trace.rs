@@ -42,7 +42,7 @@ pub struct TraceRecord {
     pub callee_plugin: Box<str>,
     /// 关联标识（如多会话并发下的 `session_id` / `run_id`，ADR 0009 §2.2）；未绑定时为 `None`。
     pub correlation_id: Option<Arc<str>>,
-    /// 实现方变体的内容哈希或版本指纹（如 T2 动态库 / T3 worker 二进制的 64 位 SHA-256，或 T1 自定义指纹）；未提供时为 `None`。
+    /// 实现方变体的内容哈希或版本指纹（如 T3 worker 二进制的 64 位 SHA-256，或 T1 自定义指纹）；未提供时为 `None`。
     pub variant_sha256: Option<Arc<str>>,
     pub elapsed: Duration,
     pub outcome: Outcome,

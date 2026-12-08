@@ -18,9 +18,9 @@ use std::sync::Arc;
 ///    而不是伪装成"没声明 inject"；
 /// 3. **同一份引用**：取回的是 `Arc<T>` 本身的克隆，不加层（G6 的"双重 `Arc`"）。
 ///
-/// JSON 面（T2/T3 调用者按方法名调用）挂在**同一个注册值**上，见
+/// JSON 面（统一调用管线与 T3 调用者按方法名调用）挂在**同一个注册值**上，见
 /// [`Dyn::with_adapter`](crate::Dyn::with_adapter)——两条通道因此指向同一个对象
-/// （D2 的 T1/T2 规则：一个 key 在实现域内只有一个实现）。
+/// （一个 key 在实现域内只有一个实现）。
 pub struct Iface<T: ?Sized + Send + Sync + 'static>(pub Arc<T>);
 
 // 手写 `Clone`：`#[derive(Clone)]` 会给 `T: ?Sized` 加上 `T: Clone` 约束，

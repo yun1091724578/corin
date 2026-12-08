@@ -1,35 +1,11 @@
-//! 公开 API / 状态码 / 载荷清单（阶段 0 A2）。
+//! 公开 API 受控清单。
 //!
 //! 生成策略：
-//! - `crates/abi/src/lib.rs` 的**顶层** `pub const` 与 `pub struct` 字段自动扫描；
-//! - 宿主/核心/SDK 公开入口与载荷格式是受控清单——每项带一个源码 marker，
+//! - 核心 / 宏 / SDK / T3 进程载体的受控公开入口每项带一个源码 marker，
 //!   `--check` 验证 marker **恰好命中一次**；新增/删除公开面必须同步本清单。
-//!
-//! 这样既不依赖 rustdoc JSON / nightly，也能让 ABI 常量与字段的漂移变成红灯。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-
-const ABI_SOURCE: &str = "crates/abi/src/lib.rs";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Constant {
-    name: String,
-    ty: String,
-    value: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct StructDef {
-    name: String,
-    fields: Vec<Field>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Field {
-    name: String,
-    ty: String,
-}
 
 struct PublicItem {
     item: &'static str,
@@ -38,15 +14,7 @@ struct PublicItem {
     marker: &'static str,
 }
 
-struct Payload {
-    entry: &'static str,
-    request: &'static str,
-    response: &'static str,
-    source: &'static str,
-    marker: &'static str,
-}
-
-/// 受控的宿主 / 核心 / SDK 公开入口（覆盖 SDK / CLI 实际消费面，不是所有 `pub`）。
+/// 受控的核心 / 宏 / T3 进程载体公开入口（覆盖实际消费面，不是所有 `pub`）。
 const PUBLIC_ITEMS: &[PublicItem] = &[
     PublicItem {
         item: "App",
@@ -621,7 +589,7 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
     PublicItem {
         item: "ErrorPayload",
         kind: "struct",
-        source: "crates/abi/src/error.rs",
+        source: "crates/core/src/error.rs",
         marker: "pub struct ErrorPayload",
     },
     PublicItem {
@@ -677,72 +645,6 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         kind: "fn",
         source: "crates/core/src/fiber.rs",
         marker: "pub fn pending_injects(&self) -> Vec<PendingInject>",
-    },
-    PublicItem {
-        item: "build_plugin_with_schema",
-        kind: "fn",
-        source: "crates/abi/src/sdk.rs",
-        marker: "pub fn build_plugin_with_schema<",
-    },
-    PublicItem {
-        item: "build_plugin_with_capabilities",
-        kind: "fn",
-        source: "crates/abi/src/sdk.rs",
-        marker: "pub fn build_plugin_with_capabilities<",
-    },
-    PublicItem {
-        item: "Ctx::on_cancel",
-        kind: "fn",
-        source: "crates/abi/src/sdk.rs",
-        marker: "pub fn on_cancel<",
-    },
-    PublicItem {
-        item: "Ctx::call_iface_abortable",
-        kind: "fn",
-        source: "crates/abi/src/sdk.rs",
-        marker: "pub fn call_iface_abortable<",
-    },
-    PublicItem {
-        item: "Ctx::call_iface_detailed_abortable",
-        kind: "fn",
-        source: "crates/abi/src/sdk.rs",
-        marker: "pub fn call_iface_detailed_abortable<",
-    },
-    PublicItem {
-        item: "Ctx::require_detailed",
-        kind: "fn",
-        source: "crates/abi/src/sdk.rs",
-        marker: "pub fn require_detailed(",
-    },
-    PublicItem {
-        item: "Ctx::set_detailed",
-        kind: "fn",
-        source: "crates/abi/src/sdk.rs",
-        marker: "pub fn set_detailed(",
-    },
-    PublicItem {
-        item: "Ctx::call_iface_detailed",
-        kind: "fn",
-        source: "crates/abi/src/sdk.rs",
-        marker: "pub fn call_iface_detailed<",
-    },
-    PublicItem {
-        item: "Ctx::dispatch_detailed",
-        kind: "fn",
-        source: "crates/abi/src/sdk.rs",
-        marker: "pub fn dispatch_detailed<",
-    },
-    PublicItem {
-        item: "Ctx::next_detailed",
-        kind: "fn",
-        source: "crates/abi/src/sdk.rs",
-        marker: "pub fn next_detailed<",
-    },
-    PublicItem {
-        item: "Ctx::stream_fail_payload",
-        kind: "fn",
-        source: "crates/abi/src/sdk.rs",
-        marker: "pub fn stream_fail_payload(",
     },
     PublicItem {
         item: "STREAM_WINDOW",
@@ -817,598 +719,46 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         marker: "pub fn link_all<'a>(",
     },
     PublicItem {
-        item: "host_api",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn host_api",
-    },
-    PublicItem {
-        item: "call_plugin_detailed",
-        kind: "unsafe fn",
-        source: "crates/host/src/ffi_buf.rs",
-        marker: "pub unsafe fn call_plugin_detailed(",
-    },
-    PublicItem {
-        item: "DERIVED_HANDLE_TAG",
-        kind: "const",
-        source: "crates/host/src/lib.rs",
-        marker: "pub const DERIVED_HANDLE_TAG",
-    },
-    PublicItem {
-        item: "apply_via",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn apply_via(",
-    },
-    PublicItem {
-        item: "apply_via_with_keepalive",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn apply_via_with_keepalive(",
-    },
-    PublicItem {
-        item: "apply_via_with_error_format",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn apply_via_with_error_format(",
-    },
-    PublicItem {
-        item: "apply_via_with_keepalive_and_error_format",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn apply_via_with_keepalive_and_error_format(",
-    },
-    PublicItem {
-        item: "set_plugin_source",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn set_plugin_source(",
-    },
-    PublicItem {
-        item: "set_plugin_source_for",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn set_plugin_source_for(",
-    },
-    PublicItem {
-        item: "set_native_registry_for",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn set_native_registry_for(",
-    },
-    PublicItem {
-        item: "set_dispatch_policy",
-        kind: "fn",
-        source: "crates/host/src/policy.rs",
-        marker: "pub fn set_dispatch_policy(",
-    },
-    PublicItem {
-        item: "set_dispatch_policy_for",
-        kind: "fn",
-        source: "crates/host/src/policy.rs",
-        marker: "pub fn set_dispatch_policy_for",
-    },
-    PublicItem {
-        item: "set_host_limits_for",
-        kind: "fn",
-        source: "crates/host/src/policy.rs",
-        marker: "pub fn set_host_limits_for",
-    },
-    PublicItem {
-        item: "set_default_host_limits",
-        kind: "fn",
-        source: "crates/host/src/policy.rs",
-        marker: "pub fn set_default_host_limits",
-    },
-    PublicItem {
         item: "set_lifecycle_policy_for",
         kind: "fn",
-        source: "crates/host/src/policy.rs",
+        source: "crates/core/src/policy.rs",
         marker: "pub fn set_lifecycle_policy_for(",
     },
     PublicItem {
         item: "lifecycle_policy_for",
         kind: "fn",
-        source: "crates/host/src/policy.rs",
+        source: "crates/core/src/policy.rs",
         marker: "pub fn lifecycle_policy_for(",
-    },
-    PublicItem {
-        item: "RowStartup",
-        kind: "enum",
-        source: "crates/host/src/policy.rs",
-        marker: "pub enum RowStartup",
-    },
-    PublicItem {
-        item: "FailureCategory",
-        kind: "enum",
-        source: "crates/host/src/policy.rs",
-        marker: "pub enum FailureCategory",
-    },
-    PublicItem {
-        item: "FailureDisposition",
-        kind: "enum",
-        source: "crates/host/src/policy.rs",
-        marker: "pub enum FailureDisposition",
-    },
-    PublicItem {
-        item: "StartupPolicy",
-        kind: "struct",
-        source: "crates/host/src/policy.rs",
-        marker: "pub struct StartupPolicy",
-    },
-    PublicItem {
-        item: "set_startup_policy_for",
-        kind: "fn",
-        source: "crates/host/src/policy.rs",
-        marker: "pub fn set_startup_policy_for(",
-    },
-    PublicItem {
-        item: "startup_policy_for",
-        kind: "fn",
-        source: "crates/host/src/policy.rs",
-        marker: "pub fn startup_policy_for(",
     },
     PublicItem {
         item: "MethodAllowList",
         kind: "struct",
-        source: "crates/host/src/policy.rs",
+        source: "crates/core/src/policy.rs",
         marker: "pub struct MethodAllowList",
     },
     PublicItem {
         item: "MethodAllowList::allow_row_declared_injects",
         kind: "fn",
-        source: "crates/host/src/policy.rs",
+        source: "crates/core/src/policy.rs",
         marker: "pub fn allow_row_declared_injects(",
-    },
-    PublicItem {
-        item: "MethodAllowList::allow_row_capabilities",
-        kind: "fn",
-        source: "crates/host/src/policy.rs",
-        marker: "pub fn allow_row_capabilities(",
     },
     PublicItem {
         item: "MethodAllowList::allow_plugin_declared_injects",
         kind: "fn",
-        source: "crates/host/src/policy.rs",
+        source: "crates/core/src/policy.rs",
         marker: "pub fn allow_plugin_declared_injects(",
     },
     PublicItem {
         item: "set_method_allow_list_for",
         kind: "fn",
-        source: "crates/host/src/policy.rs",
+        source: "crates/core/src/policy.rs",
         marker: "pub fn set_method_allow_list_for(",
     },
     PublicItem {
         item: "method_allow_list_for",
         kind: "fn",
-        source: "crates/host/src/policy.rs",
+        source: "crates/core/src/policy.rs",
         marker: "pub fn method_allow_list_for(",
-    },
-    PublicItem {
-        item: "open_verified",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn open_verified(",
-    },
-    PublicItem {
-        item: "open_staged_verified",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn open_staged_verified(",
-    },
-    PublicItem {
-        item: "PluginSourcePolicy",
-        kind: "struct",
-        source: "crates/host/src/source.rs",
-        marker: "pub struct PluginSourcePolicy",
-    },
-    PublicItem {
-        item: "PluginManifest",
-        kind: "struct",
-        source: "crates/host/src/source.rs",
-        marker: "pub struct PluginManifest",
-    },
-    PublicItem {
-        item: "AllowedPlugin",
-        kind: "struct",
-        source: "crates/host/src/source.rs",
-        marker: "pub struct AllowedPlugin",
-    },
-    PublicItem {
-        item: "VerifiedPluginSource",
-        kind: "struct",
-        source: "crates/host/src/source.rs",
-        marker: "pub struct VerifiedPluginSource",
-    },
-    PublicItem {
-        item: "SourceAdmission",
-        kind: "struct",
-        source: "crates/host/src/source.rs",
-        marker: "pub struct SourceAdmission",
-    },
-    PublicItem {
-        item: "SourceAdmission::strict",
-        kind: "fn",
-        source: "crates/host/src/source.rs",
-        marker: "pub fn strict(policy: impl Into<Arc<PluginSourcePolicy>>) -> Self",
-    },
-    PublicItem {
-        item: "PluginSourcePolicy::verify",
-        kind: "fn",
-        source: "crates/host/src/source.rs",
-        marker: "pub fn verify(&self",
-    },
-    PublicItem {
-        item: "set_active_policy",
-        kind: "fn",
-        source: "crates/host/src/source.rs",
-        marker: "pub fn set_active_policy",
-    },
-    PublicItem {
-        item: "active_policy",
-        kind: "fn",
-        source: "crates/host/src/source.rs",
-        marker: "pub fn active_policy",
-    },
-    PublicItem {
-        item: "set_allow_unverified",
-        kind: "fn",
-        source: "crates/host/src/source.rs",
-        marker: "pub fn set_allow_unverified",
-    },
-    PublicItem {
-        item: "allow_unverified",
-        kind: "fn",
-        source: "crates/host/src/source.rs",
-        marker: "pub fn allow_unverified",
-    },
-    PublicItem {
-        item: "admission",
-        kind: "fn",
-        source: "crates/host/src/source.rs",
-        marker: "pub fn admission(",
-    },
-    PublicItem {
-        item: "admission_mode",
-        kind: "fn",
-        source: "crates/host/src/source.rs",
-        marker: "pub fn admission_mode",
-    },
-    PublicItem {
-        item: "read_manifest",
-        kind: "fn",
-        source: "crates/host/src/source.rs",
-        marker: "pub fn read_manifest",
-    },
-    PublicItem {
-        item: "sha256_bytes",
-        kind: "fn",
-        source: "crates/host/src/source.rs",
-        marker: "pub fn sha256_bytes(",
-    },
-    PublicItem {
-        item: "sha256_file",
-        kind: "fn",
-        source: "crates/host/src/source.rs",
-        marker: "pub fn sha256_file(",
-    },
-    PublicItem {
-        item: "mounted_sources",
-        kind: "fn",
-        source: "crates/host/src/loader.rs",
-        marker: "pub fn mounted_sources",
-    },
-    PublicItem {
-        item: "DispatchPolicy",
-        kind: "struct",
-        source: "crates/host/src/policy.rs",
-        marker: "pub struct DispatchPolicy",
-    },
-    PublicItem {
-        item: "DispatchPolicy::new",
-        kind: "fn",
-        source: "crates/host/src/policy.rs",
-        marker: "pub fn new(timeout_ms: Option<u64>, outbound_timeout_ms: Option<u64>) -> Self",
-    },
-    PublicItem {
-        item: "HostLimits",
-        kind: "struct",
-        source: "crates/host/src/policy.rs",
-        marker: "pub struct HostLimits",
-    },
-    PublicItem {
-        item: "HostLimits::new",
-        kind: "fn",
-        source: "crates/host/src/policy.rs",
-        marker: "pub fn new(\n        max_instances_per_app: usize,",
-    },
-    PublicItem {
-        item: "streams_len",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn streams_len",
-    },
-    PublicItem {
-        item: "pending_len",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn pending_len",
-    },
-    PublicItem {
-        item: "waterfall_len",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn waterfall_len",
-    },
-    PublicItem {
-        item: "dispatches_len",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn dispatches_len",
-    },
-    PublicItem {
-        item: "stage_plugin",
-        kind: "fn",
-        source: "crates/host/src/staging.rs",
-        marker: "pub fn stage_plugin",
-    },
-    PublicItem {
-        item: "staged_leaked",
-        kind: "fn",
-        source: "crates/host/src/staging.rs",
-        marker: "pub fn staged_leaked",
-    },
-    PublicItem {
-        item: "StagedFile",
-        kind: "struct",
-        source: "crates/host/src/staging.rs",
-        marker: "pub struct StagedFile",
-    },
-    PublicItem {
-        item: "LoadedPlugin",
-        kind: "struct",
-        source: "crates/host/src/lib.rs",
-        marker: "pub struct LoadedPlugin",
-    },
-    PublicItem {
-        item: "probe_capabilities",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn probe_capabilities(",
-    },
-    PublicItem {
-        item: "probe_capabilities_in",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn probe_capabilities_in(",
-    },
-    PublicItem {
-        item: "Capabilities",
-        kind: "struct",
-        source: "crates/host/src/lib.rs",
-        marker: "pub struct Capabilities",
-    },
-    PublicItem {
-        item: "Capabilities::schema",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "/// 插件自述的配置 schema（合法 JSON 对象时返回原文）。",
-    },
-    PublicItem {
-        item: "Capabilities::optional_inject",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "/// 插件自述的静态可选依赖（不阻塞挂载，也不参与声明级环检测）。",
-    },
-    PublicItem {
-        item: "Capabilities::origin",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "pub fn origin(&self) -> &'static str",
-    },
-    PublicItem {
-        item: "LoadedPlugin::optional_inject",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "/// 插件声明的静态可选依赖（经 `OP_CAPABILITIES` 预挂载读取；旧插件 ⇒ 空）。",
-    },
-    PublicItem {
-        item: "LoadedPlugin::version",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "/// 插件自述的诊断版本（经 `OP_CAPABILITIES` 读取；旧插件 ⇒ `None`）。",
-    },
-    PublicItem {
-        item: "LoadedPlugin::schema",
-        kind: "fn",
-        source: "crates/host/src/lib.rs",
-        marker: "/// 插件自述的配置 schema（合法 JSON 对象；未声明/非法 ⇒ `None`）。",
-    },
-    PublicItem {
-        item: "PendingRow",
-        kind: "struct",
-        source: "crates/host/src/loader.rs",
-        marker: "pub struct PendingRow",
-    },
-    PublicItem {
-        item: "LoaderState::pending_report",
-        kind: "fn",
-        source: "crates/host/src/loader.rs",
-        marker: "pub fn pending_report(&self) -> Vec<PendingRow>",
-    },
-    PublicItem {
-        item: "LoadFailure",
-        kind: "struct",
-        source: "crates/host/src/source/plugin_source.rs",
-        marker: "pub struct LoadFailure",
-    },
-    PublicItem {
-        item: "FailedRow",
-        kind: "struct",
-        source: "crates/host/src/loader.rs",
-        marker: "pub struct FailedRow",
-    },
-    PublicItem {
-        item: "PendingUpstreamFailure",
-        kind: "struct",
-        source: "crates/host/src/loader.rs",
-        marker: "pub struct PendingUpstreamFailure",
-    },
-    PublicItem {
-        item: "CorrelatedPendingInject",
-        kind: "struct",
-        source: "crates/host/src/loader.rs",
-        marker: "pub struct CorrelatedPendingInject",
-    },
-    PublicItem {
-        item: "CorrelatedPendingRow",
-        kind: "struct",
-        source: "crates/host/src/loader.rs",
-        marker: "pub struct CorrelatedPendingRow",
-    },
-    PublicItem {
-        item: "LoaderState::failed_rows",
-        kind: "fn",
-        source: "crates/host/src/loader.rs",
-        marker: "pub fn failed_rows(&self) -> Vec<FailedRow>",
-    },
-    PublicItem {
-        item: "LoaderState::degraded_rows",
-        kind: "fn",
-        source: "crates/host/src/loader.rs",
-        marker: "pub fn degraded_rows(&self) -> Vec<FailedRow>",
-    },
-    PublicItem {
-        item: "LoaderState::persisted_state_errors",
-        kind: "fn",
-        source: "crates/host/src/loader.rs",
-        marker: "pub fn persisted_state_errors(&self) -> Vec<FailedRow>",
-    },
-    PublicItem {
-        item: "LoaderState::correlated_pending_report",
-        kind: "fn",
-        source: "crates/host/src/loader.rs",
-        marker: "pub fn correlated_pending_report(&self) -> Vec<CorrelatedPendingRow>",
-    },
-    PublicItem {
-        item: "PluginSource::load_classified",
-        kind: "method",
-        source: "crates/host/src/source/plugin_source.rs",
-        marker: "fn load_classified(\n        &self,\n        entry: &Entry,\n        search: &[PathBuf],\n        revision: u64,\n        admission: &SourceAdmission,\n    ) -> std::result::Result<LoadedFile, LoadFailure> {\n        self.load_admitted(",
-    },
-    PublicItem {
-        item: "DiskPluginSource",
-        kind: "struct",
-        source: "crates/host/src/source/disk.rs",
-        marker: "pub struct DiskPluginSource",
-    },
-    PublicItem {
-        item: "PluginSource",
-        kind: "trait",
-        source: "crates/host/src/source/plugin_source.rs",
-        marker: "pub trait PluginSource",
-    },
-    PublicItem {
-        item: "PluginSource::admission",
-        kind: "method",
-        source: "crates/host/src/source/plugin_source.rs",
-        marker: "fn admission(&self) -> SourceAdmission {\n        SourceAdmission::fallback()",
-    },
-    PublicItem {
-        item: "PluginSource::load_admitted",
-        kind: "method",
-        source: "crates/host/src/source/plugin_source.rs",
-        marker: "fn load_admitted(\n        &self,\n        entry: &Entry,\n        search: &[PathBuf],\n        revision: u64,\n        _admission: &SourceAdmission,",
-    },
-    PublicItem {
-        item: "PluginSource::plan_entry_admitted",
-        kind: "method",
-        source: "crates/host/src/source/plugin_source.rs",
-        marker: "fn plan_entry_admitted(\n        &self,\n        entry: &Entry,\n        search: &[PathBuf],\n        _admission: &SourceAdmission,",
-    },
-    PublicItem {
-        item: "PluginSource::plan_entry_classified",
-        kind: "method",
-        source: "crates/host/src/source/plugin_source.rs",
-        marker: "fn plan_entry_classified(\n        &self,\n        entry: &Entry,\n        search: &[PathBuf],\n        admission: &SourceAdmission,\n    ) -> std::result::Result<Option<PlanEntrySpec>, LoadFailure> {\n        self.plan_entry_admitted",
-    },
-    PublicItem {
-        item: "PolicyPluginSource",
-        kind: "struct",
-        source: "crates/host/src/source/plugin_source.rs",
-        marker: "pub struct PolicyPluginSource",
-    },
-    PublicItem {
-        item: "PolicyPluginSource::strict",
-        kind: "fn",
-        source: "crates/host/src/source/plugin_source.rs",
-        marker: "pub fn strict(\n        inner: Arc<dyn PluginSource>,\n        policy: impl Into<Arc<PluginSourcePolicy>>,",
-    },
-    PublicItem {
-        item: "LoadedFile",
-        kind: "struct",
-        source: "crates/host/src/source/plugin_source.rs",
-        marker: "pub struct LoadedFile",
-    },
-    PublicItem {
-        item: "load_with_source",
-        kind: "fn",
-        source: "crates/host/src/loader.rs",
-        marker: "pub async fn load_with_source",
-    },
-    PublicItem {
-        item: "LoaderConfig::new",
-        kind: "fn",
-        source: "crates/host/src/loader.rs",
-        marker: "pub fn new(path: impl Into<String>) -> Self",
-    },
-    PublicItem {
-        item: "ReloadStatus",
-        kind: "enum",
-        source: "crates/host/src/loader.rs",
-        marker: "pub enum ReloadStatus",
-    },
-    PublicItem {
-        item: "ReloadReport",
-        kind: "struct",
-        source: "crates/host/src/loader.rs",
-        marker: "pub struct ReloadReport",
-    },
-    PublicItem {
-        item: "LoaderState::last_reload",
-        kind: "fn",
-        source: "crates/host/src/loader.rs",
-        marker: "pub fn last_reload(&self) -> Option<ReloadReport>",
-    },
-    PublicItem {
-        item: "reload_one_report",
-        kind: "fn",
-        source: "crates/host/src/loader.rs",
-        marker: "pub async fn reload_one_report(",
-    },
-    PublicItem {
-        item: "reload_one_with_plugin",
-        kind: "fn",
-        source: "crates/host/src/loader.rs",
-        marker: "pub async fn reload_one_with_plugin(",
-    },
-    PublicItem {
-        item: "Entry",
-        kind: "struct",
-        source: "crates/host/src/patch.rs",
-        marker: "pub struct Entry",
-    },
-    PublicItem {
-        item: "EffectiveInject",
-        kind: "struct",
-        source: "crates/host/src/patch.rs",
-        marker: "pub struct EffectiveInject",
-    },
-    PublicItem {
-        item: "merge_effective_inject",
-        kind: "fn",
-        source: "crates/host/src/patch.rs",
-        marker: "pub fn merge_effective_inject(",
     },
     PublicItem {
         item: "service",
@@ -1580,339 +930,6 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
     },
 ];
 
-/// 跨 ABI 的 op 与宿主函数载荷（受控清单，必须覆盖所有 `OP_*` 与 `HostApi` 字段）。
-const PAYLOADS: &[Payload] = &[
-    Payload {
-        entry: "OP_APPLY",
-        request: "插件配置 JSON",
-        response: "空正文 + STATUS_OK；失败为文本或 ErrorPayload（看能力位）",
-        source: ABI_SOURCE,
-        marker: "pub const OP_APPLY",
-    },
-    Payload {
-        entry: "OP_CALLBACK",
-        request: "kind=event/iface/dispatch/next/stream-credit；waterfall 是 mode；id / dispatch_id / event / method / args；args[0] 的 error 可带 code/category/certainty/retry/detail 兄弟字段",
-        response: "{\"ret\": ...} / STATUS_ERR（文本或 ErrorPayload） / STATUS_PENDING",
-        source: ABI_SOURCE,
-        marker: "pub const OP_CALLBACK",
-    },
-    Payload {
-        entry: "OP_PING",
-        request: "空",
-        response: "空正文 + STATUS_OK",
-        source: ABI_SOURCE,
-        marker: "pub const OP_PING",
-    },
-    Payload {
-        entry: "OP_VOLATILE_PATHS",
-        request: "空",
-        response: "{\"ret\": [路径...]}",
-        source: ABI_SOURCE,
-        marker: "pub const OP_VOLATILE_PATHS",
-    },
-    Payload {
-        entry: "OP_VOLATILE_APPLY",
-        request: "{\"paths\": [{\"path\": ..., \"value\": ...}]}",
-        response: "空正文 + STATUS_OK；失败 STATUS_ERR（文本或 ErrorPayload）",
-        source: ABI_SOURCE,
-        marker: "pub const OP_VOLATILE_APPLY",
-    },
-    Payload {
-        entry: "OP_DISPOSE",
-        request: "空",
-        response: "空正文 + STATUS_OK",
-        source: ABI_SOURCE,
-        marker: "pub const OP_DISPOSE",
-    },
-    Payload {
-        entry: "OP_CLEANUP",
-        request: "{\"id\": <u64>}",
-        response: "空正文 + STATUS_OK",
-        source: ABI_SOURCE,
-        marker: "pub const OP_CLEANUP",
-    },
-    Payload {
-        entry: "OP_CAPABILITIES",
-        request: "handle = 0、空正文（只读元数据，允许 STATUS_TOO_SMALL 扩容重试）",
-        response: "{\"optionalInject\": [服务键...], \"version\": \"...\" | null}；旧插件返回 STATUS_UNSUPPORTED",
-        source: ABI_SOURCE,
-        marker: "pub const OP_CAPABILITIES",
-    },
-    Payload {
-        entry: "OP_CANCEL",
-        request: "{\"dispatch_id\": <u64>, \"reason\": ..., \"code\": ..., \"category\": ..., \"certainty\": ...}",
-        response: "空正文 + STATUS_OK / STATUS_UNSUPPORTED（旧插件静默降级）",
-        source: ABI_SOURCE,
-        marker: "pub const OP_CANCEL",
-    },
-    Payload {
-        entry: "ctx_get",
-        request: "服务名",
-        response: "{\"value\": ...} / {\"missing\": true}",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_get(",
-    },
-    Payload {
-        entry: "ctx_provide",
-        request: "name + value_json",
-        response: "disposer JSON",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_provide(",
-    },
-    Payload {
-        entry: "ctx_on",
-        request: "event + cb",
-        response: "空正文 + STATUS_OK",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_on(",
-    },
-    Payload {
-        entry: "ctx_effect",
-        request: "cb",
-        response: "空正文 + STATUS_OK",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_effect(",
-    },
-    Payload {
-        entry: "ctx_emit",
-        request: "{\"mode\": ..., \"args\": [...]}",
-        response: "内联 {\"pending\":false,\"result\":...,\"dispatch_id\":...}；无 cb 时 {\"dispatch_id\":...}；异步 cb 的 args[0] 带 result/error；能力位为 1 时 error 带结构化兄弟字段",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_emit(",
-    },
-    Payload {
-        entry: "log",
-        request: "level + message",
-        response: "STATUS_OK",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_log(",
-    },
-    Payload {
-        entry: "ctx_provide_iface",
-        request: "name + version + methods + cb",
-        response: "空正文 + STATUS_OK",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_provide_iface(",
-    },
-    Payload {
-        entry: "ctx_call_iface",
-        request: "service + version + method + args + cb",
-        response: "内联 {\"pending\":false,\"result\":...,\"dispatch_id\":...} / {\"pending\":false,\"error\":...,\"dispatch_id\":...} / {\"pending\":true,\"dispatch_id\":...}；异步 cb 的 args[0] 带 result/error；能力位为 1 时 error 带结构化兄弟字段",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_call_iface(",
-    },
-    Payload {
-        entry: "ctx_dispatch",
-        request: "mode + event + args + cb",
-        response: "内联 {\"pending\":false,\"result\":...,\"dispatch_id\":...} / {\"pending\":false,\"error\":...,\"dispatch_id\":...} / {\"pending\":true,\"dispatch_id\":...}；能力位为 1 时 error 带结构化兄弟字段",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_dispatch(",
-    },
-    Payload {
-        entry: "ctx_require",
-        request: "服务名",
-        response: "{\"value\": ...} / STATUS_ERR + ResolveError（文本或 ErrorPayload）",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_require(",
-    },
-    Payload {
-        entry: "ctx_set",
-        request: "name + value_json",
-        response: "空正文 + STATUS_OK",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_set(",
-    },
-    Payload {
-        entry: "ctx_isolate",
-        request: "config JSON",
-        response: "{\"handle\": <u64>}（bit63 = 派生句柄，见 DERIVED_HANDLE_TAG）",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_isolate(",
-    },
-    Payload {
-        entry: "ctx_intercept",
-        request: "metadata JSON",
-        response: "{\"handle\": <u64>}",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_intercept(",
-    },
-    Payload {
-        entry: "ctx_use",
-        request: "url / @native 描述",
-        response: "handle 或错误",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_use(",
-    },
-    Payload {
-        entry: "ctx_dispose",
-        request: "{\"handle\": ...}",
-        response: "空正文 + STATUS_OK",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_dispose(",
-    },
-    Payload {
-        entry: "ctx_dispose_self",
-        request: "空",
-        response: "空正文 + STATUS_OK",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_dispose_self(",
-    },
-    Payload {
-        entry: "ctx_fulfill",
-        request: "dispatch_id + value",
-        response: "STATUS_OK / STATUS_ERR + ErrorPayload（文本或结构化；宿主生命周期失败为 host_fulfill/lifecycle）",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_fulfill(",
-    },
-    Payload {
-        entry: "ctx_next",
-        request: "dispatch_id + args",
-        response: "STATUS_OK / STATUS_ERR（文本或 ErrorPayload；生命周期失败为 host_next/lifecycle）/ STATUS_PENDING；on_done 的 args[0] 带 result/error，能力位为 1 时 error 带结构化兄弟字段",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_next(",
-    },
-    Payload {
-        entry: "ctx_abort",
-        request: "dispatch_id + reason",
-        response: "STATUS_OK / STATUS_ERR",
-        source: "crates/host/src/ffi_exports.rs",
-        marker: "fn host_ctx_abort(",
-    },
-    Payload {
-        entry: "ctx_stream_push",
-        request: "dispatch_id + chunk + on_credit",
-        response: "STATUS_OK / STATUS_PENDING / STATUS_STREAM_GONE / STATUS_ERR + ErrorPayload（能力位为 1 时带结构化兄弟字段）",
-        source: "crates/host/src/lib.rs",
-        marker: "fn host_stream_push(",
-    },
-    Payload {
-        entry: "ctx_stream_close",
-        request: "dispatch_id",
-        response: "STATUS_OK / STATUS_STREAM_GONE",
-        source: "crates/host/src/lib.rs",
-        marker: "fn host_stream_close(",
-    },
-    Payload {
-        entry: "ctx_stream_fail",
-        request: "dispatch_id + reason（纯文本错误，始终原样交付）",
-        response: "STATUS_OK / STATUS_STREAM_GONE / STATUS_ERR + ErrorPayload（能力位为 1 时带结构化兄弟字段）",
-        source: "crates/host/src/lib.rs",
-        marker: "fn host_stream_fail(",
-    },
-    Payload {
-        entry: "ctx_stream_fail_payload",
-        request: "dispatch_id + ErrorPayload JSON 线格式（独立尾追加能力；0.1.5 宿主缺失时 SDK 自动降级到 ctx_stream_fail）",
-        response: "STATUS_OK / STATUS_STREAM_GONE / STATUS_ERR + ErrorPayload（非法 JSON 返回协议错误）",
-        source: "crates/host/src/lib.rs",
-        marker: "fn host_stream_fail_payload(",
-    },
-    Payload {
-        entry: "error_format",
-        request: "能力位：HostApi.error_format = 1；PluginDesc.error_format = 1",
-        response: "STATUS_ERR 的 out：{\"error\": ..., \"code\": ..., \"category\": ..., \"certainty\": ..., \"retry\": ..., \"detail\": ...}；缺失/0 = 纯文本",
-        source: ABI_SOURCE,
-        marker: "pub error_format: u32,\n    /// 尾追加后的保留字：占住结构体尾部填充，保证后续字段从下一个 8 字节边界开始",
-    },
-    Payload {
-        entry: "reserved",
-        request: "HostApi 尾部保留字，必须为 0；不参与能力协商",
-        response: "0",
-        source: ABI_SOURCE,
-        marker: "pub reserved: u32",
-    },
-    Payload {
-        entry: "plugin_error_format",
-        request: "PluginDesc.error_format = 1（provision 后的尾字段）",
-        response: "0 / ERROR_FORMAT_V1；宿主按 PluginDesc.size 判界",
-        source: ABI_SOURCE,
-        marker: "pub error_format: u32,\n    /// 尾追加后的保留字：占住结构体尾部填充，保证后续字段从 96B 开始",
-    },
-];
-
-fn scan_constants(source: &str) -> Vec<Constant> {
-    let lines: Vec<&str> = source.lines().collect();
-    let mut out = Vec::new();
-    let mut index = 0;
-    while index < lines.len() {
-        let line = lines[index];
-        // 只收顶层常量；`impl` 里的关联常量是缩进的，不会被误收。
-        if let Some(rest) = line.strip_prefix("pub const ") {
-            if let Some((name, rest)) = rest.split_once(':') {
-                if let Some((ty, value)) = rest.split_once('=') {
-                    let mut value = value.trim().to_string();
-                    while !value.contains(';') && index + 1 < lines.len() {
-                        index += 1;
-                        value.push(' ');
-                        value.push_str(lines[index].trim());
-                    }
-                    // 行尾注释可能跟在 `;` 后面；只取分号前的值，且不要吞掉下一条声明。
-                    let value = value.split(';').next().unwrap_or("").trim().to_string();
-                    out.push(Constant {
-                        name: name.trim().to_string(),
-                        ty: ty.trim().to_string(),
-                        value,
-                    });
-                }
-            }
-        }
-        index += 1;
-    }
-    out
-}
-
-fn scan_structs(source: &str) -> Result<Vec<StructDef>, String> {
-    let mut out = Vec::new();
-    let mut current: Option<StructDef> = None;
-    for line in source.lines() {
-        if let Some(rest) = line.strip_prefix("pub struct ") {
-            if current.is_some() {
-                return Err(format!("pub struct 嵌套/未闭合: {line}"));
-            }
-            let name = rest.split([' ', '{', '<']).next().unwrap_or("").to_string();
-            if name.is_empty() || !rest.trim_end().ends_with('{') {
-                return Err(format!("不支持的 pub struct 形态: {line}"));
-            }
-            current = Some(StructDef {
-                name,
-                fields: Vec::new(),
-            });
-            continue;
-        }
-        let Some(def) = current.as_mut() else {
-            continue;
-        };
-        let trimmed = line.trim();
-        if trimmed == "}" {
-            if def.fields.is_empty() {
-                return Err(format!("结构 {} 没有 pub 字段；清单不能静默漏掉", def.name));
-            }
-            out.push(current.take().expect("current 存在"));
-            continue;
-        }
-        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("pub ") {
-            if let Some((name, ty)) = rest.split_once(':') {
-                def.fields.push(Field {
-                    name: name.trim().to_string(),
-                    ty: ty.trim().trim_end_matches(',').trim().to_string(),
-                });
-                continue;
-            }
-        }
-        return Err(format!("结构 {} 里有无法归类的行: {line}", def.name));
-    }
-    if let Some(def) = current {
-        return Err(format!("结构 {} 未闭合", def.name));
-    }
-    Ok(out)
-}
-
-fn escape_cell(value: &str) -> String {
-    value.replace('|', "\\|")
-}
-
 fn unique_marker(source: &str, marker: &str) -> Result<(), String> {
     let count = source.match_indices(marker).count();
     if count == 1 {
@@ -1942,95 +959,20 @@ fn source_text<'a>(
     Ok(cache.get(source).expect("刚插入").as_str())
 }
 
-/// 生成完整清单文本。任何 marker 缺失/重复或 payload 缺项都会返回 Err。
+/// 生成完整清单文本。任何 marker 缺失或重复都会返回 Err。
 pub fn render(root: &Path) -> Result<String, String> {
-    let abi = read(root, ABI_SOURCE)?;
-    let constants = scan_constants(&abi);
-    let structs = scan_structs(&abi)?;
-    if constants.is_empty() {
-        return Err("ABI 源码里没有扫到任何顶层 pub const".into());
-    }
-    if structs.is_empty() {
-        return Err("ABI 源码里没有扫到任何 pub struct".into());
-    }
-
-    // 每个 OP_* 与每个 HostApi 字段都必须有载荷行；KIND_* 的值必须出现在
-    // OP_CALLBACK 的请求描述里。这样“新增 op/字段但忘了写载荷”会直接失败。
-    let host = structs
-        .iter()
-        .find(|def| def.name == "HostApi")
-        .ok_or_else(|| "ABI 缺少 HostApi 结构".to_string())?;
-    for field in &host.fields {
-        if field.name == "abi_version" || field.name == "size" {
-            continue;
-        }
-        if !PAYLOADS.iter().any(|payload| payload.entry == field.name) {
-            return Err(format!("payload 缺少 HostApi.{}", field.name));
-        }
-    }
-    for constant in &constants {
-        if constant.name.starts_with("OP_")
-            && !PAYLOADS
-                .iter()
-                .any(|payload| payload.entry == constant.name)
-        {
-            return Err(format!("payload 缺少 {}", constant.name));
-        }
-    }
-    let callback = PAYLOADS
-        .iter()
-        .find(|payload| payload.entry == "OP_CALLBACK")
-        .ok_or_else(|| "payload 缺少 OP_CALLBACK".to_string())?;
-    for kind in constants
-        .iter()
-        .filter(|constant| constant.name.starts_with("KIND_"))
-    {
-        let value = kind.value.trim_matches('"');
-        if !callback.request.contains(value) {
-            return Err(format!("OP_CALLBACK 请求缺少 KIND 值 {value}"));
-        }
-    }
-
     let mut cache: HashMap<&'static str, String> = HashMap::new();
     let mut out = String::new();
-    out.push_str("# 契约公开面 / 状态码 / 载荷清单（受控子集）\n\n");
+    out.push_str("# 契约公开面清单（受控子集）\n\n");
     out.push_str(
         "> 由 `cargo xtask inventory --write` 生成；`cargo xtask inventory --check` 在 CI 比对。\n",
     );
     out.push_str(
-        "> 范围：ABI `lib.rs` 的顶层常量/`repr(C)` 结构 + 宿主/核心/SDK 的受控入口；`ErrorPayload` 字段见 `crates/abi/src/error.rs`。**不是**所有 crate 的 `pub`。\n",
+        "> 范围：`rust-cordis-core` / `rust-cordis-macros` / `rust-cordis-process` 的受控公开入口（`ErrorPayload` 字段见 `crates/core/src/error.rs`）。**不是**所有 crate 的 `pub`。\n",
     );
-    out.push_str(
-        "> ABI 常量/字段自动扫描；宿主入口与载荷是受控清单，新增/删除必须同步本文件。\n\n",
-    );
+    out.push_str("> 新增/删除受控入口必须同步本文件。\n\n");
 
-    out.push_str("## ABI 常量\n\n");
-    out.push_str("| 名称 | 类型 | 值 | 位置 |\n|---|---|---|---|\n");
-    for constant in &constants {
-        out.push_str(&format!(
-            "| `{}` | `{}` | `{}` | `{}` |\n",
-            constant.name,
-            escape_cell(&constant.ty),
-            escape_cell(&constant.value),
-            ABI_SOURCE
-        ));
-    }
-
-    out.push_str("\n## ABI 结构\n\n");
-    out.push_str("| 结构 | 字段 | 类型 | 位置 |\n|---|---|---|---|\n");
-    for def in &structs {
-        for field in &def.fields {
-            out.push_str(&format!(
-                "| `{}` | `{}` | `{}` | `{}` |\n",
-                def.name,
-                field.name,
-                escape_cell(&field.ty),
-                ABI_SOURCE
-            ));
-        }
-    }
-
-    out.push_str("\n## 宿主 / 核心 / SDK 公开入口（受控子集）\n\n");
+    out.push_str("## 核心 / 宏 / T3 载体公开入口（受控子集）\n\n");
     out.push_str("| 项 | 形态 | 位置 |\n|---|---|---|\n");
     for item in PUBLIC_ITEMS {
         let text = source_text(root, &mut cache, item.source)?;
@@ -2039,21 +981,6 @@ pub fn render(root: &Path) -> Result<String, String> {
         out.push_str(&format!(
             "| `{}` | {} | `{}` |\n",
             item.item, item.kind, item.source
-        ));
-    }
-
-    out.push_str("\n## 载荷格式\n\n");
-    out.push_str("| 入口 | 请求 | 响应 | 证据 |\n|---|---|---|---|\n");
-    for payload in PAYLOADS {
-        let text = source_text(root, &mut cache, payload.source)?;
-        unique_marker(text, payload.marker)
-            .map_err(|err| format!("载荷 {}：{err}", payload.entry))?;
-        out.push_str(&format!(
-            "| `{}` | {} | {} | `{}` |\n",
-            payload.entry,
-            escape_cell(payload.request),
-            escape_cell(payload.response),
-            payload.source
         ));
     }
 
@@ -2108,33 +1035,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scans_top_level_constants_and_skips_associated_ones() {
-        let source = r#"
-pub const A: u32 = 1;
-pub const B: &str = "x";
-impl X {
-    pub const C: u32 = 2;
-}
-"#;
-        let constants = scan_constants(source);
-        assert_eq!(
-            constants,
-            vec![
-                Constant {
-                    name: "A".into(),
-                    ty: "u32".into(),
-                    value: "1".into()
-                },
-                Constant {
-                    name: "B".into(),
-                    ty: "&str".into(),
-                    value: "\"x\"".into()
-                }
-            ]
-        );
-    }
-
-    #[test]
     fn read_normalizes_crlf_before_marker_matching() {
         let dir =
             std::env::temp_dir().join(format!("cordis-inventory-crlf-{}", std::process::id()));
@@ -2151,79 +1051,14 @@ impl X {
     }
 
     #[test]
-    fn scans_multiline_constant_values() {
-        let source = "pub const N: usize = std::mem::size_of::<u8>()\n    + 1;\n";
-        let constants = scan_constants(source);
-        assert_eq!(constants.len(), 1);
-        assert_eq!(constants[0].value, "std::mem::size_of::<u8>() + 1");
-    }
-
-    #[test]
-    fn scans_constants_with_trailing_comments_without_eating_the_next_one() {
-        let source = "pub const A: u32 = 1; // 见 ADR\npub const B: u32 = 2;\n";
-        let constants = scan_constants(source);
-        assert_eq!(constants.len(), 2);
-        assert_eq!(constants[0].value, "1");
-        assert_eq!(constants[1].name, "B");
-    }
-
-    #[test]
-    fn scans_struct_fields() {
-        let source = r#"
-pub struct P {
-    pub a: u32,
-    pub b: Option<Blob>,
-}
-
-pub struct Q {
-    pub c: *const u8,
-}
-"#;
-        let structs = scan_structs(source).expect("命名结构体必须能解析");
-        assert_eq!(structs.len(), 2);
-        assert_eq!(structs[0].name, "P");
-        assert_eq!(structs[0].fields.len(), 2);
-        assert_eq!(structs[1].name, "Q");
-        assert_eq!(structs[1].fields[0].name, "c");
-    }
-
-    #[test]
-    fn rejects_unsupported_struct_forms() {
-        assert!(scan_structs("pub struct T(u32);").is_err());
-        assert!(scan_structs("pub struct U;").is_err());
-        assert!(scan_structs("pub struct S { pub a: u32 }").is_err());
-        assert!(scan_structs("pub struct P {\n    pub(crate) a: u32,\n}\n").is_err());
-        assert!(scan_structs("pub struct P {\n    pub a: u32,\n").is_err());
-    }
-
-    #[test]
     fn real_catalog_counts_are_pinned() {
-        let abi = read(&repo_root(), ABI_SOURCE).expect("读取 ABI 源码");
-        assert_eq!(scan_constants(&abi).len(), 25, "ABI 常量数量漂移");
-        let structs = scan_structs(&abi).expect("ABI 结构体必须可解析");
-        assert_eq!(structs.len(), 4, "ABI 结构体数量漂移");
-        assert_eq!(
-            structs.iter().map(|item| item.fields.len()).sum::<usize>(),
-            42,
-            "ABI 字段总数漂移"
-        );
-        assert_eq!(PUBLIC_ITEMS.len(), 255, "受控公开入口数量漂移");
-        assert_eq!(PAYLOADS.len(), 35, "载荷清单数量漂移");
+        assert_eq!(PUBLIC_ITEMS.len(), 152, "受控公开入口数量漂移");
     }
 
     #[test]
     fn renders_the_real_catalog() {
-        let text = render(&repo_root()).expect("真实 ABI/宿主源码必须能生成清单");
+        let text = render(&repo_root()).expect("真实源码必须能生成清单");
         for expected in [
-            "`ABI_VERSION`",
-            "`STATUS_ERR`",
-            "`OP_CAPABILITIES`",
-            "`OP_CANCEL`",
-            "`PluginDesc`",
-            "`HostApi`",
-            "`probe_capabilities`",
-            "`OP_CALLBACK`",
-            "`ctx_stream_push`",
             "`service`",
             "`service_impl`",
             "`Context`",
@@ -2236,98 +1071,23 @@ pub struct Q {
             "`ReloadDeferred`",
             "`LifecyclePolicy`",
             "`CloseReport`",
-            "`ReloadReport`",
-            "`StartupPolicy`",
             "`MethodAllowList`",
             "`CallerIdentity`",
-            "`CorrelatedPendingRow`",
             "`StreamSink::fail_error`",
-            "`Ctx::stream_fail_payload`",
-            "`Ctx::on_cancel`",
-            "`DERIVED_HANDLE_TAG`",
             "`ErrorPayload`",
-            "`call_plugin_detailed`",
+            "`ProcessPlugin`",
+            "`serve_service`",
         ] {
             assert!(text.contains(expected), "清单缺少 {expected}");
         }
     }
 
     #[test]
-    fn every_op_and_host_field_has_a_payload_row() {
-        let abi = read(&repo_root(), ABI_SOURCE).expect("读取 ABI 源码");
-        for constant in scan_constants(&abi)
-            .iter()
-            .filter(|constant| constant.name.starts_with("OP_"))
-        {
-            assert!(
-                PAYLOADS
-                    .iter()
-                    .any(|payload| payload.entry == constant.name),
-                "payload 缺少 {}",
-                constant.name
-            );
-        }
-        let host = scan_structs(&abi)
-            .expect("ABI 结构体必须可解析")
-            .into_iter()
-            .find(|def| def.name == "HostApi")
-            .expect("ABI 必须有 HostApi");
-        for field in &host.fields {
-            if field.name == "abi_version" || field.name == "size" {
-                continue;
-            }
-            assert!(
-                PAYLOADS.iter().any(|payload| payload.entry == field.name),
-                "payload 缺少 HostApi.{}",
-                field.name
-            );
-        }
-    }
-
-    #[test]
-    fn payload_texts_cover_wire_details() {
-        let callback = PAYLOADS
-            .iter()
-            .find(|payload| payload.entry == "OP_CALLBACK")
-            .expect("OP_CALLBACK 必须有 payload 行");
-        assert!(
-            callback.request.contains("dispatch"),
-            "OP_CALLBACK 漏了 kind=dispatch：{}",
-            callback.request
-        );
-        assert!(
-            callback.request.contains("waterfall") && callback.request.contains("mode"),
-            "waterfall 是 mode，不是 kind：{}",
-            callback.request
-        );
-        assert!(
-            callback.response.contains("STATUS_PENDING"),
-            "OP_CALLBACK 漏了 STATUS_PENDING：{}",
-            callback.response
-        );
-        let cleanup = PAYLOADS
-            .iter()
-            .find(|payload| payload.entry == "OP_CLEANUP")
-            .expect("OP_CLEANUP 必须有 payload 行");
-        assert!(
-            cleanup.request.contains("\"id\""),
-            "OP_CLEANUP 请求是 {{\"id\": ...}}：{}",
-            cleanup.request
-        );
-        assert!(
-            PAYLOADS
-                .iter()
-                .any(|payload| payload.entry == "OP_VOLATILE_APPLY"),
-            "OP_VOLATILE_APPLY 必须有 payload 行"
-        );
-    }
-
-    #[test]
     fn marker_must_be_unique() {
-        let source = "pub fn apply_via(...)\npub fn apply_via_with_keepalive(...)";
-        assert!(unique_marker(source, "pub fn apply_via(").is_ok());
+        let source = "pub fn foo(...)\npub fn foo_bar(...)";
+        assert!(unique_marker(source, "pub fn foo(").is_ok());
         assert!(
-            unique_marker(source, "pub fn apply_via").is_err(),
+            unique_marker(source, "pub fn foo").is_err(),
             "同前缀的兄弟函数必须让 marker 失败"
         );
         assert!(

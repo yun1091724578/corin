@@ -1,4 +1,4 @@
-//! M11 红测试（**无 DLL 层**，D9）：spike 的领域层只靠文档化的内核/SDK 面就能表达。
+//! harness-spike 端到端测试：验证领域层只靠文档化的内核/SDK 面就能表达。
 //!
 //! 五条断言各自钉一件事：
 //! 1. **作用域隔离**（M4）：两个 agent 的同名工具互不可见；子代理 `bind_scope_parent`
@@ -8,9 +8,7 @@
 //! 3. **typed 事件**（M6）：名字**逐字**；坏载荷不打给 typed 监听器，只记一条可读错误。
 //! 4. **replay 适配器**（领域接缝）：读录制的 chunk 序列 ⇒ 同一份录制跑两次逐字段相同，
 //!    `sessions` 的 `seq` 连续且 append-only。
-//! 5. **原地换适配器**（M7/A7）：依赖它的 agent-loop epoch 一动不动，但新值可见。
-//!
-//! 真 DLL / HMR 的断言（A4/A9/A10/A11）在 `src/main.rs`——按 D9 只能进二进制。
+//! 5. **原地换适配器**（M7）：依赖它的 agent-loop epoch 一动不动，但新值可见。
 
 use std::sync::{Arc, Mutex};
 

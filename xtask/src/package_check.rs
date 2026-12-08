@@ -1,5 +1,5 @@
 //! `cargo xtask package-check`：用**打包产物**（不是仓库源码）构建一个隔离消费者，
-//! 并跑通一次真实的跨 ABI 服务调用。
+//! 并跑通一次真实的 T1 强类型服务调用与 T3 公开契约校验。
 //!
 //! 为什么需要它：`cargo xtask consumer` 用的是**仓库源码的 path 依赖**，所以
 //! "crates.io 上那份包到底能不能用"从来没有被验证过——打包会把 workspace 继承字段
@@ -29,51 +29,34 @@ use serde_json::Value;
 
 /// 包清单：**唯一来源**。清残留、判新鲜度、解包扫描、打包顺序全部从这里派生。
 ///
-/// 顺序有约束：core/abi/macros 在前、host 最后（host 依赖 core/abi 的 registry 形式，
-/// 必须最后打包）。下面几个常量按位置切分这张表，所以新增 crate 时只改这里——
-/// 任何一处手抄的副本都会在下次新增 crate 时静默漏掉，让新鲜度检查退化。
-const ALL_PACKAGES: [&str; 6] = [
+/// 顺序有约束：core/macros 无内部依赖在前，process/sdk 依赖 core/macros 在后。
+const ALL_PACKAGES: [&str; 4] = [
     "rust-cordis-core",
-    "rust-cordis-abi",
     "rust-cordis-macros",
-    "rust-cordis-host",
     "rust-cordis-process",
     "rust-cordis-sdk",
 ];
-/// 打包顺序：无内部依赖的底层包（abi/macros）在前。
-const HEAD_PACKAGES: &[&str] = &[ALL_PACKAGES[1], ALL_PACKAGES[2]];
-/// 依赖内部包的尾部包（core/host/process/sdk），通过临时 patch 后打包。
-const TAIL_PACKAGES: &[&str] = &[
-    ALL_PACKAGES[0],
-    ALL_PACKAGES[3],
-    ALL_PACKAGES[4],
-    ALL_PACKAGES[5],
-];
+/// 打包顺序：无内部依赖的底层包（core/macros）在前。
+const HEAD_PACKAGES: &[&str] = &[ALL_PACKAGES[0], ALL_PACKAGES[1]];
+/// 依赖内部包的尾部包（process/sdk），通过临时 patch 后打包。
+const TAIL_PACKAGES: &[&str] = &[ALL_PACKAGES[2], ALL_PACKAGES[3]];
 const CORE_PACKAGE: &str = ALL_PACKAGES[0];
-const ABI_PACKAGE: &str = ALL_PACKAGES[1];
-const MACROS_PACKAGE: &str = ALL_PACKAGES[2];
-const HOST_PACKAGE: &str = ALL_PACKAGES[3];
-const PROCESS_PACKAGE: &str = ALL_PACKAGES[4];
-const SDK_PACKAGE: &str = ALL_PACKAGES[5];
-/// 消费者直接/经宏展开依赖的全部 6 个发布包。
-const CONSUMER_PACKAGES: &[&str] = &[
-    CORE_PACKAGE,
-    ABI_PACKAGE,
-    MACROS_PACKAGE,
-    HOST_PACKAGE,
-    PROCESS_PACKAGE,
-    SDK_PACKAGE,
-];
+const MACROS_PACKAGE: &str = ALL_PACKAGES[1];
+const PROCESS_PACKAGE: &str = ALL_PACKAGES[2];
+const SDK_PACKAGE: &str = ALL_PACKAGES[3];
+/// 消费者直接/经宏展开依赖的全部 4 个发布包。
+const CONSUMER_PACKAGES: &[&str] = &[CORE_PACKAGE, MACROS_PACKAGE, PROCESS_PACKAGE, SDK_PACKAGE];
 
 /// 消费者模板：`include_str!` 而不是 `format!`（模板里满是 `{}`）。
 const CONSUMER_MANIFEST: &str = include_str!("package_check_assets/consumer_cargo.toml.in");
 const CONSUMER_MAIN: &str = include_str!("package_check_assets/consumer_main.rs.in");
 
-/// 消费者必须打印的判据行，与 `consumer_main.rs.in` 里那两条 `println!` 一一对应。
-///
-/// 只认退出码是不够的：把消费者换成一个立刻 `exit(0)` 的空壳同样会绿。两行都在，
-/// 才说明真的跑完了服务调用并验过关闭后的实例数。
-const REQUIRED_MARKERS: [&str; 2] = ["service call ok", "instances after close: 0"];
+/// 消费者必须打印的判据行，与 `consumer_main.rs.in` 里的 `println!` 一一对应。
+const REQUIRED_MARKERS: [&str; 3] = [
+    "service call ok",
+    "t3 service call ok",
+    "close status: completed",
+];
 
 /// 临时目录的归属标记：只有带它的目录才会被清空（防止 `--dir` 打错就递归删别人的目录）。
 const ROOT_MARKER: &str = "package-check-root.marker";
@@ -505,7 +488,7 @@ impl Check {
             fs::create_dir_all(&dir)
                 .map_err(|err| format!("创建目录 {} 失败：{err}", dir.display()))?;
         }
-        let version = crate::seal::workspace_version(&self.repo)?;
+        let version = workspace_version(&self.repo)?;
         println!(
             "[package-check] 版本 {version}；仓库 {}；临时目录 {}；offline={}",
             self.repo.display(),
@@ -608,7 +591,7 @@ impl Check {
         }
         args.push("--allow-dirty".to_string());
         args.push("--locked".to_string());
-        // 不带 --no-verify：这三个包的 .crate 会被**真实构建**一遍，
+        // 不带 --no-verify：底层包（core / macros）的 .crate 会被**真实构建**一遍，
         // "包里的文件够不够构建"在这一步就被证明。
         self.with_network(&mut args);
         self.step_status(&self.cargo(), &args, &self.repo, &[])?;
@@ -696,13 +679,12 @@ impl Check {
         })
     }
 
-    /// `rust-cordis-host` 的打包：**必须 `--no-verify` + 一份 `[patch.crates-io]`**。
+    /// 尾部包（`rust-cordis-process` / `rust-cordis-sdk`）的打包：**必须 `--no-verify` + 一份 `[patch.crates-io]`**。
     ///
     /// 三条实测约束（缺一条就红，别试图去掉）：
-    /// 1. 打包会把 host 的 path 依赖改写成 registry 依赖
-    ///    `rust-cordis-core = "^0.1.2"` / `rust-cordis-abi = "^0.1.2"`，而 crates.io 上
-    ///    目前只有 0.1.0 / 0.1.1：`--verify` 会在 `target/package/` 里真实构建，必然
-    ///    拉不到 0.1.2 → 必须 `--no-verify`；
+    /// 1. 打包会把内部 path 依赖改写成 registry 依赖
+    ///    `rust-cordis-core = "^{version}"` / `rust-cordis-macros = "^{version}"`，而本地尚未发布
+    ///    新版本到 crates.io：`--verify` 会在 `target/package/` 里真实构建，必然拉不到新版本 → 必须 `--no-verify`；
     /// 2. 连**生成 .crate** 这一步也要重新解析依赖图（否则报
     ///    `failed to prepare local package for uploading`）→ 必须给一份 patch；
     /// 3. 这份 patch **只能指向 workspace 里的 path 包**：指向解包副本会引入一个新的
@@ -717,7 +699,7 @@ impl Check {
         let version = prepared.version.as_str();
         let patch = self.root().join("package-patch.toml");
         let mut text = format!(
-            "# 只在这一次 `cargo package` 里生效：让 host/sdk 被打包时改写出来的 registry\n\
+            "# 只在这一次 `cargo package` 里生效：让 process/sdk 被打包时改写出来的 registry\n\
              # 依赖（^{version}）能被解析。它不进产物、不影响消费者。\n\
              #\n\
              # 为什么指 workspace 里的 path 包而不是解包副本：解包副本是一个新的\n\
@@ -726,7 +708,6 @@ impl Check {
         );
         for (package, relative) in [
             (CORE_PACKAGE, "crates/core"),
-            (ABI_PACKAGE, "crates/abi"),
             (MACROS_PACKAGE, "crates/macros"),
         ] {
             let dir = self.repo.join(relative);
@@ -808,19 +789,15 @@ impl Check {
     fn write_consumer(&self, unpacked: &[Unpacked]) -> Result<Consumer, String> {
         let root = self.root();
         let unpacked_root = root.join("unpacked");
-        let host = self.directory_of(unpacked, HOST_PACKAGE)?;
         let core = self.directory_of(unpacked, CORE_PACKAGE)?;
-        let abi = self.directory_of(unpacked, ABI_PACKAGE)?;
         let macros = self.directory_of(unpacked, MACROS_PACKAGE)?;
         let process = self.directory_of(unpacked, PROCESS_PACKAGE)?;
         let sdk = self.directory_of(unpacked, SDK_PACKAGE)?;
-        let version = unpacked_version(&host)?;
+        let version = unpacked_version(&core)?;
 
         let manifest_text = CONSUMER_MANIFEST
             .replace("{{VERSION}}", &version)
-            .replace("{{HOST}}", &toml_path(&host))
             .replace("{{CORE}}", &toml_path(&core))
-            .replace("{{ABI}}", &toml_path(&abi))
             .replace("{{MACROS}}", &toml_path(&macros))
             .replace("{{PROCESS}}", &toml_path(&process))
             .replace("{{SDK}}", &toml_path(&sdk));
@@ -939,7 +916,7 @@ impl Check {
                 ));
             }
         }
-        println!("[package-check] 溯源通过：core/abi/macros/host/process/sdk 全部来自解包目录");
+        println!("[package-check] 溯源通过：core/macros/process/sdk 全部来自解包目录");
         Ok(())
     }
 
@@ -1135,7 +1112,9 @@ impl Check {
             println!("  服务调用：{line}");
         }
         println!("  判据①：消费者 Cargo.toml 的 path 全部落在解包目录内（无仓库源码 path）");
-        println!("  判据②：cargo metadata 里 core/abi/macros/host/sdk 全部来自解包目录，依赖图无仓库源码");
+        println!(
+            "  判据②：cargo metadata 里 core/macros/process/sdk 全部来自解包目录，依赖图无仓库源码"
+        );
         println!(
             "  未上传 registry：只执行 cargo package（不执行 publish）；CARGO_HOME = {}",
             cargo_home_note()
@@ -1157,11 +1136,11 @@ struct Captured {
 fn headline(reused: bool, packaged: usize) -> String {
     if reused {
         "package-check 调试复跑完成（--reuse-dir，不作为发布证据）：复用现有解包产物与消费者 → \
-         构建 → 跨 ABI 服务调用"
+         构建 → 服务调用与关闭校验"
             .to_string()
     } else {
         format!(
-            "package-check 通过：{packaged} 个 crate 打包 → 解包 → 隔离消费者构建 → 跨 ABI 服务调用"
+            "package-check 通过：{packaged} 个 crate 打包 → 解包 → 隔离消费者构建 → 服务调用与关闭校验"
         )
     }
 }
@@ -1213,6 +1192,37 @@ fn toml_path(path: &Path) -> String {
 }
 
 /// 从解包目录的清单里读版本（`[package] version = "…"`）。
+fn workspace_version(repo: &Path) -> Result<String, String> {
+    let manifest = repo.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest)
+        .map_err(|err| format!("读取 {} 失败：{err}", manifest.display()))?;
+    let mut in_workspace_pkg = false;
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_workspace_pkg = line == "[workspace.package]";
+            continue;
+        }
+        if in_workspace_pkg {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim() == "version" {
+                    let version = value.trim().trim_matches('"').trim_matches('\'');
+                    if !version.is_empty() {
+                        return Ok(version.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Err(format!(
+        "{} 中未找到 [workspace.package].version",
+        manifest.display()
+    ))
+}
+
 fn unpacked_version(dir: &Path) -> Result<String, String> {
     let manifest = dir.join("Cargo.toml");
     let text = fs::read_to_string(&manifest)
@@ -1673,8 +1683,8 @@ mod tests {
     #[test]
     fn package_lists_are_derived_from_one_table() {
         // 清残留/新鲜度按 ALL_PACKAGES 走：任何一个包只写在别处都会静默漏删。
-        assert_eq!(ALL_PACKAGES.len(), 6);
-        // 底层包在前，依赖内部包的 core/host/process/sdk 在后，两张表合起来正好覆盖全部。
+        assert_eq!(ALL_PACKAGES.len(), 4);
+        // 底层包在前，依赖内部包的 process/sdk 在后，两张表合起来正好覆盖全部。
         assert_eq!(
             HEAD_PACKAGES.len() + TAIL_PACKAGES.len(),
             ALL_PACKAGES.len()
@@ -1682,7 +1692,7 @@ mod tests {
         for package in TAIL_PACKAGES {
             assert!(!HEAD_PACKAGES.contains(package));
         }
-        // 消费者子集覆盖全部 6 个可发布包（含 process、sdk 与过程宏）。
+        // 消费者子集覆盖全部 4 个可发布包（含 process、sdk 与过程宏）。
         for package in CONSUMER_PACKAGES {
             assert!(
                 ALL_PACKAGES.contains(package),
@@ -1691,14 +1701,7 @@ mod tests {
         }
         assert_eq!(
             CONSUMER_PACKAGES,
-            &[
-                CORE_PACKAGE,
-                ABI_PACKAGE,
-                MACROS_PACKAGE,
-                HOST_PACKAGE,
-                PROCESS_PACKAGE,
-                SDK_PACKAGE,
-            ][..]
+            &[CORE_PACKAGE, MACROS_PACKAGE, PROCESS_PACKAGE, SDK_PACKAGE][..]
         );
     }
 

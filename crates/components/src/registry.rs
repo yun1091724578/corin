@@ -14,7 +14,7 @@
 //! 执行：注册表是提供者，换值因此只需要一次同步写。
 //!
 //! # 两个面，一张表
-//! - `registry@1`：typed / JSON 面（[`Registry`] trait），T2 调用者与 JSON 值走它；
+//! - `registry@1`：typed / JSON 面（[`Registry`] trait），跨载体与纯 JSON 值场景走它；
 //! - [`HANDLE_KEY`]：原生句柄（[`RegistryHandle`]），T1 插件用它持有任意 [`Dyn`] 值
 //!   （含 `#[cordis::service]` 的 typed 服务值）。
 //!
@@ -119,7 +119,7 @@ pub const HANDLE_KEY: &str = "registry.local";
 
 /// 注册表的 **typed / JSON 面**：值的形态是 JSON（`Config`）。
 ///
-/// T2 调用者（动态库插件）与"值本来就是 JSON"的场景走它；T1 插件想放任意
+/// 跨载体调用者与"值本来就是 JSON"的场景走它；T1 插件想放任意
 /// 进程内对象（typed 服务、句柄）请用 [`RegistryHandle`]。
 #[cordis::service(name = "registry", version = 1)]
 pub trait Registry {

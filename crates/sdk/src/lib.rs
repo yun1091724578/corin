@@ -4,8 +4,7 @@
 //!
 //! | 路径 | 是什么 |
 //! |---|---|
-//! | `cordis::core` | 内核（服务容器 / epoch 生命周期 / 五种事件调度） |
-//! | `cordis::abi` | 载体层（`cordis_abi::sdk` 原样保留，写动态库插件时用） |
+//! | `cordis::core` | 零 `unsafe` 内核（服务容器 / epoch 生命周期 / 统一治理控制面） |
 //! | [`service`] / [`service_impl`] / [`events`] / [`plugin`] / [`config`] | 五个声明过程宏 |
 //! | [`typed`] | 宏展开所依赖的**运行时胶水**（参数信封、载荷编解码、typed `next`） |
 //!
@@ -58,7 +57,7 @@
 //! 2. **默认走 `<Trait>Client`，直调必须显式旁路**：`<Trait>Client::new(&ctx)` 对 T1/T3 行为一致且默认带追踪与治理；
 //!    仅当需要同进程高频零拷贝直调且明确接受跳过鉴权/拦截/追踪时，才显式调用 `GreeterService::local_direct(&ctx)`。
 //! 3. **事件名逐字**：`#[event("tools/before-invoke")]` 产出的就是这一个字符串，
-//!    宏绝不加前缀——ABI 侧的拦截名是硬编码的，改了就静默失配。
+//!    宏绝不加前缀，避免跨模块订阅名称失配。
 //!
 //! 其余细节（`Clone` 契约、`ValidationError` 的形状、typed 事件的载荷形态）写在各个宏自己的文档里。
 //!
@@ -96,9 +95,12 @@
 //! }
 //! ```
 
-pub use cordis_abi as abi;
 pub use cordis_core as core;
-pub use cordis_core::{CallContext, CallOptions, ErrorPayload};
+pub use cordis_core::{
+    lifecycle_policy_for, method_allow_list_for, set_lifecycle_policy_for,
+    set_method_allow_list_for, CallContext, CallOptions, ErrorPayload, LifecyclePolicy,
+    MethodAllowList,
+};
 #[cfg(feature = "macros")]
 pub use cordis_macros::{config, events, plugin, service, service_impl};
 pub use serde;

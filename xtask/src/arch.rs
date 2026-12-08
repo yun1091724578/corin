@@ -36,34 +36,15 @@ struct CrateRule {
 /// `crates/*` 的显式分层与纯度契约。任何新增在 `crates/` 下的包都必须先在此登记层级。
 const CRATE_RULES: &[CrateRule] = &[
     CrateRule {
-        name: "rust-cordis-abi",
-        tier: 0,
-        forbidden_deps: &[
-            "tokio",
-            "reqwest",
-            "rust-cordis-core",
-            "rust-cordis-host",
-            "rust-cordis-process",
-            "rust-cordis-sdk",
-            "rust-cordis-macros",
-            "cordis-components",
-            "cordis-cli",
-        ],
-        forbidden_tokio_features: &["full"],
-    },
-    CrateRule {
         name: "rust-cordis-macros",
         tier: 0,
         forbidden_deps: &[
             "tokio",
             "reqwest",
-            "rust-cordis-abi",
             "rust-cordis-core",
-            "rust-cordis-host",
             "rust-cordis-process",
             "rust-cordis-sdk",
             "cordis-components",
-            "cordis-cli",
         ],
         forbidden_tokio_features: &["full"],
     },
@@ -72,12 +53,10 @@ const CRATE_RULES: &[CrateRule] = &[
         tier: 1,
         forbidden_deps: &[
             "reqwest",
-            "rust-cordis-host",
             "rust-cordis-process",
             "rust-cordis-sdk",
             "rust-cordis-macros",
             "cordis-components",
-            "cordis-cli",
         ],
         forbidden_tokio_features: &["full"],
     },
@@ -87,22 +66,8 @@ const CRATE_RULES: &[CrateRule] = &[
         forbidden_deps: &[
             "tokio",
             "reqwest",
-            "rust-cordis-host",
             "rust-cordis-process",
             "cordis-components",
-            "cordis-cli",
-        ],
-        forbidden_tokio_features: &["full"],
-    },
-    CrateRule {
-        name: "rust-cordis-host",
-        tier: 2,
-        forbidden_deps: &[
-            "reqwest",
-            "rust-cordis-process",
-            "rust-cordis-sdk",
-            "cordis-components",
-            "cordis-cli",
         ],
         forbidden_tokio_features: &["full"],
     },
@@ -111,25 +76,16 @@ const CRATE_RULES: &[CrateRule] = &[
         tier: 2,
         forbidden_deps: &[
             "reqwest",
-            "rust-cordis-abi",
-            "rust-cordis-host",
             "rust-cordis-sdk",
             "rust-cordis-macros",
             "cordis-components",
-            "cordis-cli",
         ],
         forbidden_tokio_features: &["full"],
     },
     CrateRule {
         name: "cordis-components",
         tier: 3,
-        forbidden_deps: &["reqwest", "rust-cordis-host", "cordis-cli"],
-        forbidden_tokio_features: &["full"],
-    },
-    CrateRule {
-        name: "cordis-cli",
-        tier: 3,
-        forbidden_deps: &["reqwest", "rust-cordis-sdk"],
+        forbidden_deps: &["reqwest"],
         forbidden_tokio_features: &["full"],
     },
 ];
@@ -158,8 +114,6 @@ pub fn check_repo(repo_root: &Path) -> Vec<String> {
     violations.extend(check_consumer_lockfile_sync(repo_root));
     violations.extend(check_markdown_doc_links(repo_root));
     violations.extend(check_workspace_module_boundaries(repo_root));
-    violations.extend(check_host_source_loader_boundary(repo_root));
-    violations.extend(check_t2_host_frozen_ratchet(repo_root));
     violations
 }
 
@@ -1042,8 +996,6 @@ fn check_metadata_dag(metadata: &JsonValue, repo_root: &Path, rules: &[CrateRule
             continue;
         };
         let mut tokio_dep_keys: BTreeSet<String> = BTreeSet::from(["tokio".to_string()]);
-        let mut abi_dep_keys: BTreeSet<String> =
-            BTreeSet::from(["rust-cordis-abi".to_string(), "cordis-abi".to_string()]);
         if let Some(deps) = pkg.get("dependencies").and_then(JsonValue::as_array) {
             for dep in deps {
                 // 只约束常规与构建依赖（kind == null 或 "build"）；dev-dependencies 允许测试用 tokio 等。
@@ -1056,30 +1008,6 @@ fn check_metadata_dag(metadata: &JsonValue, repo_root: &Path, rules: &[CrateRule
                 };
                 if rule.forbidden_deps.contains(&dep_name) {
                     violations.push(format!("{name} (tier {}) 禁止依赖 `{dep_name}`", rule.tier));
-                }
-                // `rust-cordis-core` 只允许依赖 `rust-cordis-abi` 的纯数据错误子集（`default-features = false`
-                // 且不启用任何 feature），绝不允许拖入 C ABI / FFI / `unsafe` 符号。
-                if name == "rust-cordis-core" && dep_name == "rust-cordis-abi" {
-                    if let Some(rename) = dep.get("rename").and_then(JsonValue::as_str) {
-                        abi_dep_keys.insert(rename.to_string());
-                    }
-                    let uses_default = dep
-                        .get("uses_default_features")
-                        .and_then(JsonValue::as_bool)
-                        .unwrap_or(true);
-                    if uses_default {
-                        violations.push(
-                            "rust-cordis-core (tier 1) 依赖 `rust-cordis-abi` 必须设置 `default-features = false`（禁止开启 FFI）"
-                                .to_string(),
-                        );
-                    }
-                    if let Some(features) = dep.get("features").and_then(JsonValue::as_array) {
-                        for feat in features.iter().filter_map(JsonValue::as_str) {
-                            violations.push(format!(
-                                "rust-cordis-core (tier 1) 禁止开启 `rust-cordis-abi` 的 feature `{feat}`"
-                            ));
-                        }
-                    }
                 }
                 if dep_name == "tokio" {
                     if let Some(rename) = dep.get("rename").and_then(JsonValue::as_str) {
@@ -1130,11 +1058,6 @@ fn check_metadata_dag(metadata: &JsonValue, repo_root: &Path, rules: &[CrateRule
                             violations.push(format!(
                                 "{name} (tier {}) 的 Cargo feature `{feat_name}` 转发开启了禁止的 tokio feature `{forwarded_feat}`（`{entry}`）",
                                 rule.tier
-                            ));
-                        }
-                        if name == "rust-cordis-core" && abi_dep_keys.contains(dep_key) {
-                            violations.push(format!(
-                                "rust-cordis-core (tier 1) 的 Cargo feature `{feat_name}` 禁止转发开启 `rust-cordis-abi` feature `{forwarded_feat}`（`{entry}`）"
                             ));
                         }
                     }
@@ -1212,7 +1135,12 @@ fn check_consumer_lockfile_sync(repo_root: &Path) -> Vec<String> {
 }
 
 fn check_consumer_lockfile_str(lock_text: &str, expected_version: &str) -> Vec<String> {
-    const TRACKED: &[&str] = &["rust-cordis-abi", "rust-cordis-core", "rust-cordis-host"];
+    const TRACKED: &[&str] = &[
+        "rust-cordis-core",
+        "rust-cordis-macros",
+        "rust-cordis-process",
+        "rust-cordis-sdk",
+    ];
     let mut found: BTreeMap<String, String> = BTreeMap::new();
     let mut in_pkg = false;
     let mut cur_name: Option<String> = None;
@@ -1859,294 +1787,6 @@ fn check_workspace_module_boundaries(repo_root: &Path) -> Vec<String> {
     violations
 }
 
-fn strip_comments_and_strings_preserving_lines(src: &str) -> String {
-    let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
-    let bytes = src.as_bytes();
-    let len = bytes.len();
-    let mut out = String::with_capacity(len);
-    let mut i = 0usize;
-    let mut line = 1usize;
-
-    while i < len {
-        let b = bytes[i];
-        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
-            i = skip_line_comment(bytes, i);
-            out.push(' ');
-            continue;
-        }
-        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
-            let prev_line = line;
-            i = skip_block_comment(bytes, i, &mut line);
-            for _ in prev_line..line {
-                out.push('\n');
-            }
-            out.push(' ');
-            continue;
-        }
-        if let Some(next_i) = try_skip_raw_string(bytes, i, &mut line) {
-            let prev_line = line;
-            let _ = prev_line;
-            // Count newlines inside the skipped span directly so line count stays exact
-            for &byte in &bytes[i..next_i] {
-                if byte == b'\n' {
-                    out.push('\n');
-                }
-            }
-            out.push(' ');
-            i = next_i;
-            continue;
-        }
-        if b == b'"' || (b == b'b' && i + 1 < len && bytes[i + 1] == b'"') {
-            let next_i = skip_quoted_string(bytes, i, &mut line);
-            for &byte in &bytes[i..next_i] {
-                if byte == b'\n' {
-                    out.push('\n');
-                }
-            }
-            out.push(' ');
-            i = next_i;
-            continue;
-        }
-        if b == b'\'' {
-            if let Some(next_i) = try_skip_char_literal(src, bytes, i) {
-                out.push(' ');
-                i = next_i;
-                continue;
-            }
-        }
-        let ch = src[i..].chars().next().unwrap();
-        if ch == '\n' {
-            line += 1;
-        }
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn has_standalone_loader_path(line: &str) -> bool {
-    let bytes = line.as_bytes();
-    let mut offset = 0usize;
-    while let Some(pos) = line[offset..].find("loader::") {
-        let abs = offset + pos;
-        let prev_is_ident =
-            abs > 0 && (bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
-        if !prev_is_ident {
-            return true;
-        }
-        offset = abs + "loader::".len();
-    }
-    false
-}
-
-/// T2 载体（`rust-cordis-host`）冻结维护期 ratchet：
-/// - `[dependencies]` 仅允许白名单内已有依赖，禁止新增依赖扩张特性；
-/// - `crates/host/src/**/*.rs` 文件数与总行数受上限锁死（仅允许安全/缺陷维护）。
-const T2_HOST_FROZEN_ALLOWED_DEPS: &[&str] = &[
-    "cordis-core",
-    "cordis-abi",
-    "serde",
-    "serde_json",
-    "serde_yaml",
-    "unsafe-libyaml",
-    "tokio",
-    "dhat",
-    "semver",
-];
-const T2_HOST_MAX_SRC_FILES: usize = 24;
-const T2_HOST_MAX_SRC_LINES: usize = 30_200;
-
-fn parse_direct_dependencies_section(toml_text: &str) -> Vec<String> {
-    let mut deps = Vec::new();
-    let mut push_dep = |raw: &str| {
-        let name = raw.trim().trim_matches('"').trim_matches('\'');
-        if !name.is_empty() && !deps.iter().any(|existing| existing == name) {
-            deps.push(name.to_string());
-        }
-    };
-    let mut in_deps = false;
-    for raw_line in toml_text.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            let header = &line[1..line.len() - 1];
-            if header == "dependencies"
-                || (header.starts_with("target.") && header.ends_with(".dependencies"))
-            {
-                in_deps = true;
-            } else if let Some(sub) = header.strip_prefix("dependencies.") {
-                in_deps = false;
-                if let Some(crate_name) = sub.split('.').next() {
-                    push_dep(crate_name);
-                }
-            } else if header.starts_with("target.") {
-                in_deps = false;
-                if let Some((_, sub)) = header.split_once(".dependencies.") {
-                    if let Some(crate_name) = sub.split('.').next() {
-                        push_dep(crate_name);
-                    }
-                }
-            } else {
-                in_deps = false;
-            }
-            continue;
-        }
-        if in_deps {
-            if let Some((key, _)) = line.split_once('=') {
-                if let Some(crate_name) = key.trim().split('.').next() {
-                    push_dep(crate_name);
-                }
-            }
-        }
-    }
-    deps
-}
-
-fn check_t2_host_frozen_ratchet(repo_root: &Path) -> Vec<String> {
-    check_t2_host_frozen_ratchet_with_limits(
-        repo_root,
-        T2_HOST_FROZEN_ALLOWED_DEPS,
-        T2_HOST_MAX_SRC_FILES,
-        T2_HOST_MAX_SRC_LINES,
-    )
-}
-
-fn check_t2_host_frozen_ratchet_with_limits(
-    repo_root: &Path,
-    allowed_deps: &[&str],
-    max_src_files: usize,
-    max_src_lines: usize,
-) -> Vec<String> {
-    let mut violations = Vec::new();
-    let manifest = repo_root.join("crates/host/Cargo.toml");
-    let src_dir = repo_root.join("crates/host/src");
-
-    match std::fs::read_to_string(&manifest) {
-        Ok(text) => {
-            for dep in parse_direct_dependencies_section(&text) {
-                if !allowed_deps.contains(&dep.as_str()) {
-                    violations.push(format!(
-                        "T2 host 冻结守卫：`crates/host/Cargo.toml` 禁止新增依赖 `{dep}`（T2 处于冻结维护期）"
-                    ));
-                }
-            }
-        }
-        Err(err) => {
-            violations.push(format!(
-                "T2 host 冻结守卫：读取 {} 失败（fail closed）：{err}",
-                manifest.display()
-            ));
-        }
-    }
-
-    if !src_dir.is_dir() {
-        violations
-            .push("T2 host 冻结守卫：未发现 `crates/host/src/` 目录（fail closed）".to_string());
-        return violations;
-    }
-
-    let (files, dir_errors) = collect_rs_files(&src_dir);
-    violations.extend(dir_errors);
-    if files.len() > max_src_files {
-        violations.push(format!(
-            "T2 host 冻结守卫：`crates/host/src` 源文件数为 {}，超过冻结上限 {max_src_files}",
-            files.len()
-        ));
-    }
-
-    let mut total_lines = 0usize;
-    for path in &files {
-        match std::fs::read_to_string(path) {
-            Ok(text) => total_lines += text.lines().count(),
-            Err(err) => violations.push(format!(
-                "T2 host 冻结守卫：读取 {} 失败：{err}",
-                path.display()
-            )),
-        }
-    }
-    if total_lines > max_src_lines {
-        violations.push(format!(
-            "T2 host 冻结守卫：`crates/host/src` 总行数为 {total_lines}，超过冻结上限 {max_src_lines}"
-        ));
-    }
-
-    violations
-}
-
-/// `source-loader` 单向边界规则：`host::source` 禁止反向依赖 `loader`（fail-closed）。
-fn check_host_source_loader_boundary(repo_root: &Path) -> Vec<String> {
-    let source_rs = repo_root.join("crates/host/src/source.rs");
-    let source_dir = repo_root.join("crates/host/src/source");
-    let mut violations = Vec::new();
-
-    if !source_rs.is_file() {
-        violations.push("未发现 `crates/host/src/source.rs`（fail closed）".to_string());
-    }
-    if !source_dir.is_dir() {
-        violations.push("未发现 `crates/host/src/source/` 目录（fail closed）".to_string());
-        return violations;
-    }
-
-    let (mut files, dir_errors) = collect_rs_files(&source_dir);
-    violations.extend(dir_errors);
-    if files.is_empty() {
-        violations.push(
-            "未在 `crates/host/src/source/` 中发现任何 `.rs` 源文件（fail closed）".to_string(),
-        );
-    }
-    if source_rs.is_file() {
-        files.insert(0, source_rs);
-    }
-
-    for path in files {
-        let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if file_name == "tests.rs" || file_name.ends_with("_tests.rs") {
-            continue;
-        }
-        let rel = path
-            .strip_prefix(repo_root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let Ok(src) = std::fs::read_to_string(&path) else {
-            violations.push(format!("{rel}: 无法读取源文件（fail closed）"));
-            continue;
-        };
-
-        let mut flagged_lines = BTreeSet::new();
-        for (line_no, stmt) in extract_top_level_use_statements(&src) {
-            if stmt.contains("crate::loader")
-                || stmt.contains("super::loader")
-                || has_standalone_loader_path(&stmt)
-            {
-                flagged_lines.insert(line_no);
-            }
-        }
-
-        let stripped = strip_comments_and_strings_preserving_lines(&src);
-        for (idx, line) in stripped.lines().enumerate() {
-            if line.contains("crate::loader")
-                || line.contains("super::loader")
-                || has_standalone_loader_path(line)
-            {
-                flagged_lines.insert(idx + 1);
-            }
-        }
-
-        for line_no in flagged_lines {
-            violations.push(format!(
-                "{rel}:{line_no}: `host::source` 禁止反向依赖 `loader`"
-            ));
-        }
-    }
-
-    violations
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2423,7 +2063,6 @@ mod tests {
         let manifest = |sub: &str| format!("/repo/crates/{sub}/Cargo.toml");
         let forwarded_metadata = json!({
             "packages": [
-                { "name": "rust-cordis-abi", "manifest_path": manifest("abi"), "dependencies": [] },
                 { "name": "rust-cordis-macros", "manifest_path": manifest("macros"), "dependencies": [] },
                 {
                     "name": "rust-cordis-core",
@@ -2437,10 +2076,8 @@ mod tests {
                     }
                 },
                 { "name": "rust-cordis-sdk", "manifest_path": manifest("sdk"), "dependencies": [] },
-                { "name": "rust-cordis-host", "manifest_path": manifest("host"), "dependencies": [] },
                 { "name": "rust-cordis-process", "manifest_path": manifest("process"), "dependencies": [] },
-                { "name": "cordis-components", "manifest_path": manifest("components"), "dependencies": [] },
-                { "name": "cordis-cli", "manifest_path": manifest("cli"), "dependencies": [] }
+                { "name": "cordis-components", "manifest_path": manifest("components"), "dependencies": [] }
             ]
         });
         let violations = check_metadata_dag(&forwarded_metadata, &root, CRATE_RULES);
@@ -2459,81 +2096,32 @@ mod tests {
     }
 
     #[test]
-    fn crate_dag_guard_rejects_core_enabling_abi_ffi_feature() {
-        let root = PathBuf::from("/repo");
-        let manifest = |sub: &str| format!("/repo/crates/{sub}/Cargo.toml");
-        let bad_metadata = json!({
-            "packages": [
-                { "name": "rust-cordis-abi", "manifest_path": manifest("abi"), "dependencies": [] },
-                { "name": "rust-cordis-macros", "manifest_path": manifest("macros"), "dependencies": [] },
-                {
-                    "name": "rust-cordis-core",
-                    "manifest_path": manifest("core"),
-                    "dependencies": [
-                        {
-                            "name": "rust-cordis-abi",
-                            "rename": "cordis-abi",
-                            "kind": null,
-                            "uses_default_features": true,
-                            "features": ["ffi"]
-                        }
-                    ],
-                    "features": {
-                        "leak_ffi": ["cordis-abi/ffi"]
-                    }
-                },
-                { "name": "rust-cordis-sdk", "manifest_path": manifest("sdk"), "dependencies": [] },
-                { "name": "rust-cordis-host", "manifest_path": manifest("host"), "dependencies": [] },
-                { "name": "rust-cordis-process", "manifest_path": manifest("process"), "dependencies": [] },
-                { "name": "cordis-components", "manifest_path": manifest("components"), "dependencies": [] },
-                { "name": "cordis-cli", "manifest_path": manifest("cli"), "dependencies": [] }
-            ]
-        });
-        let violations = check_metadata_dag(&bad_metadata, &root, CRATE_RULES);
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.contains("default-features = false")),
-            "{violations:?}"
-        );
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.contains("rust-cordis-abi") && v.contains("ffi")),
-            "{violations:?}"
-        );
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.contains("leak_ffi") && v.contains("cordis-abi/ffi")),
-            "{violations:?}"
-        );
-    }
-
-    #[test]
     fn consumer_lockfile_and_markdown_link_guards_catch_drift_and_dead_links() {
         let stale_lock = r#"
 [[package]]
-name = "rust-cordis-abi"
-version = "0.1.3"
-[[package]]
 name = "rust-cordis-core"
-version = "0.1.5"
+version = "0.4.0"
 [[package]]
-name = "rust-cordis-host"
-version = "0.1.3"
+name = "rust-cordis-macros"
+version = "0.3.0"
+[[package]]
+name = "rust-cordis-process"
+version = "0.3.0"
+[[package]]
+name = "rust-cordis-sdk"
+version = "0.4.0"
 "#;
-        let lock_v = check_consumer_lockfile_str(stale_lock, "0.1.5");
+        let lock_v = check_consumer_lockfile_str(stale_lock, "0.4.0");
         assert!(
             lock_v
                 .iter()
-                .any(|v| v.contains("rust-cordis-abi") && v.contains("0.1.3")),
+                .any(|v| v.contains("rust-cordis-macros") && v.contains("0.3.0")),
             "{lock_v:?}"
         );
         assert!(
             lock_v
                 .iter()
-                .any(|v| v.contains("rust-cordis-host") && v.contains("0.1.3")),
+                .any(|v| v.contains("rust-cordis-process") && v.contains("0.3.0")),
             "{lock_v:?}"
         );
 
@@ -2556,52 +2144,37 @@ version = "0.1.3"
         let bad_metadata = json!({
             "packages": [
                 {
-                    "name": "rust-cordis-abi",
-                    "manifest_path": manifest("abi"),
+                    "name": "rust-cordis-macros",
+                    "manifest_path": manifest("macros"),
                     "dependencies": [
                         { "name": "tokio", "kind": null, "features": [] }
                     ]
-                },
-                {
-                    "name": "rust-cordis-macros",
-                    "manifest_path": manifest("macros"),
-                    "dependencies": []
                 },
                 {
                     "name": "rust-cordis-core",
                     "manifest_path": manifest("core"),
                     "dependencies": [
                         { "name": "tokio", "kind": null, "features": ["full"] },
-                        { "name": "rust-cordis-host", "kind": null, "features": [] }
+                        { "name": "rust-cordis-process", "kind": null, "features": [] }
                     ]
                 },
                 {
                     "name": "rust-cordis-sdk",
                     "manifest_path": manifest("sdk"),
                     "dependencies": [
-                        { "name": "rust-cordis-host", "kind": null, "features": [] }
+                        { "name": "rust-cordis-process", "kind": null, "features": [] }
                     ]
-                },
-                {
-                    "name": "rust-cordis-host",
-                    "manifest_path": manifest("host"),
-                    "dependencies": []
                 },
                 {
                     "name": "rust-cordis-process",
                     "manifest_path": manifest("process"),
                     "dependencies": [
-                        { "name": "rust-cordis-host", "kind": null, "features": [] }
+                        { "name": "rust-cordis-sdk", "kind": null, "features": [] }
                     ]
                 },
                 {
                     "name": "cordis-components",
                     "manifest_path": manifest("components"),
-                    "dependencies": []
-                },
-                {
-                    "name": "cordis-cli",
-                    "manifest_path": manifest("cli"),
                     "dependencies": []
                 },
                 {
@@ -2616,7 +2189,7 @@ version = "0.1.3"
         assert!(
             violations
                 .iter()
-                .any(|v| v.contains("rust-cordis-abi") && v.contains("tokio")),
+                .any(|v| v.contains("rust-cordis-macros") && v.contains("tokio")),
             "{violations:?}"
         );
         assert!(
@@ -2634,13 +2207,13 @@ version = "0.1.3"
         assert!(
             violations
                 .iter()
-                .any(|v| v.contains("rust-cordis-sdk") && v.contains("rust-cordis-host")),
+                .any(|v| v.contains("rust-cordis-sdk") && v.contains("rust-cordis-process")),
             "{violations:?}"
         );
         assert!(
             violations
                 .iter()
-                .any(|v| v.contains("rust-cordis-process") && v.contains("rust-cordis-host")),
+                .any(|v| v.contains("rust-cordis-process") && v.contains("rust-cordis-sdk")),
             "{violations:?}"
         );
         assert!(
@@ -2657,7 +2230,6 @@ version = "0.1.3"
         let manifest = |dir: &str| format!(r"E:\fake-repo\crates\{dir}\Cargo.toml");
         let bad_metadata = serde_json::json!({
             "packages": [
-                { "name": "rust-cordis-abi", "manifest_path": manifest("abi"), "dependencies": [] },
                 { "name": "rust-cordis-macros", "manifest_path": manifest("macros"), "dependencies": [] },
                 { "name": "rust-cordis-core", "manifest_path": manifest("core"), "dependencies": [] },
                 {
@@ -2667,42 +2239,16 @@ version = "0.1.3"
                         { "name": "rust-cordis-process", "kind": null, "features": [] }
                     ]
                 },
-                {
-                    "name": "rust-cordis-host",
-                    "manifest_path": manifest("host"),
-                    "dependencies": [
-                        { "name": "rust-cordis-process", "kind": null, "features": [] }
-                    ]
-                },
                 { "name": "rust-cordis-process", "manifest_path": manifest("process"), "dependencies": [] },
-                { "name": "cordis-components", "manifest_path": manifest("components"), "dependencies": [] },
-                {
-                    "name": "cordis-cli",
-                    "manifest_path": manifest("cli"),
-                    "dependencies": [
-                        { "name": "cordis-components", "kind": null, "features": [] }
-                    ]
-                }
+                { "name": "cordis-components", "manifest_path": manifest("components"), "dependencies": [] }
             ]
         });
 
         let violations = check_metadata_dag(&bad_metadata, &root, CRATE_RULES);
         assert!(
             violations.iter().any(|v| v.contains("同层横向依赖")
-                && v.contains("rust-cordis-host")
-                && v.contains("rust-cordis-process")),
-            "{violations:?}"
-        );
-        assert!(
-            violations.iter().any(|v| v.contains("同层横向依赖")
                 && v.contains("rust-cordis-sdk")
                 && v.contains("rust-cordis-process")),
-            "{violations:?}"
-        );
-        assert!(
-            violations.iter().any(|v| v.contains("同层横向依赖")
-                && v.contains("cordis-cli")
-                && v.contains("cordis-components")),
             "{violations:?}"
         );
     }
@@ -3075,138 +2621,6 @@ version = "0.1.3"
         assert!(
             good_problems.is_empty(),
             "正例不应产生任何违规：{good_problems:?}"
-        );
-    }
-
-    #[test]
-    fn host_source_loader_boundary_guard_enforces_unidirectional_boundary() {
-        // 1. 缺失 source.rs / source/ 目录必须 fail-closed
-        let empty = TempDir::new("source-loader-empty");
-        let empty_problems = check_host_source_loader_boundary(&empty.path);
-        assert!(
-            empty_problems.iter().any(|p| p.contains("fail closed")),
-            "缺失 source.rs / source/ 必须 fail-closed：{empty_problems:?}"
-        );
-
-        // 2. 正例：注释与字符串中提到 loader 应放行
-        let good = TempDir::new("source-loader-good");
-        let src_dir = good.path.join("crates/host/src");
-        std::fs::create_dir_all(src_dir.join("source")).unwrap();
-        std::fs::write(
-            src_dir.join("source.rs"),
-            "/// `crate::loader::LoaderConfig` 只出现在文档注释里。\npub mod disk;\npub fn note() -> &'static str { \"crate::loader::LOADER_ID\" }\n",
-        )
-        .unwrap();
-        std::fs::write(
-            src_dir.join("source/disk.rs"),
-            "// super::loader::Foo\npub struct DiskPluginSource;\n",
-        )
-        .unwrap();
-        let good_problems = check_host_source_loader_boundary(&good.path);
-        assert!(
-            good_problems.is_empty(),
-            "正例不应触发反向依赖违规：{good_problems:?}"
-        );
-
-        // 3. 负例：顶层 use crate::loader::... 必须被拦截
-        let bad_use = TempDir::new("source-loader-bad-use");
-        let bad_use_dir = bad_use.path.join("crates/host/src");
-        std::fs::create_dir_all(bad_use_dir.join("source")).unwrap();
-        std::fs::write(bad_use_dir.join("source.rs"), "pub mod disk;\n").unwrap();
-        std::fs::write(
-            bad_use_dir.join("source/disk.rs"),
-            "use crate::loader::LoaderConfig;\n",
-        )
-        .unwrap();
-        let bad_use_problems = check_host_source_loader_boundary(&bad_use.path);
-        assert!(
-            bad_use_problems
-                .iter()
-                .any(|p| p.contains("crates/host/src/source/disk.rs:1:")),
-            "use crate::loader 必须被拦截：{bad_use_problems:?}"
-        );
-
-        // 4. 负例：函数体内联路径引用 crate::loader::... 必须被拦截
-        let bad_inline = TempDir::new("source-loader-bad-inline");
-        let bad_inline_dir = bad_inline.path.join("crates/host/src");
-        std::fs::create_dir_all(bad_inline_dir.join("source")).unwrap();
-        std::fs::write(
-            bad_inline_dir.join("source.rs"),
-            "pub fn leak() -> &'static str {\n    crate::loader::LOADER_ID\n}\n",
-        )
-        .unwrap();
-        std::fs::write(bad_inline_dir.join("source/disk.rs"), "pub struct S;\n").unwrap();
-        let bad_inline_problems = check_host_source_loader_boundary(&bad_inline.path);
-        assert!(
-            bad_inline_problems
-                .iter()
-                .any(|p| p.contains("crates/host/src/source.rs:2:")),
-            "内联 crate::loader 引用必须被拦截：{bad_inline_problems:?}"
-        );
-    }
-
-    #[test]
-    fn t2_host_frozen_ratchet_rejects_new_deps_new_files_and_loc_growth() {
-        // 1. 真实仓库必须通过冻结守卫
-        let real_problems = check_t2_host_frozen_ratchet(&crate::inventory::repo_root());
-        assert!(
-            real_problems.is_empty(),
-            "真实仓库应通过 T2 host 冻结守卫：{real_problems:?}"
-        );
-
-        // 2. 正例
-        let good = TempDir::new("t2-frozen-good");
-        let good_src = good.path.join("crates/host/src");
-        std::fs::create_dir_all(&good_src).unwrap();
-        std::fs::write(
-            good.path.join("crates/host/Cargo.toml"),
-            "[package]\nname = \"rust-cordis-host\"\n\n[dependencies]\ncordis-core = \"0.2\"\n",
-        )
-        .unwrap();
-        std::fs::write(good_src.join("lib.rs"), "pub fn ok() {}\n").unwrap();
-        assert!(
-            check_t2_host_frozen_ratchet_with_limits(&good.path, &["cordis-core"], 1, 5).is_empty()
-        );
-
-        // 3. 负例：新增依赖 + 新增文件 + 超出 LOC 上限必须全部被拦截
-        let bad = TempDir::new("t2-frozen-bad");
-        let bad_src = bad.path.join("crates/host/src");
-        std::fs::create_dir_all(&bad_src).unwrap();
-        std::fs::write(
-            bad.path.join("crates/host/Cargo.toml"),
-            "[package]\nname = \"rust-cordis-host\"\n\n[dependencies]\ncordis-core = \"0.2\"\nreqwest = \"0.12\"\nbaz.version = \"0.1\"\n\n[dependencies.foo]\nversion = \"0.1\"\n\n[target.'cfg(windows)'.dependencies]\nwinapi = \"0.3\"\n\n[target.'cfg(unix)'.dependencies.bar]\nversion = \"0.1\"\n",
-        )
-        .unwrap();
-        std::fs::write(bad_src.join("lib.rs"), "a\nb\nc\nd\n").unwrap();
-        std::fs::write(bad_src.join("extra.rs"), "e\nf\n").unwrap();
-        let problems = check_t2_host_frozen_ratchet_with_limits(&bad.path, &["cordis-core"], 1, 5);
-        assert!(
-            problems.iter().any(|p| p.contains("reqwest")),
-            "新增依赖必须被拦截：{problems:?}"
-        );
-        assert!(
-            problems.iter().any(|p| p.contains("baz")),
-            "dotted key 新增依赖必须被拦截：{problems:?}"
-        );
-        assert!(
-            problems.iter().any(|p| p.contains("foo")),
-            "[dependencies.<crate>] 子表新增依赖必须被拦截：{problems:?}"
-        );
-        assert!(
-            problems.iter().any(|p| p.contains("winapi")),
-            "target-specific 新增依赖必须被拦截：{problems:?}"
-        );
-        assert!(
-            problems.iter().any(|p| p.contains("bar")),
-            "[target.<cfg>.dependencies.<crate>] 子表新增依赖必须被拦截：{problems:?}"
-        );
-        assert!(
-            problems.iter().any(|p| p.contains("源文件数")),
-            "新增源文件必须被拦截：{problems:?}"
-        );
-        assert!(
-            problems.iter().any(|p| p.contains("总行数")),
-            "超出行数上限必须被拦截：{problems:?}"
         );
     }
 }

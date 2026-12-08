@@ -55,7 +55,7 @@ pub struct CallOutcomeDetail<'a> {
     pub entered_provider: bool,
 }
 
-/// 宿主级服务调用拦截器（同时覆盖 T1/T2/T3 的 `call_iface` 与 `call_iface_stream`）。
+/// 宿主级服务调用拦截器（同时覆盖 T1/T3 的 `call_iface` 与 `call_iface_stream`）。
 pub trait CallInterceptor: Send + Sync + 'static {
     /// 拦截器标识名（用于 panic 诊断与审计日志）。
     fn name(&self) -> &str;

@@ -555,3 +555,294 @@ async fn self_spawning_untraced_stream_provider_drains_in_flight_before_dispose(
     );
     app.close().await;
 }
+
+#[tokio::test]
+async fn async_handoff_stream_provider_drains_in_flight_before_dispose() {
+    use cordis_core::{BoxFuture, CallContext, ExternService, StreamSink};
+
+    // Async `call_stream` that yields (`Poll::Pending`) during async setup before handing `sink`
+    // off to a background task and returning `Ok(())` while the stream is still open.
+    struct AsyncHandoffStreamSvc {
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        in_flight: Arc<AtomicUsize>,
+    }
+    impl ExternService for AsyncHandoffStreamSvc {
+        fn service(&self) -> &str {
+            "async-handoff-stream"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn methods(&self) -> Vec<String> {
+            vec!["watch".to_string()]
+        }
+        fn call(
+            &self,
+            _ctx: CallContext,
+            _m: String,
+            _a: Config,
+        ) -> BoxFuture<cordis_core::Result<Config>> {
+            Box::pin(async { Ok(Config::Null) })
+        }
+        fn call_stream(
+            &self,
+            _ctx: CallContext,
+            _m: String,
+            _a: Config,
+            sink: StreamSink,
+        ) -> BoxFuture<cordis_core::Result<()>> {
+            let entered = self.entered.clone();
+            let release = self.release.clone();
+            let in_flight = self.in_flight.clone();
+            Box::pin(async move {
+                // Force `Poll::Pending` before handing off the sink to a background task.
+                tokio::task::yield_now().await;
+                in_flight.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let _ = sink.send(Config::from("async-chunk-1")).await;
+                    entered.notify_one();
+                    release.notified().await;
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    sink.close();
+                });
+                Ok(())
+            })
+        }
+    }
+
+    let app = App::new();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let disposer_saw_in_flight = Arc::new(AtomicUsize::new(999));
+
+    let entered_c = entered.clone();
+    let release_c = release.clone();
+    let in_flight_c = in_flight.clone();
+    let disposer_saw_c = disposer_saw_in_flight.clone();
+
+    let provider = plugin_fn(
+        "async-handoff-stream-provider",
+        Inject::default(),
+        move |ctx: Ctx, _cfg| {
+            let entered_c = entered_c.clone();
+            let release_c = release_c.clone();
+            let in_flight_c = in_flight_c.clone();
+            let disposer_saw_c = disposer_saw_c.clone();
+            Box::pin(async move {
+                let in_flight_d = in_flight_c.clone();
+                ctx.effect(move |_| {
+                    cordis_core::Disposable::new(move || {
+                        Box::pin(async move {
+                            disposer_saw_c
+                                .store(in_flight_d.load(Ordering::SeqCst), Ordering::SeqCst);
+                        })
+                    })
+                });
+                ctx.provide_iface(
+                    "async-handoff-stream@1",
+                    Arc::new(AsyncHandoffStreamSvc {
+                        entered: entered_c,
+                        release: release_c,
+                        in_flight: in_flight_c,
+                    }),
+                )?;
+                Ok(())
+            })
+        },
+    );
+    let prov = app.plugin(provider, Config::Null).await.unwrap();
+
+    let mut stream = app
+        .root
+        .call_iface_stream("async-handoff-stream@1", 1, "watch", Config::Null)
+        .expect("open async handoff stream");
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .expect("async handoff stream task should enter within 5s");
+    assert_eq!(
+        stream.next().await.unwrap(),
+        Some(Config::from("async-chunk-1"))
+    );
+
+    let dispose_task = tokio::spawn(async move { prov.dispose().await });
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert_eq!(
+        disposer_saw_in_flight.load(Ordering::SeqCst),
+        999,
+        "Poll::Pending 后后台移交 sink 尚未收尾，provider disposer 不得提前运行"
+    );
+
+    release.notify_one();
+    assert_eq!(stream.next().await.unwrap(), None);
+    drop(stream);
+    dispose_task.await.unwrap();
+    assert_eq!(
+        disposer_saw_in_flight.load(Ordering::SeqCst),
+        0,
+        "provider disposer 执行时异步移交的流必须已排空"
+    );
+    app.close().await;
+}
+
+#[tokio::test]
+async fn implicit_eof_releases_handoff_in_flight_guard_while_stream_retained() {
+    use cordis_core::{
+        BoxFuture, CallContext, CallOptions, ExternService, Outcome, StreamSink, TraceRecord,
+        TraceSink,
+    };
+    use std::sync::Mutex;
+
+    struct TraceCollector(Arc<Mutex<Vec<TraceRecord>>>);
+    impl TraceSink for TraceCollector {
+        fn record(&self, record: TraceRecord) {
+            self.0.lock().unwrap().push(record);
+        }
+    }
+
+    struct ImplicitEofHandoffSvc {
+        release: Arc<tokio::sync::Notify>,
+        in_flight: Arc<AtomicUsize>,
+    }
+
+    impl ExternService for ImplicitEofHandoffSvc {
+        fn service(&self) -> &str {
+            "implicit-eof-stream"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn methods(&self) -> Vec<String> {
+            vec!["watch".to_string()]
+        }
+        fn is_async_stream(&self) -> bool {
+            true
+        }
+        fn trace_native_calls(&self) -> bool {
+            true
+        }
+        fn call(
+            &self,
+            _ctx: CallContext,
+            _method: String,
+            _args: Config,
+        ) -> BoxFuture<cordis_core::Result<Config>> {
+            Box::pin(async { Ok(Config::Null) })
+        }
+        fn call_stream(
+            &self,
+            _ctx: CallContext,
+            _method: String,
+            _args: Config,
+            sink: StreamSink,
+        ) -> BoxFuture<cordis_core::Result<()>> {
+            let release = self.release.clone();
+            let in_flight = self.in_flight.clone();
+            Box::pin(async move {
+                tokio::task::yield_now().await;
+                in_flight.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let _ = sink.send(Config::from("implicit-chunk-1")).await;
+                    release.notified().await;
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    // Intentionally drop `sink` WITHOUT calling `sink.close()` (implicit EOF).
+                    drop(sink);
+                });
+                Ok(())
+            })
+        }
+    }
+
+    let app = App::new();
+    let traces = Arc::new(Mutex::new(Vec::new()));
+    assert!(app.set_trace_sink(Arc::new(TraceCollector(traces.clone()))));
+
+    let release = Arc::new(tokio::sync::Notify::new());
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let disposer_saw_in_flight = Arc::new(AtomicUsize::new(999));
+
+    let release_c = release.clone();
+    let in_flight_c = in_flight.clone();
+    let disposer_saw_c = disposer_saw_in_flight.clone();
+    let provider = plugin_fn(
+        "implicit-eof-provider",
+        Inject::default(),
+        move |ctx: Ctx, _| {
+            let release_c = release_c.clone();
+            let in_flight_c = in_flight_c.clone();
+            let disposer_saw_c = disposer_saw_c.clone();
+            Box::pin(async move {
+                let in_flight_d = in_flight_c.clone();
+                ctx.effect(move |_| {
+                    cordis_core::Disposable::new(move || {
+                        Box::pin(async move {
+                            disposer_saw_c
+                                .store(in_flight_d.load(Ordering::SeqCst), Ordering::SeqCst);
+                        })
+                    })
+                });
+                ctx.provide_iface(
+                    "implicit-eof-stream@1",
+                    Arc::new(ImplicitEofHandoffSvc {
+                        release: release_c,
+                        in_flight: in_flight_c,
+                    }),
+                )?;
+                Ok(())
+            })
+        },
+    );
+    let prov = app.plugin(provider, Config::Null).await.unwrap();
+
+    // Also attach a CallOptions timeout to prove the timeout watcher does NOT retain a
+    // `StreamSink` clone that would block implicit EOF disconnection.
+    let mut stream = app
+        .root
+        .call_iface_stream_with(
+            "implicit-eof-stream@1",
+            1,
+            "watch",
+            Config::Null,
+            CallOptions::new().with_timeout(std::time::Duration::from_secs(30)),
+        )
+        .expect("open implicit EOF handoff stream");
+
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+            .await
+            .expect("chunk-1 must arrive")
+            .unwrap(),
+        Some(Config::from("implicit-chunk-1"))
+    );
+
+    release.notify_one();
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+            .await
+            .expect("implicit EOF must arrive without waiting for timeout")
+            .unwrap(),
+        None
+    );
+
+    // Keep `stream` ALIVE across provider disposal — implicit EOF must have already released
+    // `in_flight_guard` and settled the trace observer as `Outcome::Ok`.
+    tokio::time::timeout(std::time::Duration::from_secs(3), prov.dispose())
+        .await
+        .expect(
+            "prov.dispose() must not hang while consumer retains AsyncStream after implicit EOF",
+        );
+    assert_eq!(disposer_saw_in_flight.load(Ordering::SeqCst), 0);
+
+    {
+        let recorded = traces.lock().unwrap();
+        let rec = recorded
+            .iter()
+            .find(|r| r.name.as_ref() == "implicit-eof-stream@1.watch")
+            .expect("implicit EOF must settle TraceRecord before stream drop");
+        assert_eq!(rec.outcome, Outcome::Ok);
+    }
+
+    drop(stream);
+    app.close().await;
+}

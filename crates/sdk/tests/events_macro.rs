@@ -1,10 +1,10 @@
 //! M6 红测试：`#[cordis::events]`（G12）——typed 事件面。
 //!
 //! 两条硬约束：
-//! - **事件名逐字**（§0.3 取代清单⑦）：`"tools/before-invoke"` 就是这一个字符串，宏**绝不**
-//!   加前缀/命名空间——ABI 侧拦截名是硬编码的，改了就静默失配；
-//! - 载荷走 **JSON 信封**（`Dyn::new(ExternValue(json))`，与宿主 `json_to_args` 同一形态）：
-//!   typed 监听器（T1）与动态库监听器（T2）看到的是**同一份载荷**，`next` 也能跨 ABI 接力。
+//! - **事件名逐字**：`"tools/before-invoke"` 就是这一个字符串，宏**绝不**
+//!   加前缀/命名空间；
+//! - 载荷走 **JSON 信封**（`Dyn::new(ExternValue(json))`）：
+//!   typed 监听器与弱类型 JSON 监听器看到的是**同一份载荷**，`next` 也沿同一份 JSON 接力。
 
 use std::sync::Mutex;
 

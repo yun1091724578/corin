@@ -219,7 +219,7 @@ async fn empty_registry_degrades_gracefully() {
     assert!(err.contains("注册表"), "卸载之后注册要说清原因：{err}");
 }
 
-/// M7-附加：typed/JSON 面（T2 走的那条路）与原生句柄**共用同一张表**。
+/// M7-附加：typed/JSON 面（跨载体走的那条路）与原生句柄**共用同一张表**。
 #[tokio::test]
 async fn typed_registry_face_shares_the_table_with_the_native_handle() {
     let app = App::new();

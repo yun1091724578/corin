@@ -1,46 +1,65 @@
 //! `cargo xtask package-check` 的隔离消费者：只用**打包产物**里的公开 API
-//! 装载一个插件，完成一次跨 ABI 的服务调用，然后断言关闭后实例归零。
-//!
-//! 插件是"不经动态库的 ABI 形状插件"：`cordis_abi::sdk::build_plugin` 造描述表，
-//! 宿主侧的 `apply_via_with_error_format` 走真实装载路径。SDK 的 `attach` 收到的是
-//! **真实宿主函数表**，因此 `ctx.require` / `ctx.provide` 都是跨 C-ABI 的真实调用，
-//! 不是进程内的旁路——宿主侧任何一个可观测行为被改坏（服务值读不回来、返回值被改写、
-//! 实例不注销），下面的断言就会红。
-//!
-//! 只依赖公开 API：`cordis_core`（内核）、`cordis_abi::sdk`（插件侧 SDK）、
-//! `cordis_host`（宿主装载入口与诊断口）。任何内部测试辅助都没有引用。
+//! 验证 `rust-cordis-core` / `rust-cordis-macros` / `rust-cordis-process` / `rust-cordis-sdk`
+//! 四个可发布 crate 的 T1 强类型 Client、统一治理白名单与真实 T3 跨进程值/流调用闭环。
 
-use cordis_abi::sdk;
-use cordis_core::{unique_key, App, Config, Dyn, ExternValue, FnPlugin, FiberState, Inject, Plugin};
-use cordis_host::{apply_via_with_error_format, host_api, loaded_instances, CallFn};
+use cordis::{
+    method_allow_list_for, set_method_allow_list_for, ErrorPayload, MethodAllowList,
+};
+use cordis_core::{
+    plugin_fn, App, CloseStatus, Config, FiberState, Inject, PushOutcome, StreamSink,
+};
 use cordis_process::{
-    validate_json_schema, MethodIoSchema, ProcessPlugin, ProcessServiceConfig, WorkerSpec,
+    default_safe_env_allowlist, validate_json_schema, AsyncWorkerConfig, MethodIoSchema,
+    ProcessPlugin, ProcessServiceConfig, WorkerSpec,
 };
 use serde_json::json;
-use std::path::PathBuf;
 use std::sync::Arc;
 
-/// 消费者自己注入的探针值。插件必须把它读回去再派生——写死的默认文案会立刻红。
 const PROBE_TEXT: &str = "package-check-probe";
-const PROBE_TIMES: u64 = 7;
 
-/// 验证 `rust-cordis-sdk` + `rust-cordis-macros` 打包产物能独立展开并跑通 typed/JSON 双面调用。
 #[cordis::service(name = "sdk_probe", version = 1, envelope = "object")]
 pub trait SdkProbe {
-    async fn upper(&self, text: String) -> Result<String, String>;
+    async fn upper(&self, text: String) -> Result<String, ErrorPayload>;
+    #[stream]
+    async fn chunks(&self, text: String, sink: StreamSink) -> Result<(), ErrorPayload>;
 }
 
 struct SdkProbeImpl;
 
 #[cordis::service_impl]
 impl SdkProbe for SdkProbeImpl {
-    async fn upper(&self, text: String) -> Result<String, String> {
+    async fn upper(&self, text: String) -> Result<String, ErrorPayload> {
         Ok(text.to_uppercase())
+    }
+
+    async fn chunks(&self, text: String, sink: StreamSink) -> Result<(), ErrorPayload> {
+        for part in text.split('-') {
+            if sink.send(json!(part.to_uppercase())).await != PushOutcome::Sent {
+                return Ok(());
+            }
+        }
+        sink.close();
+        Ok(())
     }
 }
 
 #[tokio::main]
 async fn main() {
+    // 自举 T3 worker 模式：由下面的宿主逻辑通过 `current_exe() --t3-worker` 拉起。
+    if std::env::args().nth(1).as_deref() == Some("--t3-worker") {
+        if let Err(err) = cordis_process::serve_service(
+            SdkProbeService,
+            Arc::new(SdkProbeImpl),
+            AsyncWorkerConfig::default(),
+        )
+        .await
+        {
+            eprintln!("PACKAGE-CHECK T3 WORKER FAILED: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if let Err(err) = run().await {
         eprintln!("PACKAGE-CHECK FAILED: {err}");
         std::process::exit(1);
@@ -48,38 +67,30 @@ async fn main() {
 }
 
 async fn run() -> Result<(), String> {
-    // 插件侧 SDK 与宿主函数表对接（copy-on-attach）。必须在造插件之前。
-    unsafe { sdk::attach(host_api()) };
-
-    let desc = sdk::build_plugin("package-check", &[], |ctx: &sdk::Ctx, _config| {
-        // 跨 ABI 读：走宿主的 ctx_require。
-        let input = ctx.require("probe.input")?;
-        let text = input
-            .get("text")
-            .and_then(|value| value.as_str())
-            .ok_or("probe.input.text 必须是字符串")?;
-        let times = input
-            .get("times")
-            .and_then(|value| value.as_u64())
-            .ok_or("probe.input.times 必须是整数")?;
-        // 跨 ABI 写：走宿主的 ctx_provide。
-        ctx.provide(
-            "probe.reply",
-            json!({
-                "text": text.to_uppercase(),
-                "times": times,
-                "repeat": format!("{text} x {times}"),
-            }),
-        )?;
-        Ok(())
-    });
-    let error_format = unsafe { cordis_abi::PluginDesc::error_format_at(desc) };
-    let call: CallFn = unsafe { (*desc).call };
-
     let app = App::new();
     SdkProbeService::provide(&app.root, Arc::new(SdkProbeImpl))
         .map_err(|err| format!("注册 SDK typed 服务失败: {err}"))?;
-    let sdk_typed = SdkProbeClient::new(&app.root)
+
+    let policy = MethodAllowList::new().allow_plugin_service("caller", SdkProbeService::KEY);
+    set_method_allow_list_for(&app, Some(policy.clone()));
+    if method_allow_list_for(&app.root) != Some(policy) {
+        return Err("MethodAllowList 读回不一致".to_string());
+    }
+
+    let caller = app
+        .plugin(
+            plugin_fn("caller", Inject::of(&[SdkProbeService::KEY]), |_ctx, _| {
+                Box::pin(async { Ok(()) })
+            }),
+            Config::Null,
+        )
+        .await
+        .map_err(|err| format!("挂载 caller 插件失败: {err}"))?;
+    if !matches!(caller.state(), FiberState::Active) {
+        return Err(format!("插件未激活: {:?}", caller.state()));
+    }
+
+    let sdk_typed = SdkProbeClient::new(&caller.ctx())
         .upper(PROBE_TEXT.to_string())
         .await
         .map_err(|err| format!("调用 SDK typed 服务失败: {err}"))?;
@@ -88,14 +99,27 @@ async fn run() -> Result<(), String> {
     }
     let sdk_json = app
         .root
-        .call_iface(SdkProbeService::KEY, 1, "upper", json!({ "text": PROBE_TEXT }))
+        .call_iface(
+            SdkProbeService::KEY,
+            1,
+            "upper",
+            json!({ "text": PROBE_TEXT }),
+        )
         .await
         .map_err(|err| format!("调用 SDK JSON 面失败: {err}"))?;
     if sdk_json != json!(PROBE_TEXT.to_uppercase()) {
         return Err(format!("SDK JSON 面返回不符: {sdk_json}"));
     }
 
-    // 验证 `rust-cordis-process` 打包产物的公开 API（Schema 校验 + T3 配置/插件构造）。
+    println!("service call ok: {sdk_json}");
+
+    let report = app.close_with_report(None).await;
+    if report.status != CloseStatus::Completed {
+        return Err(format!("T1 关闭报告异常: {report:?}"));
+    }
+
+    // 真实 T3 跨进程闭环：通过自举子进程运行 `serve_service`，挂载 `ProcessPlugin`，
+    // 端到端验证 Schema 门禁、强类型 Client 值调用、流式调用与停机回收。
     let t3_schema = json!({
         "type": "object",
         "required": ["text"],
@@ -106,73 +130,78 @@ async fn run() -> Result<(), String> {
     if validate_json_schema(&t3_schema, &json!({ "text": "" })).is_ok() {
         return Err("T3 schema 校验未拒绝空字符串".to_string());
     }
-    let t3_cfg = ProcessServiceConfig::new(
-        "package_probe_t3",
-        1,
-        WorkerSpec::new(
-            PathBuf::from("probe-worker"),
-            PathBuf::from("."),
-            Vec::new(),
-        ),
-    )
-    .with_methods(["ping"])
-    .with_method_schema("ping", MethodIoSchema::input_only(t3_schema));
-    let _t3_plugin = ProcessPlugin::new("package-check-t3", t3_cfg);
-    // 编译期校验打包产物暴露的一线 T3 `serve_service` + `ServiceContract` 入口。
-    let _ = cordis_process::serve_service::<SdkProbeService, SdkProbeImpl>;
 
-    app.root
-        .provide(
-            "probe.input",
-            Dyn::new(ExternValue(
-                json!({ "text": PROBE_TEXT, "times": PROBE_TIMES }),
-            )),
-        )
-        .map_err(|err| format!("注册探针服务失败: {err}"))?;
+    let exe = std::env::current_exe().map_err(|err| format!("读取 current_exe 失败: {err}"))?;
+    let mut spec = WorkerSpec::new(exe, std::env::temp_dir(), default_safe_env_allowlist());
+    spec.args = vec!["--t3-worker".to_string()];
 
-    let plugin: Arc<dyn Plugin> = Arc::new(FnPlugin {
-        name: "package-check",
-        key: unique_key("package-check"),
-        inject: Inject::default(),
-        validator: None,
-        f: Arc::new(move |ctx, config| {
-            apply_via_with_error_format(call, ctx, config, "package-check", error_format)
-        }),
-    });
-    let fiber = app.root.plugin(plugin, Config::Null);
-    fiber.settle().await;
-    if !matches!(fiber.state(), FiberState::Active) {
-        return Err(format!("插件未激活: {:?}", fiber.state()));
+    let t3_cfg = ProcessServiceConfig::new("sdk_probe", 1, spec)
+        .with_methods(["upper", "chunks"])
+        .with_method_schema("upper", MethodIoSchema::input_only(t3_schema));
+
+    let t3_app = App::new();
+    t3_app
+        .plugin(Arc::new(ProcessPlugin::new("package-check-t3", t3_cfg)), Config::Null)
+        .await
+        .map_err(|err| format!("挂载 T3 ProcessPlugin 失败: {err}"))?;
+
+    let t3_client = SdkProbeClient::new(&t3_app.root);
+    let t3_typed = t3_client
+        .upper(PROBE_TEXT.to_string())
+        .await
+        .map_err(|err| format!("T3 值调用失败: {err}"))?;
+    if t3_typed != PROBE_TEXT.to_uppercase() {
+        return Err(format!("T3 值调用返回不符: {t3_typed}"));
     }
 
-    let reply = app
-        .root
-        .require_as::<ExternValue>("probe.reply")
-        .map_err(|err| format!("读跨 ABI 服务 probe.reply 失败: {err}"))?
-        .0
-        .clone();
-    let expected = json!({
-        "text": PROBE_TEXT.to_uppercase(),
-        "times": PROBE_TIMES,
-        "repeat": format!("{PROBE_TEXT} x {PROBE_TIMES}"),
-    });
-    if reply != expected {
-        return Err(format!("probe.reply 不符: 实际 {reply}，期望 {expected}"));
+    let mut t3_stream = t3_client
+        .chunks(PROBE_TEXT.to_string())
+        .map_err(|err| format!("发起 T3 流式调用失败: {err}"))?;
+    let mut t3_chunks = Vec::new();
+    while let Some(chunk) = t3_stream
+        .next()
+        .await
+        .map_err(|err| format!("读取 T3 流块失败: {err}"))?
+    {
+        let text = chunk
+            .as_str()
+            .ok_or_else(|| format!("T3 流块不是字符串: {chunk}"))?
+            .to_string();
+        t3_chunks.push(text);
     }
-    if loaded_instances() != 1 {
+    let expected_chunks = vec![
+        "PACKAGE".to_string(),
+        "CHECK".to_string(),
+        "PROBE".to_string(),
+    ];
+    if t3_chunks != expected_chunks {
         return Err(format!(
-            "装载后应有 1 个 ABI 实例，实际 {}",
-            loaded_instances()
+            "T3 流式调用返回不符: actual={t3_chunks:?} expected={expected_chunks:?}"
         ));
     }
-    // 判据行（xtask 侧按文本再核一遍）：服务调用的返回值。
-    println!("service call ok: {reply}");
 
-    app.close().await;
-    if loaded_instances() != 0 {
-        return Err(format!("关闭后实例未归零: {}", loaded_instances()));
+    let schema_err = t3_app
+        .root
+        .call_iface(SdkProbeService::KEY, 1, "upper", json!({ "text": "" }))
+        .await
+        .err()
+        .ok_or_else(|| "T3 Schema 门禁未拒绝空字符串调用".to_string())?;
+    let schema_payload = schema_err
+        .downcast_ref::<ErrorPayload>()
+        .ok_or_else(|| format!("T3 Schema 拒绝未保留 ErrorPayload: {schema_err}"))?;
+    if schema_payload.code != "process.schema_violation" {
+        return Err(format!(
+            "T3 Schema 拒绝错误码不符: {}",
+            schema_payload.code
+        ));
     }
-    // 判据行（xtask 侧按文本再核一遍）：关闭后实例归零。
-    println!("instances after close: 0");
+
+    println!("t3 service call ok: value={t3_typed} chunks={t3_chunks:?}");
+
+    let t3_report = t3_app.close_with_report(None).await;
+    if t3_report.status != CloseStatus::Completed {
+        return Err(format!("T3 关闭报告异常: {t3_report:?}"));
+    }
+    println!("close status: completed");
     Ok(())
 }

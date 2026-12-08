@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Out-of-process Tier-3 supervised subprocess carrier for Cordis (NDJSON stdio, OS process-tree & resource-limit isolation, zero core/abi changes)"
+description = "Out-of-process Tier-3 supervised subprocess carrier for Cordis (NDJSON stdio, OS process-tree & resource-limit isolation, zero core changes)"
 
 [features]
 default = ["host"]

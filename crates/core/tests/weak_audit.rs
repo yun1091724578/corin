@@ -279,3 +279,39 @@ async fn dropping_app_with_mounted_plugin_cancels_tasks_and_releases_store() {
         "App 直接 Drop 后 Store 不得因 Fiber.parent/RootKeepalive 强引用环永久泄漏"
     );
 }
+
+#[tokio::test]
+#[ignore = "nightly soak: run via `cargo xtask soak [cycles]`"]
+async fn repeated_core_soak_cycles_leave_no_residue() {
+    let cycles: u64 = std::env::var("CORDIS_SOAK_CYCLES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(1000);
+
+    for round in 0..cycles {
+        let app = App::new();
+        let weak_store = std::sync::Arc::downgrade(&app.store);
+        let plugin = plugin_fn("soak-worker", Inject::default(), move |ctx: Ctx, _| {
+            Box::pin(async move {
+                ctx.provide("soak.val", Dyn::new(round))?;
+                ctx.effect(|_| Disposable::sync(|| {}));
+                let _ = ctx.spawn_scoped(|cancel| async move {
+                    cancel.cancelled().await;
+                });
+                Ok(())
+            })
+        });
+        let fiber = app.plugin(plugin, Config::Null).await.expect("mount soak");
+        assert_eq!(fiber.state(), FiberState::Active);
+        let report = app.close_with_report(None).await;
+        assert_eq!(report.status, cordis_core::CloseStatus::Completed);
+        drop(fiber);
+        tokio::task::yield_now().await;
+        assert!(
+            weak_store.upgrade().is_none(),
+            "round {round}: Store leaked after close"
+        );
+    }
+    println!("core soak completed: {cycles} cycles, 0 leaked stores");
+}

@@ -1,10 +1,9 @@
 //! `#[cordis::events]`（M6，G12）：typed 事件面。
 //!
 //! # 两条硬约束
-//! 1. **事件名逐字**（§0.3 取代清单⑦）：`#[event("tools/before-invoke")]` 产出的就是
-//!    这一个字符串——宏绝不加前缀、不改大小写。ABI 侧的拦截名是硬编码的；
-//! 2. **载荷走 JSON 信封**：`Dyn::new(ExternValue(json))`，与宿主 `json_to_args` 同一形态
-//!    （A9：typed 监听器与动态库监听器看到同一份载荷）。
+//! 1. **事件名逐字**：`#[event("tools/before-invoke")]` 产出的就是
+//!    这一个字符串——宏绝不加前缀、不改大小写；
+//! 2. **载荷走 JSON 信封**：`Dyn::new(ExternValue(json))`，与 JSON 监听器共享同一载荷形态。
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};

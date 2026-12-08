@@ -3,7 +3,6 @@
 //! 单测覆盖检查逻辑；这里只钉住“违规必须变成非零退出”，
 //! 否则 `cargo xtask docs && ...` 会在契约破坏时继续往下跑。
 
-use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -11,7 +10,7 @@ fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_xtask"))
 }
 
-/// 独立构造封存夹具时用：不依赖 xtask 的私有实现。
+/// 独立校验备份文件用：不依赖 xtask 的私有实现。
 fn sha256_hex(bytes: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
@@ -90,12 +89,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
         h[7] = h[7].wrapping_add(hh);
     }
     h.iter().map(|word| format!("{word:08x}")).collect()
-}
-
-fn write_json(dir: &Path, relative: &str, value: &Value) -> Vec<u8> {
-    let bytes = format!("{}\n", serde_json::to_string_pretty(value).unwrap()).into_bytes();
-    std::fs::write(dir.join(relative), &bytes).unwrap();
-    bytes
 }
 
 #[test]
@@ -332,265 +325,6 @@ fn matrix_rejects_extra_arguments() {
 }
 
 #[test]
-fn seal_verify_accepts_a_complete_seal() {
-    let dir = std::env::temp_dir().join(format!("cordis-xtask-seal-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("plugins")).unwrap();
-    std::fs::create_dir_all(dir.join("smoke")).unwrap();
-    for name in ["greeting.bin", "hello.bin", "harness_tool.bin"] {
-        std::fs::write(dir.join("plugins").join(name), b"abc").unwrap();
-    }
-    std::fs::write(dir.join("smoke/cordis.yml"), b"abc").unwrap();
-    let evidence = concat!(
-        "mounted = 0\n",
-        "- greeting (plugin: greeting)\n",
-        "- hello (plugin: hello)\n",
-        "- harness (plugin: harness-tool)\n",
-    );
-    let evidence_sha = sha256_hex(evidence.as_bytes());
-    let evidence_bytes = evidence.len();
-    std::fs::write(dir.join("smoke/inspect.txt"), evidence).unwrap();
-    std::fs::write(
-        dir.join("seal.json"),
-        format!(
-            r#"{{
-  "format": "cordis-plugin-seal/2",
-  "created_unix": 0,
-  "workspace_version": "0.1.0",
-  "abi_version": 1,
-  "error_format": 1,
-  "target": "test",
-  "profile": "release",
-  "toolchain": {{"rustc": "rustc test", "cargo": "cargo test", "rustflags": ""}},
-  "source": {{"kind": "workspace-tree", "sha256": "41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d", "files": 1}},
-  "host": {{"workspace_version": "0.1.0", "source_sha256": "41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d", "source_files": 1}},
-  "artifacts": [
-    {{"package": "plugin-greeting", "crate": "greeting", "path": "plugins/greeting.bin", "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "bytes": 3}},
-    {{"package": "plugin-hello", "crate": "hello", "path": "plugins/hello.bin", "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "bytes": 3}},
-    {{"package": "plugin-harness-tool", "crate": "harness_tool", "path": "plugins/harness_tool.bin", "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "bytes": 3}}
-  ],
-  "smoke": {{
-    "config": "smoke/cordis.yml",
-    "config_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-    "config_bytes": 3,
-    "evidence": "smoke/inspect.txt",
-    "evidence_sha256": "{evidence_sha}",
-    "evidence_bytes": {evidence_bytes},
-    "checked": true,
-    "method": "test"
-  }}
-}}
-"#
-        ),
-    )
-    .unwrap();
-    let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    let source_revision = "tree:41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d";
-    let plugins = [
-        ("plugins/greeting.bin", "greeting"),
-        ("plugins/hello.bin", "hello"),
-        ("plugins/harness_tool.bin", "harness-tool"),
-    ];
-    let manifest_value = |id: &str| {
-        let (provides, requires) = match id {
-            "greeting" => (
-                json!({ "greeting": "2.0.0", "greeting.text": "1.0.0" }),
-                json!({}),
-            ),
-            "hello" => (json!({ "hello.note": "1.0.0" }), json!({})),
-            "harness-tool" => (
-                json!({
-                    "sessions@1": "1.0.0",
-                    "tool.harness-echo@1": "1.0.0",
-                    "harness.status@1": "1.0.0",
-                    "harness.stream@1": "1.0.0",
-                    "harness.status": "1.0.0",
-                }),
-                json!({}),
-            ),
-            _ => (json!({}), json!({})),
-        };
-        json!({
-            "id": id,
-            "version": "0.1.0",
-            "source_revision": source_revision,
-            "abi_version": 1,
-            "sha256": sha,
-            "provides": provides,
-            "requires": requires,
-        })
-    };
-    let mut sidecars = Vec::new();
-    for (path, id) in plugins {
-        let relative = format!("{path}.manifest.json");
-        let bytes = write_json(&dir, &relative, &manifest_value(id));
-        sidecars.push((relative, sha256_hex(&bytes)));
-    }
-    let allowed = plugins
-        .iter()
-        .map(|(_, id)| manifest_value(id))
-        .collect::<Vec<_>>();
-    let allow_bytes = write_json(&dir, "allow-list.json", &json!({ "allowed": allowed }));
-
-    let mut sums = String::new();
-    for (path, _) in plugins {
-        sums.push_str(&format!("{sha}  {path}\n"));
-    }
-    for (path, hash) in &sidecars {
-        sums.push_str(&format!("{hash}  {path}\n"));
-    }
-    sums.push_str(&format!("{}  allow-list.json\n", sha256_hex(&allow_bytes)));
-    sums.push_str(&format!("{sha}  smoke/cordis.yml\n"));
-    sums.push_str(&format!("{evidence_sha}  smoke/inspect.txt\n"));
-    std::fs::write(dir.join("SHA256SUMS"), sums).unwrap();
-
-    let output = Command::new(bin())
-        .arg("seal")
-        .arg("--verify")
-        .arg(&dir)
-        .output()
-        .expect("spawn xtask");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("封存校验通过"));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn seal_verify_fails_with_a_readable_error() {
-    let dir = std::env::temp_dir().join(format!("cordis-xtask-seal-broken-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-
-    let output = Command::new(bin())
-        .arg("seal")
-        .arg("--verify")
-        .arg(&dir)
-        .output()
-        .expect("spawn xtask");
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("读取 seal.json 失败"),
-        "stderr={}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn seal_refuses_to_overwrite_a_nonempty_output() {
-    let dir = std::env::temp_dir().join(format!("cordis-xtask-seal-out-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("keep.txt"), "keep").unwrap();
-
-    let output = Command::new(bin())
-        .arg("seal")
-        .arg("--out")
-        .arg(&dir)
-        .output()
-        .expect("spawn xtask");
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("不可覆盖"));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn seal_consume_verifies_integrity_before_consumer() {
-    let dir =
-        std::env::temp_dir().join(format!("cordis-xtask-invalid-seal-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("plugins")).unwrap();
-    std::fs::write(dir.join("seal.json"), "{}").unwrap();
-    std::fs::write(dir.join("allow-list.json"), "{\"allowed\":[]}").unwrap();
-
-    let output = Command::new(bin())
-        .arg("seal-consume")
-        .arg(&dir)
-        .output()
-        .expect("spawn xtask");
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("封存校验失败"),
-        "must fail integrity before trying the consumer: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn seal_consume_requires_one_existing_seal() {
-    let output = Command::new(bin())
-        .arg("seal-consume")
-        .output()
-        .expect("spawn xtask");
-    assert_eq!(
-        output.status.code(),
-        Some(2),
-        "missing dir is a usage error"
-    );
-
-    let missing =
-        std::env::temp_dir().join(format!("cordis-xtask-missing-seal-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&missing);
-    let output = Command::new(bin())
-        .arg("seal-consume")
-        .arg(&missing)
-        .output()
-        .expect("spawn xtask");
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("seal.json"),
-        "error must name the missing required file"
-    );
-}
-
-#[test]
-fn seal_rejects_conflicting_modes() {
-    for args in [
-        vec!["seal", "--out", "a", "--verify", "b"],
-        vec!["seal", "--root", "a", "--verify", "b"],
-    ] {
-        let output = Command::new(bin())
-            .args(args)
-            .output()
-            .expect("spawn xtask");
-        assert_eq!(output.status.code(), Some(2));
-    }
-}
-
-#[test]
-fn seal_root_requires_a_value_and_may_not_repeat() {
-    for args in [
-        vec!["seal", "--root"],
-        vec!["seal", "--root", "a", "--root", "b"],
-    ] {
-        let output = Command::new(bin())
-            .args(args)
-            .output()
-            .expect("spawn xtask");
-        assert_eq!(output.status.code(), Some(2));
-    }
-}
-
-#[test]
 fn soak_rejects_invalid_or_extra_arguments() {
     for args in [
         vec!["soak", "0"],
@@ -617,68 +351,6 @@ fn soak_rejects_invalid_or_extra_arguments() {
         .expect("spawn xtask");
     assert_eq!(output.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&output.stdout).contains("soak [cycles]"));
-}
-
-#[test]
-fn soak_rejects_invalid_staged_cycles_env() {
-    // `soak` 无位置参数时只读环境变量：非法值必须在拉起 cargo 之前就被拒。
-    for raw in ["0", "-1", "abc"] {
-        let output = Command::new(bin())
-            .env("CORDIS_STAGED_SOAK_CYCLES", raw)
-            .arg("soak")
-            .output()
-            .expect("spawn xtask");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(
-            output.status.code(),
-            Some(2),
-            "CORDIS_STAGED_SOAK_CYCLES={raw}: stdout={} stderr={stderr}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        assert!(
-            stderr.contains("CORDIS_STAGED_SOAK_CYCLES") && stderr.contains("正整数"),
-            "CORDIS_STAGED_SOAK_CYCLES={raw} 的错误必须点名变量与取值要求：stderr={stderr}"
-        );
-    }
-}
-
-#[test]
-fn dhat_rejects_an_unknown_argument() {
-    let output = Command::new(bin())
-        .args(["dhat", "--bogus"])
-        .output()
-        .expect("spawn xtask");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        output.status.code(),
-        Some(2),
-        "stdout={} stderr={stderr}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    assert!(
-        stderr.contains("dhat 不接受参数"),
-        "未知参数必须可读：stderr={stderr}"
-    );
-}
-
-#[test]
-fn dhat_help_exits_zero_and_names_dhat() {
-    let output = Command::new(bin())
-        .args(["dhat", "--help"])
-        .output()
-        .expect("spawn xtask");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains("dhat"),
-        "stdout={}",
-        String::from_utf8_lossy(&output.stdout)
-    );
 }
 
 #[test]
@@ -965,8 +637,8 @@ fn package_check_reuse_dir_requires_an_existing_marked_root() {
     let _ = std::fs::remove_dir_all(&foreign);
 }
 
-/// 解包目录里 host 的源码文件（`unpacked/rust-cordis-host-<版本>/src/lib.rs`）。
-fn unpacked_host_source(root: &Path) -> PathBuf {
+/// 解包目录里 core 的策略源码文件（`unpacked/rust-cordis-core-<版本>/src/policy.rs`）。
+fn unpacked_core_policy_source(root: &Path) -> PathBuf {
     let unpacked = root.join("unpacked");
     let dir = std::fs::read_dir(&unpacked)
         .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", unpacked.display()))
@@ -976,25 +648,13 @@ fn unpacked_host_source(root: &Path) -> PathBuf {
             path.is_dir()
                 && path
                     .file_name()
-                    .map(|name| name.to_string_lossy().starts_with("rust-cordis-host-"))
+                    .map(|name| name.to_string_lossy().starts_with("rust-cordis-core-"))
                     .unwrap_or(false)
         })
-        .unwrap_or_else(|| panic!("{} 里没有 rust-cordis-host 的解包目录", unpacked.display()));
-    dir.join("src").join("lib.rs")
+        .unwrap_or_else(|| panic!("{} 里没有 rust-cordis-core 的解包目录", unpacked.display()));
+    dir.join("src").join("policy.rs")
 }
 
-/// `--reuse-dir` 的负向证据：改坏**解包产物**之后，检查必须变红。
-///
-/// 为什么要标 `#[ignore]`：第一次运行要先跑一次完整的 `package-check --keep`
-/// （四个 crate 打包 + 隔离消费者构建，分钟级），放进 `cargo test -p xtask`
-/// 会把秒级套件变成分钟级；而证据本身仍然可重复——
-/// `cargo test -p xtask --test cli -- --ignored reuse_dir_flags`。
-///
-/// 复用的目录：`CORDIS_PACKAGE_CONSUMER_DIR`（与 package-check 共用），否则
-/// `<temp>/cordis-package-reuse`。目录里已有 package-check 标记就跳过准备阶段。
-///
-/// 恢复文件用"仓库外备份 + SHA256 双校验"：备份放在 root（仓库之外）里，
-/// 恢复后再核一次 SHA256，任何一步对不上就直接红，不留半截改动。
 #[test]
 #[ignore = "慢：需要先跑一次 package-check --keep；用 --ignored 手动执行"]
 fn reuse_dir_flags_a_broken_unpacked_artifact() {
@@ -1024,10 +684,10 @@ fn reuse_dir_flags_a_broken_unpacked_artifact() {
         );
     }
 
-    let source = unpacked_host_source(&root);
+    let source = unpacked_core_policy_source(&root);
     let original = std::fs::read(&source).unwrap();
     let digest = sha256_hex(&original);
-    let backup = root.join("reuse-backup-host-lib.rs");
+    let backup = root.join("reuse-backup-core-policy.rs");
     std::fs::write(&backup, &original).unwrap();
     assert_eq!(
         sha256_hex(&std::fs::read(&backup).unwrap()),
@@ -1035,15 +695,14 @@ fn reuse_dir_flags_a_broken_unpacked_artifact() {
         "备份必须与原始文件逐字节一致"
     );
 
-    // 一处**沉默**的语义改动：实例计数多算一个。编译照过，只有判据能抓住。
-    const NEEDLE: &str = "instances().lock().unwrap().live()";
-    let text = String::from_utf8(original.clone()).expect("解包产物里的 host 源码应是 UTF-8");
+    const NEEDLE: &str = "ctx.store\n        .extension::<InstalledMethodAllowList>()\n        .map(|installed| installed.0)";
+    let text = String::from_utf8(original.clone()).expect("解包产物里的 core 源码应是 UTF-8");
     assert_eq!(
         text.matches(NEEDLE).count(),
         1,
         "解包产物里应恰好有一处 `{NEEDLE}`；源码结构变了就更新这个用例"
     );
-    let mutated = text.replacen(NEEDLE, "instances().lock().unwrap().live() + 1", 1);
+    let mutated = text.replacen(NEEDLE, "None", 1);
     std::fs::write(&source, mutated.as_bytes()).unwrap();
 
     let output = Command::new(bin())
@@ -1052,7 +711,6 @@ fn reuse_dir_flags_a_broken_unpacked_artifact() {
         .output()
         .expect("spawn xtask");
 
-    // 先恢复，再断言：无论检查结果如何，仓库外的解包产物都要回到原状。
     std::fs::write(&source, &original).unwrap();
     let restored = std::fs::read(&source).unwrap();
     assert_eq!(
@@ -1079,7 +737,7 @@ fn reuse_dir_flags_a_broken_unpacked_artifact() {
         "失败必须落在 run 阶段：stderr={stderr}"
     );
     assert!(
-        stderr.contains("装载后应有 1 个 ABI 实例，实际 2"),
+        stderr.contains("MethodAllowList 读回不一致"),
         "失败原因必须可读（来自产物侧断言的原文）：stderr={stderr}"
     );
 }
@@ -1110,7 +768,7 @@ fn docs_consistency_and_reference_index_pass() {
     );
     assert!(
         !readme.contains("第三方组件（受审计）"),
-        "README.md 不应与 ADR 0005 冲突（T2 不承载第三方插件）"
+        "README.md 不应与 ADR 0005 冲突（默认不承诺无沙箱承载第三方不可信组件）"
     );
 
     let support_contract = root.join("docs/support-contract.md");
@@ -1123,11 +781,14 @@ fn docs_consistency_and_reference_index_pass() {
     // 守卫现行文档不再出现已删除 ADR/文档的悬空引用。
     let deleted_refs = [
         "ADR 0002",
+        "ADR 0004",
+        "ADR 0006",
         "ADR 0007",
         "ADR 0008",
         "ADR 0010",
         "ADR 0011",
         "ADR 0012",
+        "兼容矩阵.md",
         "docs/support.md",
         "docs/lifecycle.md",
         "docs/release-seal.md",

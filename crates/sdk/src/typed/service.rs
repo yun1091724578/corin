@@ -156,13 +156,13 @@ pub fn decode_reply<T: DeserializeOwned>(
     value: Config,
 ) -> Result<T, Error> {
     serde_json::from_value(value)
-        .map_err(|err| message(service, method, format!("返回值无法反序列化: {err}")))
+        .map_err(|err| protocol_error(service, method, format!("返回值无法反序列化: {err}")))
 }
 
 /// 方法返回值 → JSON。
 pub fn reply<T: Serialize>(service: &str, method: &str, value: T) -> Result<Config, Error> {
     serde_json::to_value(value)
-        .map_err(|err| message(service, method, format!("返回值无法序列化: {err}")))
+        .map_err(|err| protocol_error(service, method, format!("返回值无法序列化: {err}")))
 }
 
 /// 方法自己的错误（`E: Display`）→ 内核的错误类型。**错误照原话带出去**，不改写。
@@ -286,9 +286,17 @@ impl<E: std::fmt::Display> IntoServiceDisplayError for ErrorAdapter<E> {
     }
 }
 
-/// 方法名不存在：**列出可用方法**（可执行的诊断，与 `Ctx::call_iface` 同一口径）。
+/// 方法名不存在：**列出可用方法**（可执行的诊断，与 `Ctx::call_iface` 同一口径，并携带结构化 `ErrorPayload`）。
 pub fn unknown_method(service: &str, method: &str, known: &[&str]) -> Error {
-    format!("service \"{service}\" 没有方法 \"{method}\"；可用方法: {known:?}").into()
+    Box::new(
+        cordis_core::ErrorPayload::new(format!(
+            "service \"{service}\" 没有方法 \"{method}\"；可用方法: {known:?}"
+        ))
+        .with_code(format!("{service}.bad_request"))
+        .with_category("business")
+        .with_certainty("not_executed")
+        .with_retry("never"),
+    )
 }
 
 /// 流式方法被 `call_iface`（单值调用）调用时明确报错。
@@ -321,5 +329,58 @@ pub fn deliver_single_value_stream(
 }
 
 fn message(service: &str, method: &str, detail: String) -> Error {
-    format!("service \"{service}\" 的方法 \"{method}\"：{detail}").into()
+    Box::new(
+        cordis_core::ErrorPayload::new(format!(
+            "service \"{service}\" 的方法 \"{method}\"：{detail}"
+        ))
+        .with_code(format!("{service}.bad_request"))
+        .with_category("business")
+        .with_certainty("not_executed")
+        .with_retry("never"),
+    )
+}
+
+fn protocol_error(service: &str, method: &str, detail: String) -> Error {
+    Box::new(
+        cordis_core::ErrorPayload::new(format!(
+            "service \"{service}\" 的方法 \"{method}\"：{detail}"
+        ))
+        .with_code(format!("{service}.protocol"))
+        .with_category("protocol")
+        .with_certainty("unknown")
+        .with_retry("never"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cordis_core::to_error_payload;
+
+    #[test]
+    fn envelope_and_unknown_method_errors_carry_structured_payload() {
+        let err = open_object("tools", "execute", serde_json::json!(42))
+            .err()
+            .unwrap();
+        let p = to_error_payload(err.as_ref());
+        assert_eq!(p.code, "tools.bad_request");
+        assert_eq!(p.category, "business");
+        assert_eq!(p.certainty, "not_executed");
+        assert_eq!(p.retry, "never");
+
+        let err2 = unknown_method("tools", "nope", &["list", "execute"]);
+        let p2 = to_error_payload(err2.as_ref());
+        assert_eq!(p2.code, "tools.bad_request");
+        assert_eq!(p2.category, "business");
+        assert_eq!(p2.certainty, "not_executed");
+        assert_eq!(p2.retry, "never");
+        assert!(p2.error.contains("nope"));
+
+        let err3 = decode_reply::<u64>("tools", "execute", serde_json::json!("bad")).unwrap_err();
+        let p3 = to_error_payload(err3.as_ref());
+        assert_eq!(p3.code, "tools.protocol");
+        assert_eq!(p3.category, "protocol");
+        assert_eq!(p3.certainty, "unknown");
+        assert_eq!(p3.retry, "never");
+    }
 }

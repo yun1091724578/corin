@@ -28,9 +28,6 @@ jobs:
       - run: cargo xtask verify-toolchain 1.98.1
       - run: cargo fmt --all -- --check
       - run: cargo fmt --manifest-path tests/consumer-service/Cargo.toml -- --check
-      - run: cargo fmt --manifest-path tests/fixtures/abi-v1/Cargo.toml -- --check
-      - run: cargo fmt --manifest-path tests/fixtures/abi-error/Cargo.toml -- --check
-      - run: cargo fmt --manifest-path tests/fixtures/abi-err-v1/Cargo.toml -- --check
       - run: cargo xtask inventory --check
       - run: cargo xtask docs
       - run: cargo xtask matrix
@@ -53,8 +50,6 @@ jobs:
       - run: cargo test --workspace --all-targets --locked
       - run: cargo test --workspace --doc --locked
       - run: cargo xtask consumer
-      - run: cargo xtask demo
-      - run: cargo xtask e2e
 
   msrv:
     runs-on: ubuntu-latest
@@ -80,12 +75,9 @@ jobs:
       - name: Package publishable crates
         shell: bash
         run: |
-          cargo package -p rust-cordis-core -p rust-cordis-abi -p rust-cordis-macros --no-verify --locked
-          # host / sdk 的路径依赖在打包时会被改写成同版本 registry 依赖（如 ^0.1.7），
-          # 新版本发布到 crates.io 前必须指向工作区源码以通过依赖图解析（与 xtask package-check 一致）。
-          cargo package -p rust-cordis-host -p rust-cordis-process -p rust-cordis-sdk --no-verify --locked \
+          cargo package -p rust-cordis-core -p rust-cordis-macros --no-verify --locked
+          cargo package -p rust-cordis-process -p rust-cordis-sdk --no-verify --locked \
             --config 'patch.crates-io.rust-cordis-core.path="crates/core"' \
-            --config 'patch.crates-io.rust-cordis-abi.path="crates/abi"' \
             --config 'patch.crates-io.rust-cordis-macros.path="crates/macros"'
 
   semver:
@@ -107,9 +99,7 @@ jobs:
       - name: Check SemVer compatibility against crates.io baseline
         run: >
           cargo semver-checks check-release
-          --package rust-cordis-abi
           --package rust-cordis-core
-          --package rust-cordis-host
           --package rust-cordis-process
           --package rust-cordis-sdk
           --all-features

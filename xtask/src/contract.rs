@@ -549,20 +549,20 @@ async fn async_test() {}
     fn checks_the_real_support_contract() {
         let text = include_str!("../../docs/support-contract.md");
         let rows = parse_index(text).expect("支持契约必须包含保证索引");
-        assert_eq!(rows.len(), 46, "索引行数变化必须是一次有意的编辑");
+        assert_eq!(rows.len(), 31, "索引行数变化必须是一次有意的编辑");
         assert_eq!(
             rows.iter().filter(|row| row.status == "保证").count(),
-            37,
+            23,
             "保证数量变化必须是一次有意的编辑"
         );
-        let panic = rows
+        let allow_list = rows
             .iter()
-            .find(|row| row.guarantee.contains("panic"))
-            .expect("panic 行必须存在");
-        assert_eq!(panic.status, "保证");
-        assert!(panic
+            .find(|row| row.guarantee.contains("方法白名单"))
+            .expect("方法白名单行必须存在");
+        assert_eq!(allow_list.status, "保证");
+        assert!(allow_list
             .evidence
-            .contains("plugin_panics_become_status_err_at_the_abi_boundary"));
+            .contains("method_allow_list_enforces_host_bound_identity_and_declared_injects"));
         assert_eq!(check_contract(text), Vec::<String>::new());
     }
 
