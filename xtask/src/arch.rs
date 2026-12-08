@@ -25,6 +25,11 @@ const WORKFLOW_WRITE_GRANTS: &[(&str, &str)] = &[
 /// 允许持有 job 级 `write` 权限的显式白名单：`(workflow 文件名, job 名, permission scope)`。
 const JOB_WRITE_GRANTS: &[(&str, &str, &str)] = &[];
 
+/// `crates/process/src/async_worker.rs` 生产代码（`#[cfg(test)]` 之前）行数硬上限（ADR 0001 §3.5）。
+///
+/// 防止在 T3 子进程内部持续堆叠进程内防御状态机（非协作阻塞/写死管道等一律交由 OS 进程边界强杀与重建）。
+const ASYNC_WORKER_MAX_PROD_LINES: usize = 1850;
+
 #[derive(Debug, Clone, Copy)]
 struct CrateRule {
     name: &'static str,
@@ -114,7 +119,30 @@ pub fn check_repo(repo_root: &Path) -> Vec<String> {
     violations.extend(check_consumer_lockfile_sync(repo_root));
     violations.extend(check_markdown_doc_links(repo_root));
     violations.extend(check_workspace_module_boundaries(repo_root));
+    violations.extend(check_async_worker_complexity_ceiling(repo_root));
     violations
+}
+
+/// 守护 `crates/process/src/async_worker.rs` 生产代码（`#[cfg(test)]` 之前）复杂度红线（ADR 0001 §3.5）。
+fn check_async_worker_complexity_ceiling(repo_root: &Path) -> Vec<String> {
+    let rel = "crates/process/src/async_worker.rs";
+    let path = repo_root.join(rel);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return vec![format!(
+            "缺少 `{rel}`，无法校验 T3 async_worker 复杂度红线（fail closed）"
+        )];
+    };
+    let prod_lines = text
+        .lines()
+        .take_while(|line| !line.trim_start().starts_with("#[cfg(test)]"))
+        .count();
+    if prod_lines > ASYNC_WORKER_MAX_PROD_LINES {
+        vec![format!(
+            "`{rel}` 生产代码已达 {prod_lines} 行，超过复杂度红线上限 {ASYNC_WORKER_MAX_PROD_LINES} 行（ADR 0001 §3.5：禁止继续在 T3 worker 内部堆叠进程内防御状态机，非协作/写死故障应交由 OS 进程边界强杀与重建）"
+        )]
+    } else {
+        Vec::new()
+    }
 }
 
 fn workflow_files(directory: &Path) -> Vec<PathBuf> {
@@ -2621,6 +2649,51 @@ version = "0.4.0"
         assert!(
             good_problems.is_empty(),
             "正例不应产生任何违规：{good_problems:?}"
+        );
+    }
+
+    #[test]
+    fn async_worker_complexity_ceiling_guard_blocks_in_process_bloat() {
+        // 1. 缺失文件 fail-closed。
+        let missing = TempDir::new("aw-ceiling-missing");
+        let missing_errs = check_async_worker_complexity_ceiling(&missing.path);
+        assert!(
+            missing_errs.iter().any(|e| e.contains("fail closed")),
+            "缺失 async_worker.rs 必须 fail-closed：{missing_errs:?}"
+        );
+
+        // 2. 生产代码超出红线必须变红（测试代码行数不计入生产上限）。
+        let bloated = TempDir::new("aw-ceiling-bloated");
+        let target = bloated.path.join("crates/process/src/async_worker.rs");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let mut src = String::new();
+        for i in 0..=ASYNC_WORKER_MAX_PROD_LINES {
+            src.push_str(&format!("// prod line {i}\n"));
+        }
+        src.push_str("#[cfg(test)]\nmod tests {}\n");
+        std::fs::write(&target, src).unwrap();
+        let bloated_errs = check_async_worker_complexity_ceiling(&bloated.path);
+        assert!(
+            bloated_errs
+                .iter()
+                .any(|e| e.contains("超过复杂度红线上限")),
+            "超限必须触发复杂度红线违规：{bloated_errs:?}"
+        );
+
+        // 3. 生产代码在上限内且测试模块很长时必须放行。
+        let ok = TempDir::new("aw-ceiling-ok");
+        let ok_target = ok.path.join("crates/process/src/async_worker.rs");
+        std::fs::create_dir_all(ok_target.parent().unwrap()).unwrap();
+        let mut ok_src = String::from("pub fn ok() {}\n#[cfg(test)]\nmod tests {\n");
+        for i in 0..(ASYNC_WORKER_MAX_PROD_LINES + 500) {
+            ok_src.push_str(&format!("    // test line {i}\n"));
+        }
+        ok_src.push_str("}\n");
+        std::fs::write(&ok_target, ok_src).unwrap();
+        let ok_errs = check_async_worker_complexity_ceiling(&ok.path);
+        assert!(
+            ok_errs.is_empty(),
+            "测试模块增长不应触发生产代码红线：{ok_errs:?}"
         );
     }
 }

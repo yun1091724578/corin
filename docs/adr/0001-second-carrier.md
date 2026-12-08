@@ -35,6 +35,7 @@ Cordis 的核心将“插件挂载”建模为**对 `Context` / `Fiber` 的一�
 2. **本地立即取消结算**：调用方触发 `CancelToken` 或丢弃 Future 时，宿主向子进程发送 `Cancel` 帧并**立即在本地以 `host_cancel` 结算**，绝不无限等待远端响应。
 3. **信用制流式背压**：流式响应仅在宿主回传 `StreamCredit` 后推进，防止慢消费者导致无界内存增长。
 4. **生命周期遵守 Theorem 63**：`ProcessPlugin` 通过 `try_effect` 登记 worker 停机，保证下游消费者与在飞调用先排空再终止子进程。
+5. **T3 Worker 进程内复杂度红线（不再继续做进程内英雄主义）**：`crates/process/src/async_worker.rs` 仅负责协作取消传播、有限控制/数据面队列、流终态栅栏与有界退场；对于**不可抢占的同步阻塞 / CPU 死循环 / 阻塞 `Drop` / 写死管道 / 恶意自定义 `AsyncWorkerHandler`**，库层只承诺在有界截止时间后诚实返回 `io::ErrorKind::TimedOut`，由 worker 进程退出并由宿主 `WorkerSupervisor` 经 OS 进程树机制强杀与惰性重建。禁止继续向 `async_worker.rs` 叠加新的进程内兜底状态机，由 `cargo xtask arch` 的生产代码行数棘轮硬门禁守护。
 
 ---
 

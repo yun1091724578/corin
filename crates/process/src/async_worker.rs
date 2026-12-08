@@ -3,6 +3,14 @@
 //! Enable with `default-features = false, features = ["tokio-worker"]` in T3 worker binaries
 //! so they gain concurrent request dispatch, non-starving `Ping`/`Pong` heartbeats, per-request
 //! cancellation (`Cancel` / `deadline_ms`), and async streaming without pulling `rust-cordis-core`.
+//!
+//! # Complexity & Fault-Domain Red Line (ADR 0001 §3.5)
+//! This module is intentionally capped by `cargo xtask arch` (`ASYNC_WORKER_MAX_PROD_LINES`).
+//! It handles cooperative cancellation, bounded control/data-plane queueing, per-stream terminal
+//! fencing, and bounded shutdown ONLY. Non-preemptable blocking syscalls, CPU loops, wedged stdio
+//! pipes, or hostile custom handlers are **out of scope** for in-process recovery: on budget
+//! exhaustion this runtime returns `io::ErrorKind::TimedOut`, and the T3 worker binary exits so
+//! the host `WorkerSupervisor` reclaims the OS process tree and respawns cleanly.
 
 use crate::wire::{
     read_bounded_line, BoundedLine, HostToWorker, WireErrorCodes, WireErrorPayload, WorkerToHost,
