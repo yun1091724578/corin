@@ -4,7 +4,7 @@
 //! 声明级环由 loader 报告；这里覆盖的是两个静态声明依赖的 fiber 在上游提供者切换窗口
 //! 发生动态延迟 `provide` 时形成的运行时环。若允许插入，卸载会变成“双方互相等待 settle”的死锁。
 
-use cordis_core::{
+use corin_core::{
     plugin_fn, App, Config, Ctx, Disposable, Dyn, FiberState, Inject, Level, PendingReason,
 };
 use std::future::Future;

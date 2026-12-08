@@ -1,8 +1,8 @@
-//! Tokio-native concurrent NDJSON stdio worker runtime speaking `cordis-process/1`.
+//! Tokio-native concurrent NDJSON stdio worker runtime speaking `corin-process/1`.
 //!
 //! Enable with `default-features = false, features = ["tokio-worker"]` in T3 worker binaries
 //! so they gain concurrent request dispatch, non-starving `Ping`/`Pong` heartbeats, per-request
-//! cancellation (`Cancel` / `deadline_ms`), and async streaming without pulling `rust-cordis-core`.
+//! cancellation (`Cancel` / `deadline_ms`), and async streaming without pulling `corin-core`.
 //!
 //! # Complexity & Fault-Domain Red Line (ADR 0001 §3.5)
 //! This module is intentionally capped by `cargo xtask arch` (`ASYNC_WORKER_MAX_PROD_LINES`).
@@ -92,17 +92,17 @@ impl Default for WorkerCancelToken {
     }
 }
 
-/// RAII bridge linking a [`WorkerCancelToken`] to a [`cordis_core::CancelToken`];
+/// RAII bridge linking a [`WorkerCancelToken`] to a [`corin_core::CancelToken`];
 /// aborts its background relay task immediately on drop so normal calls never leak tasks.
 #[cfg(feature = "host")]
 pub struct CoreCancelBridge {
-    token: cordis_core::CancelToken,
+    token: corin_core::CancelToken,
     handle: Option<tokio::task::JoinHandle<()>>,
 }
 
 #[cfg(feature = "host")]
 impl CoreCancelBridge {
-    pub fn token(&self) -> &cordis_core::CancelToken {
+    pub fn token(&self) -> &corin_core::CancelToken {
         &self.token
     }
 }
@@ -183,7 +183,7 @@ impl WorkerCancelToken {
 
     #[cfg(feature = "host")]
     pub fn bridge_core_cancel(&self) -> CoreCancelBridge {
-        let core_tok = cordis_core::CancelToken::new();
+        let core_tok = corin_core::CancelToken::new();
         if self.is_cancelled() {
             core_tok.cancel();
             return CoreCancelBridge {
@@ -731,12 +731,12 @@ enum InboundEvent {
     Eof,
 }
 
-/// Run the concurrent `cordis-process/1` stdio loop on process `stdin`/`stdout` with default config.
+/// Run the concurrent `corin-process/1` stdio loop on process `stdin`/`stdout` with default config.
 pub async fn run_async_stdio_worker<H: AsyncWorkerHandler>(handler: H) -> io::Result<()> {
     run_async_stdio_worker_with_config(handler, AsyncWorkerConfig::default()).await
 }
 
-/// Run the concurrent `cordis-process/1` stdio loop on process `stdin`/`stdout` with custom config.
+/// Run the concurrent `corin-process/1` stdio loop on process `stdin`/`stdout` with custom config.
 pub async fn run_async_stdio_worker_with_config<H: AsyncWorkerHandler>(
     handler: H,
     config: AsyncWorkerConfig,
@@ -746,7 +746,7 @@ pub async fn run_async_stdio_worker_with_config<H: AsyncWorkerHandler>(
     run_async_stdio_worker_io(BufReader::new(stdin), stdout, handler, config).await
 }
 
-/// Run the concurrent `cordis-process/1` stdio loop over arbitrary `BufRead + Send + 'static`
+/// Run the concurrent `corin-process/1` stdio loop over arbitrary `BufRead + Send + 'static`
 /// and `Write + Send + 'static` streams.
 pub async fn run_async_stdio_worker_io<R, W, H>(
     mut reader: R,
@@ -796,7 +796,7 @@ where
 
     let stdout_in = stdout.clone();
     let reader_handle = std::thread::Builder::new()
-        .name("cordis-worker-stdin".to_string())
+        .name("corin-worker-stdin".to_string())
         .spawn(move || loop {
             match read_bounded_line(&mut reader, max_frame_bytes) {
                 Ok(BoundedLine::Eof) => {
@@ -839,7 +839,7 @@ where
     let stdout_out = stdout.clone();
     let (writer_done_tx, writer_done_rx) = tokio::sync::oneshot::channel::<io::Result<()>>();
     let writer_handle = std::thread::Builder::new()
-        .name("cordis-worker-stdout".to_string())
+        .name("corin-worker-stdout".to_string())
         .spawn(move || {
             let _close_guard = CloseStdoutOnDrop(stdout_out.clone());
             let res = (|| -> io::Result<()> {
@@ -1347,17 +1347,17 @@ type OnConfigureCallback = Arc<
         + Sync,
 >;
 
-/// Bridge any `#[cordis::service]` (`Arc<dyn ExternService>`) directly onto the T3 async stdio worker runtime.
+/// Bridge any `#[corin::service]` (`Arc<dyn ExternService>`) directly onto the T3 async stdio worker runtime.
 #[cfg(feature = "host")]
 pub struct ExternServiceWorkerAdapter {
-    service: Arc<dyn cordis_core::ExternService>,
+    service: Arc<dyn corin_core::ExternService>,
     on_configure: Option<OnConfigureCallback>,
     cancel_grace: Duration,
 }
 
 #[cfg(feature = "host")]
 impl ExternServiceWorkerAdapter {
-    pub fn new(service: Arc<dyn cordis_core::ExternService>) -> Self {
+    pub fn new(service: Arc<dyn corin_core::ExternService>) -> Self {
         Self {
             service,
             on_configure: None,
@@ -1385,9 +1385,9 @@ impl ExternServiceWorkerAdapter {
         &self,
         req: &WorkerRequest,
         cancel: &WorkerCancelToken,
-    ) -> (cordis_core::CallContext, CoreCancelBridge) {
+    ) -> (corin_core::CallContext, CoreCancelBridge) {
         let bridge = cancel.bridge_core_cancel();
-        let mut ctx = cordis_core::CallContext::detached(None)
+        let mut ctx = corin_core::CallContext::detached(None)
             .with_cancel(bridge.token().clone())
             .with_span_ids(req.call_id.unwrap_or(0), req.parent_call_id.unwrap_or(0));
         if let Some(cid) = req.correlation_id.as_deref() {
@@ -1397,7 +1397,7 @@ impl ExternServiceWorkerAdapter {
             ctx = ctx.with_deadline_ms(ms);
         }
         if let Some(caller) = req.caller.as_ref() {
-            ctx = ctx.with_caller(cordis_core::CallerIdentity {
+            ctx = ctx.with_caller(corin_core::CallerIdentity {
                 fiber_uid: caller.fiber_uid,
                 plugin: caller.plugin.clone(),
                 row_label: caller.row_label.clone(),
@@ -1411,7 +1411,7 @@ impl ExternServiceWorkerAdapter {
         err: &(dyn std::error::Error + 'static),
         cancel: &WorkerCancelToken,
     ) -> WireErrorPayload {
-        let payload = cordis_core::to_error_payload(err);
+        let payload = corin_core::to_error_payload(err);
         if cancel.is_cancelled() && payload.category == "unknown" {
             return WireErrorPayload::host_cancel("unknown", payload.error);
         }
@@ -1458,13 +1458,13 @@ impl AsyncWorkerHandler for ExternServiceWorkerAdapter {
         Box::pin(async move {
             struct ProdTaskGuard {
                 handle: Option<tokio::task::JoinHandle<()>>,
-                core_cancel: cordis_core::CancelToken,
+                core_cancel: corin_core::CancelToken,
             }
 
             impl ProdTaskGuard {
                 fn new(
                     handle: tokio::task::JoinHandle<()>,
-                    core_cancel: cordis_core::CancelToken,
+                    core_cancel: corin_core::CancelToken,
                 ) -> Self {
                     Self {
                         handle: Some(handle),
@@ -1589,7 +1589,7 @@ impl AsyncWorkerHandler for ExternServiceWorkerAdapter {
             let (call_ctx, cancel_bridge) = self.build_call_context(&req, &cancel);
             let core_cancel = cancel_bridge.token().clone();
             let window = self.service.stream_window().max(1);
-            let (sink, mut stream) = cordis_core::StreamSink::new(window);
+            let (sink, mut stream) = corin_core::StreamSink::new(window);
             let svc = self.service.clone();
             let method = req.method;
             let args = req.args;
@@ -1795,16 +1795,16 @@ impl AsyncWorkerHandler for ExternServiceWorkerAdapter {
     }
 }
 
-/// Serve any `#[cordis::service]` (`Arc<dyn ExternService>`) over `stdin`/`stdout` as a concurrent T3 worker.
+/// Serve any `#[corin::service]` (`Arc<dyn ExternService>`) over `stdin`/`stdout` as a concurrent T3 worker.
 #[cfg(feature = "host")]
 pub async fn serve_extern_service(
-    service: Arc<dyn cordis_core::ExternService>,
+    service: Arc<dyn corin_core::ExternService>,
     config: AsyncWorkerConfig,
 ) -> io::Result<()> {
     run_async_stdio_worker_with_config(ExternServiceWorkerAdapter::new(service), config).await
 }
 
-/// Serve any `#[cordis::service]` contract implementation over `stdin`/`stdout` as a concurrent T3 worker.
+/// Serve any `#[corin::service]` contract implementation over `stdin`/`stdout` as a concurrent T3 worker.
 ///
 /// First-class Tier-3 entrypoint: pass `<Trait>Service` and `Arc<Impl>` directly, e.g.
 /// `serve_service(GreeterService, Arc::new(GreeterImpl), AsyncWorkerConfig::default()).await`.
@@ -1816,7 +1816,7 @@ pub async fn serve_service<S, T>(
 ) -> io::Result<()>
 where
     T: Send + Sync + 'static,
-    S: cordis_core::ServiceContract<T>,
+    S: corin_core::ServiceContract<T>,
 {
     serve_extern_service(S::build_service(service), config).await
 }
@@ -2386,7 +2386,7 @@ mod tests {
 
         // 2. ExternServiceWorkerAdapter::with_on_configure + stream producer panic propagation.
         struct Svc;
-        impl cordis_core::ExternService for Svc {
+        impl corin_core::ExternService for Svc {
             fn service(&self) -> &str {
                 "svc"
             }
@@ -2401,19 +2401,19 @@ mod tests {
             }
             fn call(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 _method: String,
-                _args: cordis_core::Config,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<cordis_core::Config>> {
+                _args: corin_core::Config,
+            ) -> corin_core::BoxFuture<corin_core::Result<corin_core::Config>> {
                 Box::pin(async { Ok(Value::Null) })
             }
             fn call_stream(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 _method: String,
-                _args: cordis_core::Config,
-                sink: cordis_core::StreamSink,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+                _args: corin_core::Config,
+                sink: corin_core::StreamSink,
+            ) -> corin_core::BoxFuture<corin_core::Result<()>> {
                 Box::pin(async move {
                     let _ = sink.send(serde_json::json!(1)).await;
                     panic!("stream producer exploded");
@@ -2509,7 +2509,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn extern_service_worker_adapter_preserves_cooperative_stream_cancel_payload() {
         struct CooperativeCancelStreamSvc;
-        impl cordis_core::ExternService for CooperativeCancelStreamSvc {
+        impl corin_core::ExternService for CooperativeCancelStreamSvc {
             fn service(&self) -> &str {
                 "coop-cancel"
             }
@@ -2524,19 +2524,19 @@ mod tests {
             }
             fn call(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 _m: String,
                 _a: Value,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<Value>> {
+            ) -> corin_core::BoxFuture<corin_core::Result<Value>> {
                 Box::pin(async { Ok(Value::Null) })
             }
             fn call_stream(
                 &self,
-                ctx: cordis_core::CallContext,
+                ctx: corin_core::CallContext,
                 _m: String,
                 _a: Value,
-                sink: cordis_core::StreamSink,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+                sink: corin_core::StreamSink,
+            ) -> corin_core::BoxFuture<corin_core::Result<()>> {
                 Box::pin(async move {
                     let _ = sink.send(serde_json::json!({ "delta": "part-1" })).await;
                     ctx.cancel().cancelled().await;
@@ -2544,13 +2544,13 @@ mod tests {
                         .send(serde_json::json!({ "delta": "part-2-flush" }))
                         .await;
                     let payload =
-                        cordis_core::ErrorPayload::new("[domain cancelled]\npartial summary")
+                        corin_core::ErrorPayload::new("[domain cancelled]\npartial summary")
                             .with_code("host_cancel")
                             .with_category("cancel")
                             .with_certainty("unknown")
                             .with_retry("never");
                     sink.fail_after_drain_payload(payload.clone());
-                    Err(Box::new(payload) as cordis_core::Error)
+                    Err(Box::new(payload) as corin_core::Error)
                 })
             }
         }
@@ -2697,7 +2697,7 @@ mod tests {
         struct FirehoseSvc {
             dropped: Arc<AtomicBool>,
         }
-        impl cordis_core::ExternService for FirehoseSvc {
+        impl corin_core::ExternService for FirehoseSvc {
             fn service(&self) -> &str {
                 "firehose"
             }
@@ -2715,19 +2715,19 @@ mod tests {
             }
             fn call(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 _m: String,
                 _a: Value,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<Value>> {
+            ) -> corin_core::BoxFuture<corin_core::Result<Value>> {
                 Box::pin(async { Ok(Value::Null) })
             }
             fn call_stream(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 _m: String,
                 _a: Value,
-                sink: cordis_core::StreamSink,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+                sink: corin_core::StreamSink,
+            ) -> corin_core::BoxFuture<corin_core::Result<()>> {
                 let dropped = self.dropped.clone();
                 Box::pin(async move {
                     let _guard = DropFlag(dropped);
@@ -2735,7 +2735,7 @@ mod tests {
                     loop {
                         i += 1;
                         if sink.send(serde_json::json!({ "seq": i })).await
-                            != cordis_core::PushOutcome::Sent
+                            != corin_core::PushOutcome::Sent
                         {
                             return Ok(());
                         }
@@ -2822,7 +2822,7 @@ mod tests {
         struct CloseThenHangSvc {
             dropped: Arc<AtomicBool>,
         }
-        impl cordis_core::ExternService for CloseThenHangSvc {
+        impl corin_core::ExternService for CloseThenHangSvc {
             fn service(&self) -> &str {
                 "close-then-hang"
             }
@@ -2837,19 +2837,19 @@ mod tests {
             }
             fn call(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 _m: String,
                 _a: Value,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<Value>> {
+            ) -> corin_core::BoxFuture<corin_core::Result<Value>> {
                 Box::pin(async { Ok(Value::Null) })
             }
             fn call_stream(
                 &self,
-                ctx: cordis_core::CallContext,
+                ctx: corin_core::CallContext,
                 _m: String,
                 _a: Value,
-                sink: cordis_core::StreamSink,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+                sink: corin_core::StreamSink,
+            ) -> corin_core::BoxFuture<corin_core::Result<()>> {
                 let dropped = self.dropped.clone();
                 Box::pin(async move {
                     let _guard = DropFlag(dropped);
@@ -2938,7 +2938,7 @@ mod tests {
             started: Arc<Notify>,
             dropped: Arc<AtomicBool>,
         }
-        impl cordis_core::ExternService for StubbornStreamSvc {
+        impl corin_core::ExternService for StubbornStreamSvc {
             fn service(&self) -> &str {
                 "stubborn"
             }
@@ -2953,19 +2953,19 @@ mod tests {
             }
             fn call(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 _m: String,
                 _a: Value,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<Value>> {
+            ) -> corin_core::BoxFuture<corin_core::Result<Value>> {
                 Box::pin(async { Ok(Value::Null) })
             }
             fn call_stream(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 _m: String,
                 _a: Value,
-                sink: cordis_core::StreamSink,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+                sink: corin_core::StreamSink,
+            ) -> corin_core::BoxFuture<corin_core::Result<()>> {
                 let started = self.started.clone();
                 let dropped = self.dropped.clone();
                 Box::pin(async move {
@@ -3115,7 +3115,7 @@ mod tests {
         struct CloseOkOnCancelSvc {
             post_eof_entered: Arc<Notify>,
         }
-        impl cordis_core::ExternService for CloseOkOnCancelSvc {
+        impl corin_core::ExternService for CloseOkOnCancelSvc {
             fn service(&self) -> &str {
                 "close-ok"
             }
@@ -3130,19 +3130,19 @@ mod tests {
             }
             fn call(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 _m: String,
                 _a: Value,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<Value>> {
+            ) -> corin_core::BoxFuture<corin_core::Result<Value>> {
                 Box::pin(async { Ok(Value::Null) })
             }
             fn call_stream(
                 &self,
-                ctx: cordis_core::CallContext,
+                ctx: corin_core::CallContext,
                 method: String,
                 _a: Value,
-                sink: cordis_core::StreamSink,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+                sink: corin_core::StreamSink,
+            ) -> corin_core::BoxFuture<corin_core::Result<()>> {
                 let post_eof_entered = self.post_eof_entered.clone();
                 Box::pin(async move {
                     let _ = sink.send(serde_json::json!({ "ok": 1 })).await;
@@ -3276,7 +3276,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn async_worker_handles_max_deadline_ms_and_max_cancel_grace_without_overflow() {
         struct QuickAndHangingSvc;
-        impl cordis_core::ExternService for QuickAndHangingSvc {
+        impl corin_core::ExternService for QuickAndHangingSvc {
             fn service(&self) -> &str {
                 "quick"
             }
@@ -3295,19 +3295,19 @@ mod tests {
             }
             fn call(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 _m: String,
                 args: Value,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<Value>> {
+            ) -> corin_core::BoxFuture<corin_core::Result<Value>> {
                 Box::pin(async move { Ok(args) })
             }
             fn call_stream(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 method: String,
                 args: Value,
-                sink: cordis_core::StreamSink,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+                sink: corin_core::StreamSink,
+            ) -> corin_core::BoxFuture<corin_core::Result<()>> {
                 Box::pin(async move {
                     if method == "hang_on_cancel" {
                         let _ = sink.send(serde_json::json!({ "started": true })).await;
@@ -3645,7 +3645,7 @@ mod tests {
         // Directly exercises `ExternServiceWorkerAdapter::handle_stream` when `cancel` is already
         // cancelled before the final `prod.join()` select, verifying it never returns `Ok(())`.
         struct InstantCloseSvc;
-        impl cordis_core::ExternService for InstantCloseSvc {
+        impl corin_core::ExternService for InstantCloseSvc {
             fn service(&self) -> &str {
                 "instant"
             }
@@ -3660,19 +3660,19 @@ mod tests {
             }
             fn call(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 _m: String,
                 _a: Value,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<Value>> {
+            ) -> corin_core::BoxFuture<corin_core::Result<Value>> {
                 Box::pin(async { Ok(Value::Null) })
             }
             fn call_stream(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 _m: String,
                 _a: Value,
-                sink: cordis_core::StreamSink,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+                sink: corin_core::StreamSink,
+            ) -> corin_core::BoxFuture<corin_core::Result<()>> {
                 Box::pin(async move {
                     sink.close();
                     Ok(())
@@ -3719,7 +3719,7 @@ mod tests {
             entered: Arc<Notify>,
             gate: Arc<(Mutex<bool>, Condvar)>,
         }
-        impl cordis_core::ExternService for BlockingDropSvc {
+        impl corin_core::ExternService for BlockingDropSvc {
             fn service(&self) -> &str {
                 "blocker"
             }
@@ -3734,19 +3734,19 @@ mod tests {
             }
             fn call(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 _m: String,
                 _a: Value,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<Value>> {
+            ) -> corin_core::BoxFuture<corin_core::Result<Value>> {
                 Box::pin(async { Ok(Value::Null) })
             }
             fn call_stream(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 _m: String,
                 _a: Value,
-                sink: cordis_core::StreamSink,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+                sink: corin_core::StreamSink,
+            ) -> corin_core::BoxFuture<corin_core::Result<()>> {
                 let entered = self.entered.clone();
                 let gate = self.gate.clone();
                 Box::pin(async move {
@@ -3911,7 +3911,7 @@ mod tests {
             sent_enough: Arc<Notify>,
             producer_cancelled: Arc<Notify>,
         }
-        impl cordis_core::ExternService for BurstSvc {
+        impl corin_core::ExternService for BurstSvc {
             fn service(&self) -> &str {
                 "burst"
             }
@@ -3929,19 +3929,19 @@ mod tests {
             }
             fn call(
                 &self,
-                _ctx: cordis_core::CallContext,
+                _ctx: corin_core::CallContext,
                 _m: String,
                 _a: Value,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<Value>> {
+            ) -> corin_core::BoxFuture<corin_core::Result<Value>> {
                 Box::pin(async { Ok(Value::Null) })
             }
             fn call_stream(
                 &self,
-                ctx: cordis_core::CallContext,
+                ctx: corin_core::CallContext,
                 _m: String,
                 _a: Value,
-                sink: cordis_core::StreamSink,
-            ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+                sink: corin_core::StreamSink,
+            ) -> corin_core::BoxFuture<corin_core::Result<()>> {
                 let sent_enough = self.sent_enough.clone();
                 let producer_cancelled = self.producer_cancelled.clone();
                 Box::pin(async move {
@@ -3954,15 +3954,15 @@ mod tests {
                             _ = cancel.cancelled() => {
                                 producer_cancelled.notify_waiters();
                                 return Err(Box::new(
-                                    cordis_core::ErrorPayload::new("producer observed cancel")
+                                    corin_core::ErrorPayload::new("producer observed cancel")
                                         .with_code("host_cancel")
                                         .with_category("cancel")
                                         .with_certainty("unknown")
                                         .with_retry("never"),
-                                ) as cordis_core::Error);
+                                ) as corin_core::Error);
                             }
                             outcome = &mut send_fut => {
-                                if outcome != cordis_core::PushOutcome::Sent {
+                                if outcome != corin_core::PushOutcome::Sent {
                                     break;
                                 }
                                 if i == 10 {

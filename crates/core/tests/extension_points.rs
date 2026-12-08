@@ -9,7 +9,7 @@
 //! **注入检查的读**（`Ctx::require`）与**写**（`Ctx::set`）上（形态偏离见附录 A）；
 //! `try_get`（宽容读）不触发钩子，对应上游"显式 `ctx.get` 绕过 waterfall"。
 
-use cordis_core::{App, Config, Ctx, Dyn, Inject, Mode};
+use corin_core::{App, Config, Ctx, Dyn, Inject, Mode};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -30,11 +30,11 @@ async fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
 fn listener_plugin(
     event: &'static str,
     seen: Arc<Mutex<Vec<String>>>,
-) -> Arc<dyn cordis_core::Plugin> {
-    cordis_core::plugin_fn("listener", Inject::default(), move |ctx: Ctx, _cfg| {
+) -> Arc<dyn corin_core::Plugin> {
+    corin_core::plugin_fn("listener", Inject::default(), move |ctx: Ctx, _cfg| {
         let seen = seen.clone();
         Box::pin(async move {
-            ctx.on(event, move |call: cordis_core::Call| {
+            ctx.on(event, move |call: corin_core::Call| {
                 let seen = seen.clone();
                 Box::pin(async move {
                     let name = call.args[0].downcast::<String>().expect("事件名");
@@ -48,8 +48,8 @@ fn listener_plugin(
 }
 
 /// 一个什么都不做的插件（提供者宿主）。
-fn empty_plugin(name: &'static str) -> Arc<dyn cordis_core::Plugin> {
-    cordis_core::plugin_fn(name, Inject::default(), |_ctx: Ctx, _cfg| {
+fn empty_plugin(name: &'static str) -> Arc<dyn corin_core::Plugin> {
+    corin_core::plugin_fn(name, Inject::default(), |_ctx: Ctx, _cfg| {
         Box::pin(async { Ok(()) })
     })
 }
@@ -72,7 +72,7 @@ async fn get_hook_can_answer_instead_of_the_store() {
     }
 
     let observed_in = observed.clone();
-    let plugin = cordis_core::plugin_fn(
+    let plugin = corin_core::plugin_fn(
         "virtual-reader",
         Inject::default(),
         move |ctx: Ctx, _cfg| {
@@ -122,7 +122,7 @@ async fn get_hook_falls_through_to_normal_resolution() {
             });
     }
 
-    let provider = cordis_core::plugin_fn("get-provider", Inject::default(), |ctx: Ctx, _cfg| {
+    let provider = corin_core::plugin_fn("get-provider", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ctx.provide("svc", Dyn::new(7u32))?;
             Ok(())
@@ -133,7 +133,7 @@ async fn get_hook_falls_through_to_normal_resolution() {
 
     let seen = Arc::new(Mutex::new(None::<u32>));
     let seen_in = seen.clone();
-    let consumer = cordis_core::plugin_fn(
+    let consumer = corin_core::plugin_fn(
         "get-consumer",
         Inject::of(&["svc"]),
         move |ctx: Ctx, _cfg| {
@@ -148,7 +148,7 @@ async fn get_hook_falls_through_to_normal_resolution() {
     let consumer_fiber = app.root.plugin(consumer, Config::Null);
     consumer_fiber.settle().await;
 
-    assert_eq!(consumer_fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(consumer_fiber.state(), corin_core::FiberState::Active);
     assert_eq!(seen.lock().unwrap().clone(), Some(7));
     assert!(
         calls.load(Ordering::SeqCst) >= 1,
@@ -178,7 +178,7 @@ async fn set_hook_can_take_over_or_veto_a_write() {
     }
 
     let outcomes_in = outcomes.clone();
-    let plugin = cordis_core::plugin_fn("writer", Inject::default(), move |ctx: Ctx, _cfg| {
+    let plugin = corin_core::plugin_fn("writer", Inject::default(), move |ctx: Ctx, _cfg| {
         let outcomes = outcomes_in.clone();
         Box::pin(async move {
             for name in ["vetoed", "taken", "plain"] {
@@ -239,7 +239,7 @@ async fn internal_service_carries_value_and_none_on_removal() {
     {
         let seen = seen.clone();
         app.root
-            .on("internal/service", move |call: cordis_core::Call| {
+            .on("internal/service", move |call: corin_core::Call| {
                 let seen = seen.clone();
                 Box::pin(async move {
                     let name = (*call.args[0]
@@ -262,7 +262,7 @@ async fn internal_service_carries_value_and_none_on_removal() {
 
     let fiber = app.root.plugin(empty_plugin("svc-host"), Config::Null);
     fiber.settle().await;
-    assert_eq!(fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(fiber.state(), corin_core::FiberState::Active);
 
     fiber.ctx().provide("svc", Dyn::new(5u32)).unwrap();
     wait_for("提供事件", || !seen.lock().unwrap().is_empty()).await;
@@ -290,7 +290,7 @@ async fn internal_service_respects_realm_filter_and_fiber_subtree_filter() {
 
     app.root.on("internal/service", {
         let seen = default_seen.clone();
-        move |call: cordis_core::Call| {
+        move |call: corin_core::Call| {
             let seen = seen.clone();
             Box::pin(async move {
                 let name = call.args[0].downcast::<String>().expect("服务名");
@@ -386,7 +386,7 @@ async fn once_fires_exactly_once_and_disposes_idempotently() {
 
     let handle = {
         let calls = calls.clone();
-        app.root.once("ping", move |_call: cordis_core::Call| {
+        app.root.once("ping", move |_call: corin_core::Call| {
             let calls = calls.clone();
             Box::pin(async move {
                 calls.fetch_add(1, Ordering::SeqCst);
@@ -408,7 +408,7 @@ async fn once_fires_exactly_once_and_disposes_idempotently() {
     let manual = Arc::new(AtomicUsize::new(0));
     let handle = {
         let manual = manual.clone();
-        app.root.once("pong", move |_call: cordis_core::Call| {
+        app.root.once("pong", move |_call: corin_core::Call| {
             let manual = manual.clone();
             Box::pin(async move {
                 manual.fetch_add(1, Ordering::SeqCst);
@@ -427,7 +427,7 @@ async fn once_survives_a_concurrent_first_dispatch() {
     let app = App::new();
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_in = calls.clone();
-    let _handle = app.root.once("once-race", move |_call: cordis_core::Call| {
+    let _handle = app.root.once("once-race", move |_call: corin_core::Call| {
         let calls = calls_in.clone();
         Box::pin(async move {
             calls.fetch_add(1, Ordering::SeqCst);

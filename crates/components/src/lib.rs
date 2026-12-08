@@ -1,6 +1,6 @@
-//! cordis-components：标准组件库。
+//! corin-components：标准组件库。
 //!
-//! 组件在这里就是**普通 cordis 插件**：`app.plugin(组件::plugin(), config)`。
+//! 组件在这里就是**普通 corin 插件**：`app.plugin(组件::plugin(), config)`。
 //! 目前只有一个，但它是骨架里的关键便利设施：
 //!
 //! - [`registry`]（M7，G7 的最小版）：具名槽位注册表——**换适配器 ≠ 重启所有依赖者**。

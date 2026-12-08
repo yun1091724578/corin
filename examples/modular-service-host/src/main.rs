@@ -1,4 +1,4 @@
-use cordis_core::App;
+use corin_core::App;
 use modular_service_host::{
     compute_process_plugin, GatewayContractClient, GatewayPlugin, KvPlugin, PolicyPlugin,
 };

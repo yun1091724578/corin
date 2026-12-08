@@ -248,7 +248,7 @@ pub trait Plugin: Send + Sync + 'static {
 ///
 /// 原生插件没有 ABI 的 `PluginDesc` 字段，声明走这个包装器：
 /// ```rust
-/// use cordis_core::{plugin_fn, with_provision, BoxFuture, Config, Ctx, Inject, Plugin, Result};
+/// use corin_core::{plugin_fn, with_provision, BoxFuture, Config, Ctx, Inject, Plugin, Result};
 ///
 /// let apply = |_ctx: Ctx, _cfg: Config| -> BoxFuture<Result<()>> { Box::pin(async { Ok(()) }) };
 /// let plugin = with_provision(
@@ -423,7 +423,7 @@ impl std::fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
-/// 同步配置校验器（cordis 明确拒绝异步 schema）。
+/// 同步配置校验器（corin 明确拒绝异步 schema）。
 pub type Validator =
     Arc<dyn Fn(Config) -> std::result::Result<Config, ValidationError> + Send + Sync>;
 type PluginObserver = Arc<dyn Fn(&Arc<Fiber>) + Send + Sync>;
@@ -1000,7 +1000,7 @@ impl Store {
             }))
             .is_err()
             {
-                eprintln!("[cordis] trace sink 在记录时 panic（已截获并丢弃该条记录）");
+                eprintln!("[corin] trace sink 在记录时 panic（已截获并丢弃该条记录）");
             }
         }
     }
@@ -1320,7 +1320,7 @@ impl Store {
 
     // ------------------------------------------------------------ 服务解析
 
-    /// 服务解析：**从请求者 fiber 沿父链向上冒泡**，这是 cordis 依赖注入的全部算法。
+    /// 服务解析：**从请求者 fiber 沿父链向上冒泡**，这是 corin 依赖注入的全部算法。
     ///
     /// 逐条对应 `core/src/reflect.ts:79-96`：
     /// 0. **无 fiber 的定义点**（root、或宿主侧的基础设施上下文）直接读全局表，
@@ -2663,7 +2663,7 @@ impl Store {
     }
 
     /// 配置解析：先过 `internal/config` 瀑布（loader 在这里做 `!!js` 插值），
-    /// 最后交给插件自己的**同步**校验器（cordis 明确拒绝异步 schema）。
+    /// 最后交给插件自己的**同步**校验器（corin 明确拒绝异步 schema）。
     ///
     /// M3-2：派发实参 `[fiber, raw]`——首实参是**正在解析的这个 fiber**
     /// （上游 `fiber.ts:230` 的 `waterfall('internal/config', this, …)`），

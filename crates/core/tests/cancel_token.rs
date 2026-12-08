@@ -6,7 +6,7 @@
 //! - 不带令牌的派发：`Call.cancel` 是 `None`（对照面——把"没取消"与"取消不了"分开）；
 //! - `cancel()` 幂等；`cancelled()` 在已取消时立即返回。
 
-use cordis_core::{App, CancelToken, Dyn, ExternValue, Mode, Ret};
+use corin_core::{App, CancelToken, Dyn, ExternValue, Mode, Ret};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -65,7 +65,7 @@ async fn cancel_token_is_visible_to_native_handlers_via_call() {
 
     let token = CancelToken::new();
     assert!(!token.is_cancelled(), "新令牌必须是未取消的");
-    let future: cordis_core::BoxFuture<Ret> = app.store.dispatch_cancellable(
+    let future: corin_core::BoxFuture<Ret> = app.store.dispatch_cancellable(
         Mode::Bail,
         "cancellable",
         &app.root,
@@ -170,7 +170,7 @@ async fn cancel_token_child_link_all_and_pruning_semantics() {
 
 #[tokio::test]
 async fn generation_cancel_token_and_effect_handle_detach_and_app_drop() {
-    use cordis_core::{plugin_fn, Config, Ctx, Disposable, Inject};
+    use corin_core::{plugin_fn, Config, Ctx, Disposable, Inject};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     let app = App::new();

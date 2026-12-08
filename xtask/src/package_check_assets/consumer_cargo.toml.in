@@ -5,7 +5,7 @@
 # 这里**不得**出现任何指向仓库源码目录的 path。
 
 [package]
-name = "cordis-package-consumer"
+name = "corin-package-consumer"
 version = "0.0.0"
 edition = "2021"
 rust-version = "1.85"
@@ -15,12 +15,12 @@ publish = false
 [workspace]
 
 [dependencies]
-cordis = { package = "rust-cordis-sdk", path = "{{SDK}}" }
-cordis-core = { package = "rust-cordis-core", version = "{{VERSION}}" }
-cordis-process = { package = "rust-cordis-process", path = "{{PROCESS}}", features = ["host", "tokio-worker"] }
+corin = { path = "{{SDK}}" }
+corin-core = { version = "{{VERSION}}" }
+corin-process = { path = "{{PROCESS}}", features = ["host", "tokio-worker"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
 
 [patch.crates-io]
-rust-cordis-core = { path = "{{CORE}}" }
-rust-cordis-macros = { path = "{{MACROS}}" }
+corin-core = { path = "{{CORE}}" }
+corin-macros = { path = "{{MACROS}}" }

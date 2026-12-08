@@ -1,6 +1,6 @@
-//! Regression tests for P0/P1/P2 findings in `cordis-core`.
+//! Regression tests for P0/P1/P2 findings in `corin-core`.
 
-use cordis_core::{
+use corin_core::{
     declare_volatile, equal_except_volatile, plugin_fn, with_provision, without_volatile, App,
     Config, Ctx, Disposable, Dyn, FiberState, Inject, LifecyclePolicy, Plugin, ResolveError,
 };
@@ -14,7 +14,7 @@ use tokio::sync::Notify;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_token_multi_waiter_no_lost_wakeup() {
     for _ in 0..300 {
-        let token = cordis_core::CancelToken::new();
+        let token = corin_core::CancelToken::new();
         let t1 = token.clone();
         let t2 = token.clone();
         let h1 = tokio::spawn(async move {
@@ -55,7 +55,7 @@ async fn fiber_load_disposed_mid_apply_does_not_become_active() {
             if let Some(fiber) = call
                 .args
                 .first()
-                .and_then(|d| d.downcast::<cordis_core::Fiber>())
+                .and_then(|d| d.downcast::<corin_core::Fiber>())
             {
                 if fiber.name() == "slow-apply" {
                     match fiber.state() {
@@ -136,7 +136,7 @@ async fn fiber_dispose_waits_for_prior_timed_out_background_cleanup() {
             Box::pin(async move {
                 let c2 = ctx.clone();
                 ctx.effect(move |_| {
-                    cordis_core::Disposable::new(move || {
+                    corin_core::Disposable::new(move || {
                         let s = s.clone();
                         let r = r.clone();
                         let f_done = f_done.clone();
@@ -290,7 +290,7 @@ fn wrappers_forward_config_schema() {
             &self,
             _ctx: Ctx,
             _config: Config,
-        ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+        ) -> corin_core::BoxFuture<corin_core::Result<()>> {
             Box::pin(async { Ok(()) })
         }
     }
@@ -373,7 +373,7 @@ async fn reentrant_app_close_preserves_hooks_until_disposed() {
             let store = store.clone();
             Box::pin(async move {
                 ctx.effect(move |_| {
-                    cordis_core::Disposable::new(move || {
+                    corin_core::Disposable::new(move || {
                         let flag = flag.clone();
                         let store = store.clone();
                         Box::pin(async move {
@@ -422,7 +422,7 @@ async fn fiber_lifecycle_absorbing_disposed_invariant_under_concurrent_races() {
             if let Some(fiber) = call
                 .args
                 .first()
-                .and_then(|d| d.downcast::<cordis_core::Fiber>())
+                .and_then(|d| d.downcast::<corin_core::Fiber>())
             {
                 let ptr = Arc::as_ptr(&fiber) as usize;
                 let st = fiber.state();
@@ -542,7 +542,7 @@ async fn stray_settle_after_dispose_does_not_bounce_back_to_unloading() {
             if let Some(f) = call
                 .args
                 .first()
-                .and_then(|d| d.downcast::<cordis_core::Fiber>())
+                .and_then(|d| d.downcast::<corin_core::Fiber>())
             {
                 if Arc::as_ptr(&f) as usize == target_ptr && f.state() != FiberState::Disposed {
                     bounced_c.store(true, Ordering::SeqCst);
@@ -587,7 +587,7 @@ async fn dispose_empty_pending_fiber_does_not_bounce_through_unloading() {
             if let Some(f) = call
                 .args
                 .first()
-                .and_then(|d| d.downcast::<cordis_core::Fiber>())
+                .and_then(|d| d.downcast::<corin_core::Fiber>())
             {
                 if Arc::as_ptr(&f) as usize == target_ptr {
                     status_events_c.fetch_add(1, Ordering::SeqCst);
@@ -628,7 +628,7 @@ async fn repeated_lifecycle_calls_after_dispose_are_idempotent() {
                     let _ = ctx.provide("idempotent_svc", Dyn::new(42u32));
                     ctx.effect(move |_| {
                         let dc = dc.clone();
-                        cordis_core::Disposable::new(move || {
+                        corin_core::Disposable::new(move || {
                             let dc = dc.clone();
                             Box::pin(async move {
                                 dc.fetch_add(1, Ordering::SeqCst);
@@ -660,7 +660,7 @@ async fn repeated_lifecycle_calls_after_dispose_are_idempotent() {
             if let Some(f) = call
                 .args
                 .first()
-                .and_then(|d| d.downcast::<cordis_core::Fiber>())
+                .and_then(|d| d.downcast::<corin_core::Fiber>())
             {
                 if Arc::as_ptr(&f) as usize == target_ptr {
                     bounced_c.store(true, Ordering::SeqCst);
@@ -711,7 +711,7 @@ async fn dispose_waits_for_bg_cleanups_before_becoming_quiescent() {
                 ctx.effect(move |_| {
                     let gate_c = gate_c.clone();
                     let bg_finished_c = bg_finished_c.clone();
-                    cordis_core::Disposable::new(move || {
+                    corin_core::Disposable::new(move || {
                         let gate_c = gate_c.clone();
                         let bg_finished_c = bg_finished_c.clone();
                         Box::pin(async move {
@@ -761,7 +761,7 @@ async fn dispose_waits_for_bg_cleanups_before_becoming_quiescent() {
             if let Some(f) = call
                 .args
                 .first()
-                .and_then(|d| d.downcast::<cordis_core::Fiber>())
+                .and_then(|d| d.downcast::<corin_core::Fiber>())
             {
                 if Arc::as_ptr(&f) as usize == target_ptr && f.state() != FiberState::Disposed {
                     bounced_c.store(true, Ordering::SeqCst);
@@ -782,7 +782,7 @@ async fn dispose_waits_for_bg_cleanups_before_becoming_quiescent() {
 // must never deadlock on close/dispose/restart.
 #[tokio::test]
 async fn transitive_ancestor_and_cross_subtree_teardown_cycles_do_not_deadlock() {
-    async fn wait_active(fibers: &[&Arc<cordis_core::Fiber>]) {
+    async fn wait_active(fibers: &[&Arc<corin_core::Fiber>]) {
         for _ in 0..200 {
             for f in fibers {
                 f.settle().await;
@@ -807,7 +807,7 @@ async fn transitive_ancestor_and_cross_subtree_teardown_cycles_do_not_deadlock()
         let warnings = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let w = warnings.clone();
         app.store.set_log_sink(Arc::new(move |level, _name, msg| {
-            if level == cordis_core::Level::Warn {
+            if level == corin_core::Level::Warn {
                 w.lock().unwrap().push(msg.to_string());
             }
         }));
@@ -1029,7 +1029,7 @@ async fn update_with_and_restart_during_concurrent_dispose_return_err_without_pa
                     ctx.effect(move |_| {
                         let entered_c = entered_c.clone();
                         let release_c = release_c.clone();
-                        cordis_core::Disposable::new(move || {
+                        corin_core::Disposable::new(move || {
                             Box::pin(async move {
                                 entered_c.notify_one();
                                 release_c.notified().await;
@@ -1313,7 +1313,7 @@ async fn provide_disposer_respects_drain_timeout_for_loading_consumer() {
 // `(resolved, volatile)` and preserve the running plugin's `VolatileRef` table when all veto.
 #[tokio::test]
 async fn concurrent_update_with_veto_preserves_config_and_volatile_refs() {
-    use cordis_core::{UpdateOutcome, VolatileRef};
+    use corin_core::{UpdateOutcome, VolatileRef};
 
     // Subcase A: U1 accepted, U2 vetoed -> plugin must reload with C1 (never vetoed C2).
     {
@@ -1758,7 +1758,7 @@ async fn derived_root_context_hook_does_not_leak_store_on_app_drop() {
 #[tokio::test]
 async fn async_call_iface_stream_provider_panic_reports_err_not_silent_eof() {
     struct PanickingStreamSvc;
-    impl cordis_core::ExternService for PanickingStreamSvc {
+    impl corin_core::ExternService for PanickingStreamSvc {
         fn service(&self) -> &str {
             "panic-stream"
         }
@@ -1770,19 +1770,19 @@ async fn async_call_iface_stream_provider_panic_reports_err_not_silent_eof() {
         }
         fn call(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             _method: String,
             _args: Config,
-        ) -> cordis_core::BoxFuture<cordis_core::Result<Config>> {
+        ) -> corin_core::BoxFuture<corin_core::Result<Config>> {
             Box::pin(async { Ok(Config::Null) })
         }
         fn call_stream(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             _method: String,
             _args: Config,
-            sink: cordis_core::StreamSink,
-        ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+            sink: corin_core::StreamSink,
+        ) -> corin_core::BoxFuture<corin_core::Result<()>> {
             Box::pin(async move {
                 let _ = sink.send(json!("first")).await;
                 tokio::task::yield_now().await;
@@ -1816,8 +1816,8 @@ async fn async_call_iface_stream_provider_panic_reports_err_not_silent_eof() {
 #[tokio::test]
 async fn delete_plugin_keeps_active_fibers_visible_until_disposed() {
     let app = App::new();
-    let key = cordis_core::unique_key("del-plugin-keep-visible");
-    let plugin: Arc<dyn Plugin> = Arc::new(cordis_core::FnPlugin {
+    let key = corin_core::unique_key("del-plugin-keep-visible");
+    let plugin: Arc<dyn Plugin> = Arc::new(corin_core::FnPlugin {
         name: "del-plugin-keep-visible",
         key: key.clone(),
         inject: Inject::default(),
@@ -1854,7 +1854,7 @@ async fn delete_plugin_keeps_active_fibers_visible_until_disposed() {
 #[tokio::test]
 async fn call_iface_stream_propagates_caller_uid_during_sync_call_stream() {
     struct SyncCallerUidProbe(Arc<std::sync::atomic::AtomicU64>);
-    impl cordis_core::ExternService for SyncCallerUidProbe {
+    impl corin_core::ExternService for SyncCallerUidProbe {
         fn service(&self) -> &str {
             "uid-probe"
         }
@@ -1866,22 +1866,22 @@ async fn call_iface_stream_propagates_caller_uid_during_sync_call_stream() {
         }
         fn call(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             _method: String,
             _args: Config,
-        ) -> cordis_core::BoxFuture<cordis_core::Result<Config>> {
+        ) -> corin_core::BoxFuture<corin_core::Result<Config>> {
             Box::pin(async { Ok(Config::Null) })
         }
         fn call_stream(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             _method: String,
             _args: Config,
-            sink: cordis_core::StreamSink,
-        ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+            sink: corin_core::StreamSink,
+        ) -> corin_core::BoxFuture<corin_core::Result<()>> {
             // Read caller uid SYNCHRONOUSLY inside `call_stream(...)` before returning the future.
             self.0
-                .store(cordis_core::current_caller_uid(), Ordering::SeqCst);
+                .store(corin_core::current_caller_uid(), Ordering::SeqCst);
             Box::pin(async move {
                 let _ = sink.send(json!("ok")).await;
                 sink.close();
@@ -1925,7 +1925,7 @@ async fn call_iface_stream_propagates_caller_uid_during_sync_call_stream() {
 #[tokio::test]
 async fn r3_p1_concurrent_update_accept_before_veto_never_applies_vetoed_config_or_splits_volatile()
 {
-    use cordis_core::{Plugin, PluginKey, VolatileRef};
+    use corin_core::{Plugin, PluginKey, VolatileRef};
 
     struct VolPlugin {
         applied: Arc<Mutex<Vec<Config>>>,
@@ -1943,9 +1943,9 @@ async fn r3_p1_concurrent_update_accept_before_veto_never_applies_vetoed_config_
         }
         fn apply(
             &self,
-            ctx: cordis_core::Ctx,
+            ctx: corin_core::Ctx,
             config: Config,
-        ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+        ) -> corin_core::BoxFuture<corin_core::Result<()>> {
             self.applied.lock().unwrap().push(config);
             *self.live_ref.lock().unwrap() = ctx.volatile("flag");
             Box::pin(async { Ok(()) })
@@ -2012,12 +2012,12 @@ async fn r3_p1_concurrent_update_accept_before_veto_never_applies_vetoed_config_
     // U1 accepts FIRST while U2 is still in-flight (unapproved).
     release_c1.notify_one();
     let r1 = t1.await.unwrap().unwrap();
-    assert_eq!(r1, cordis_core::UpdateOutcome::Restarted);
+    assert_eq!(r1, corin_core::UpdateOutcome::Restarted);
 
     // Then U2 vetoes.
     release_c2.notify_one();
     let r2 = t2.await.unwrap().unwrap();
-    assert_eq!(r2, cordis_core::UpdateOutcome::Vetoed);
+    assert_eq!(r2, corin_core::UpdateOutcome::Vetoed);
     fiber.when_updates_settled().await;
 
     let applied_cfgs = applied.lock().unwrap().clone();
@@ -2083,13 +2083,13 @@ async fn r3_p1_update_veto_never_clobbers_newer_unloaded_commit() {
 
     // Commit U2 while `loaded == false`.
     let r2 = fiber.update_with(json!({ "v": 2 }), false).await.unwrap();
-    assert_eq!(r2, cordis_core::UpdateOutcome::Restarted);
+    assert_eq!(r2, corin_core::UpdateOutcome::Restarted);
     assert_eq!(fiber.config(), json!({ "v": 2 }));
 
     // Now U1 vetoes: must NOT clobber newer U2 (`v: 2`) back to `v: 0`.
     release_u1.notify_one();
     let r1 = t1.await.unwrap().unwrap();
-    assert_eq!(r1, cordis_core::UpdateOutcome::Vetoed);
+    assert_eq!(r1, corin_core::UpdateOutcome::Vetoed);
     assert_eq!(
         fiber.config(),
         json!({ "v": 2 }),
@@ -2203,8 +2203,8 @@ async fn r3_p1_drop_outside_lock_topology_and_hooks_never_deadlock() {
     // 1. `ScopeAnchor::bind_parent` must drop old parent (and its predicate closure)
     //    OUTSIDE `TOPOLOGY` write lock and `self.parent` lock.
     struct ReenterTopologyOnDrop {
-        probe_a: cordis_core::Ctx,
-        probe_b: cordis_core::Ctx,
+        probe_a: corin_core::Ctx,
+        probe_b: corin_core::Ctx,
     }
     impl Drop for ReenterTopologyOnDrop {
         fn drop(&mut self) {
@@ -2237,7 +2237,7 @@ async fn r3_p1_drop_outside_lock_topology_and_hooks_never_deadlock() {
 
     // 2. `Store::on` disposer must drop handler closure OUTSIDE `Store.hooks` lock.
     struct ReenterHooksOnDrop {
-        store: Arc<cordis_core::Store>,
+        store: Arc<corin_core::Store>,
     }
     impl Drop for ReenterHooksOnDrop {
         fn drop(&mut self) {
@@ -2264,7 +2264,7 @@ async fn r3_p1_drop_outside_lock_topology_and_hooks_never_deadlock() {
 
 #[tokio::test]
 async fn r3_p2_delete_plugin_retires_runtime_so_remount_runs_v2_apply() {
-    use cordis_core::{Plugin, PluginKey};
+    use corin_core::{Plugin, PluginKey};
 
     struct VersionedPlugin {
         version: u32,
@@ -2280,9 +2280,9 @@ async fn r3_p2_delete_plugin_retires_runtime_so_remount_runs_v2_apply() {
         }
         fn apply(
             &self,
-            ctx: cordis_core::Ctx,
+            ctx: corin_core::Ctx,
             _config: Config,
-        ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+        ) -> corin_core::BoxFuture<corin_core::Result<()>> {
             self.hits.lock().unwrap().push(self.version);
             if let Some((entered, release)) = self.hold_dispose.clone() {
                 let _ = ctx.effect(move |_| {
@@ -2503,8 +2503,8 @@ async fn r3_p3_once_waterfall_does_not_short_circuit_after_fired() {
         }
     });
 
-    let tail1: cordis_core::BoxFuture<cordis_core::Ret> = Box::pin(async { Some(Dyn::new(10u32)) });
-    let tail2: cordis_core::BoxFuture<cordis_core::Ret> = Box::pin(async { Some(Dyn::new(20u32)) });
+    let tail1: corin_core::BoxFuture<corin_core::Ret> = Box::pin(async { Some(Dyn::new(10u32)) });
+    let tail2: corin_core::BoxFuture<corin_core::Ret> = Box::pin(async { Some(Dyn::new(20u32)) });
     let (r1, r2) = tokio::join!(
         app.root.waterfall("r3-pipe", vec![], Some(tail1), None),
         app.root.waterfall("r3-pipe", vec![], Some(tail2), None),
@@ -2526,7 +2526,7 @@ async fn r3_p3_once_waterfall_does_not_short_circuit_after_fired() {
 #[tokio::test]
 async fn r3_p3_call_iface_stream_nested_root_and_correlated_call_iface_caller_uid() {
     struct InnerUidProbe(Arc<std::sync::atomic::AtomicU64>);
-    impl cordis_core::ExternService for InnerUidProbe {
+    impl corin_core::ExternService for InnerUidProbe {
         fn service(&self) -> &str {
             "inner-uid"
         }
@@ -2538,26 +2538,26 @@ async fn r3_p3_call_iface_stream_nested_root_and_correlated_call_iface_caller_ui
         }
         fn call(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             _method: String,
             _args: Config,
-        ) -> cordis_core::BoxFuture<cordis_core::Result<Config>> {
+        ) -> corin_core::BoxFuture<corin_core::Result<Config>> {
             let out = self.0.clone();
             Box::pin(async move {
-                out.store(cordis_core::current_caller_uid(), Ordering::SeqCst);
+                out.store(corin_core::current_caller_uid(), Ordering::SeqCst);
                 Ok(Config::Null)
             })
         }
         fn call_stream(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             _method: String,
             _args: Config,
-            sink: cordis_core::StreamSink,
-        ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+            sink: corin_core::StreamSink,
+        ) -> corin_core::BoxFuture<corin_core::Result<()>> {
             let out = self.0.clone();
             Box::pin(async move {
-                out.store(cordis_core::current_caller_uid(), Ordering::SeqCst);
+                out.store(corin_core::current_caller_uid(), Ordering::SeqCst);
                 let _ = sink.send(json!("ok")).await;
                 sink.close();
                 Ok(())
@@ -2566,9 +2566,9 @@ async fn r3_p3_call_iface_stream_nested_root_and_correlated_call_iface_caller_ui
     }
 
     struct OuterCaller {
-        root: cordis_core::Ctx,
+        root: corin_core::Ctx,
     }
-    impl cordis_core::ExternService for OuterCaller {
+    impl corin_core::ExternService for OuterCaller {
         fn service(&self) -> &str {
             "outer-uid"
         }
@@ -2580,19 +2580,19 @@ async fn r3_p3_call_iface_stream_nested_root_and_correlated_call_iface_caller_ui
         }
         fn call(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             _method: String,
             _args: Config,
-        ) -> cordis_core::BoxFuture<cordis_core::Result<Config>> {
+        ) -> corin_core::BoxFuture<corin_core::Result<Config>> {
             Box::pin(async { Ok(Config::Null) })
         }
         fn call_stream(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             _method: String,
             _args: Config,
-            sink: cordis_core::StreamSink,
-        ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+            sink: corin_core::StreamSink,
+        ) -> corin_core::BoxFuture<corin_core::Result<()>> {
             let root = self.root.clone();
             Box::pin(async move {
                 let mut inner = root
@@ -2641,7 +2641,7 @@ async fn r3_p3_call_iface_stream_nested_root_and_correlated_call_iface_caller_ui
     let _ = s.next().await;
     assert_eq!(
         inner_uid.load(Ordering::SeqCst),
-        cordis_core::UID_ROOT,
+        corin_core::UID_ROOT,
         "嵌套 root.call_iface_stream 首 poll 不得泄漏外层非根 CALLER_UID"
     );
 
@@ -2996,7 +2996,7 @@ async fn r4_p1_mount_on_dropped_parent_ctx_fails_closed_no_orphan_fiber() {
 
 #[tokio::test]
 async fn r4_p1_delete_plugin_does_not_drop_user_plugin_under_runtimes_lock() {
-    use cordis_core::{Plugin, PluginKey, Store};
+    use corin_core::{Plugin, PluginKey, Store};
 
     struct ReentrantDropPlugin {
         store: Arc<Store>,
@@ -3012,7 +3012,7 @@ async fn r4_p1_delete_plugin_does_not_drop_user_plugin_under_runtimes_lock() {
             &self,
             _ctx: Ctx,
             _config: Config,
-        ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+        ) -> corin_core::BoxFuture<corin_core::Result<()>> {
             Box::pin(async { Ok(()) })
         }
     }
@@ -3068,7 +3068,7 @@ async fn r4_p1_delete_plugin_does_not_drop_user_plugin_under_runtimes_lock() {
 
 #[tokio::test]
 async fn r4_p1_parallel_handler_from_scoped_task_can_dispose_without_deadlock() {
-    use cordis_core::Fiber;
+    use corin_core::Fiber;
     let app = App::new();
     let seen_cid = Arc::new(Mutex::new(None::<String>));
     let seen_cid_in = seen_cid.clone();
@@ -3080,7 +3080,7 @@ async fn r4_p1_parallel_handler_from_scoped_task_can_dispose_without_deadlock() 
         let target_fiber_in = target_fiber_in.clone();
         Box::pin(async move {
             *seen_cid_in.lock().unwrap() =
-                cordis_core::current_correlation_id().map(|s| s.to_string());
+                corin_core::current_correlation_id().map(|s| s.to_string());
             let f = target_fiber_in.lock().unwrap().clone();
             if let Some(f) = f {
                 f.dispose().await;
@@ -3097,7 +3097,7 @@ async fn r4_p1_parallel_handler_from_scoped_task_can_dispose_without_deadlock() 
             Box::pin(async move {
                 let ctx_task = ctx.clone();
                 ctx.spawn_scoped(move |_cancel| async move {
-                    cordis_core::scope_correlation(
+                    corin_core::scope_correlation(
                         "cid-par-42",
                         ctx_task.parallel("r4-par-dispose", vec![]),
                     )
@@ -3174,7 +3174,7 @@ async fn r4_p1_reentrant_lifecycle_calls_in_apply_and_disposer_do_not_deadlock()
 
 #[tokio::test]
 async fn r4_p1_panic_in_validate_or_volatile_paths_does_not_wedge_loading() {
-    use cordis_core::{Plugin, PluginKey};
+    use corin_core::{Plugin, PluginKey};
 
     struct PanicValidatePlugin;
     impl Plugin for PanicValidatePlugin {
@@ -3187,14 +3187,14 @@ async fn r4_p1_panic_in_validate_or_volatile_paths_does_not_wedge_loading() {
         fn validate(
             &self,
             _config: Config,
-        ) -> std::result::Result<Config, cordis_core::ValidationError> {
+        ) -> std::result::Result<Config, corin_core::ValidationError> {
             panic!("boom in validate");
         }
         fn apply(
             &self,
             _ctx: Ctx,
             _config: Config,
-        ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+        ) -> corin_core::BoxFuture<corin_core::Result<()>> {
             Box::pin(async { Ok(()) })
         }
     }
@@ -3214,7 +3214,7 @@ async fn r4_p1_panic_in_validate_or_volatile_paths_does_not_wedge_loading() {
             &self,
             _ctx: Ctx,
             _config: Config,
-        ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+        ) -> corin_core::BoxFuture<corin_core::Result<()>> {
             Box::pin(async { Ok(()) })
         }
     }
@@ -3242,7 +3242,7 @@ async fn r4_p1_panic_in_validate_or_volatile_paths_does_not_wedge_loading() {
 
 #[tokio::test]
 async fn r4_p1_concurrent_load_and_update_with_never_splits_volatile_or_bypasses_veto() {
-    use cordis_core::{Plugin, PluginKey, VolatileRef};
+    use corin_core::{Plugin, PluginKey, VolatileRef};
     use tokio::sync::Notify;
     const INTERNAL_UPDATE: &str = "internal/update";
 
@@ -3265,7 +3265,7 @@ async fn r4_p1_concurrent_load_and_update_with_never_splits_volatile_or_bypasses
             &self,
             ctx: Ctx,
             _config: Config,
-        ) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+        ) -> corin_core::BoxFuture<corin_core::Result<()>> {
             let latest_ref = self.latest_ref.clone();
             let veto_ready = self.veto_ready.clone();
             let release_veto = self.release_veto.clone();
@@ -3482,7 +3482,7 @@ async fn c_life_4_disposed_plugin_and_await_try_effect_restart_and_multi_realm_d
         .await
         .is_err());
     assert!(dead_ctx
-        .try_effect(|_| cordis_core::Disposable::sync(|| {}))
+        .try_effect(|_| corin_core::Disposable::sync(|| {}))
         .is_err());
 
     // 2. Fiber::restart recovers from Failed + restart_and_settle settles dependents.
@@ -3573,7 +3573,7 @@ async fn c_life_4_disposed_plugin_and_await_try_effect_restart_and_multi_realm_d
 
 #[tokio::test]
 async fn c_trc_1_parallel_span_correlation_precedence_and_c_vol_1_in_place_update() {
-    use cordis_core::{
+    use corin_core::{
         current_call_id, current_correlation_id, declare_volatile, enter_call_span,
         equal_except_volatile, scope_correlation, split_path, BoxFuture, ExternService,
         TraceRecord, TraceSink,
@@ -3604,10 +3604,10 @@ async fn c_trc_1_parallel_span_correlation_precedence_and_c_vol_1_in_place_updat
         }
         fn call(
             &self,
-            ctx: cordis_core::CallContext,
+            ctx: corin_core::CallContext,
             method: String,
             _a: Config,
-        ) -> BoxFuture<cordis_core::Result<Config>> {
+        ) -> BoxFuture<corin_core::Result<Config>> {
             let seen_cid = self.seen_cid.clone();
             Box::pin(async move {
                 seen_cid
@@ -3648,7 +3648,7 @@ async fn c_trc_1_parallel_span_correlation_precedence_and_c_vol_1_in_place_updat
                 .call_iface("span-svc@1", 1, "inner", json!([]))
                 .await;
             None
-        }) as BoxFuture<cordis_core::Ret>
+        }) as BoxFuture<corin_core::Ret>
     });
 
     let outer_ctx = app.root.with_correlation("mount-cid");

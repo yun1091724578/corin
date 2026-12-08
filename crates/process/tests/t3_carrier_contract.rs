@@ -1,4 +1,4 @@
-//! ADR 0001 §6 remote contract suite for `rust-cordis-process`:
+//! ADR 0001 §6 remote contract suite for `corin-process`:
 //! - End-to-end `ProcessPlugin` / `ProcessService` over NDJSON stdio (zero `core`/`abi` changes);
 //! - `correlation_id`, `CallerIdentity`, `TraceSink`, and `apply_volatile` reconfiguration;
 //! - Credential/env isolation (`is_sensitive_env_name` + allowlist);
@@ -9,11 +9,11 @@
 //! - Optional zero-dep IO JSON Schema gate (`process.schema_violation`);
 //! - Cross-language Python 3 stdio worker smoke test (when `python3`/`python` 3.x is present).
 
-use cordis_core::{
+use corin_core::{
     classify_error_code, plugin_fn, App, CallOptions, CancelToken, Config, Ctx, ErrorPayload,
     Inject, Outcome, TraceRecord, TraceSink,
 };
-use rust_cordis_process::{
+use corin_process::{
     default_safe_env_allowlist, sha256_file_hex, MethodIoSchema, ProcessPlugin, ProcessService,
     ProcessServiceConfig, WorkerSpec,
 };
@@ -49,7 +49,7 @@ fn echo_worker_bin() -> PathBuf {
                 "--offline",
                 "--locked",
                 "-p",
-                "rust-cordis-process",
+                "corin-process",
                 "--example",
                 "echo_worker",
             ])
@@ -94,7 +94,7 @@ async fn t3_echo_correlation_caller_trace_and_volatile_reconfigure() {
         .with_methods(["echo", "add"])
         .with_initial_config(json!({ "mode": "v1" }));
     let plugin = Arc::new(ProcessPlugin::new("t3-echo-plugin", cfg).with_volatile_paths(["mode"]));
-    let plugin_dyn: Arc<dyn cordis_core::Plugin> = plugin.clone();
+    let plugin_dyn: Arc<dyn corin_core::Plugin> = plugin.clone();
     app.plugin(plugin_dyn, json!({ "mode": "v1" }))
         .await
         .expect("mount t3-echo-plugin");
@@ -134,7 +134,7 @@ async fn t3_echo_correlation_caller_trace_and_volatile_reconfigure() {
     assert_eq!(add_out["sum"], 42);
 
     // Hot-update volatile config via Plugin::apply_volatile -> worker receives `Configure` frame and reflects v2.
-    cordis_core::Plugin::apply_volatile(&*plugin, &app.root, &[("mode".to_string(), json!("v2"))])
+    corin_core::Plugin::apply_volatile(&*plugin, &app.root, &[("mode".to_string(), json!("v2"))])
         .expect("volatile reconfigure");
     let svc_val = app.root.require("t3echo@1").expect("require t3echo@1");
     let svc = svc_val
@@ -169,14 +169,13 @@ async fn t3_echo_correlation_caller_trace_and_volatile_reconfigure() {
 #[tokio::test]
 async fn t3_env_credential_isolation_strips_secrets() {
     // SAFETY: test-only env setup for credential isolation verification.
-    std::env::set_var("CORDIS_TEST_SECRET_KEY", "super-secret-value");
-    std::env::set_var("CORDIS_TEST_ALLOWED", "safe-value");
+    std::env::set_var("CORIN_TEST_SECRET_KEY", "super-secret-value");
+    std::env::set_var("CORIN_TEST_ALLOWED", "safe-value");
 
     let mut spec = base_spec(vec![]);
-    spec.env_allowlist.push("CORDIS_TEST_ALLOWED".to_string());
+    spec.env_allowlist.push("CORIN_TEST_ALLOWED".to_string());
     // Even if someone mistakenly puts a secret name into env_allowlist, `is_sensitive_env_name` blocks it.
-    spec.env_allowlist
-        .push("CORDIS_TEST_SECRET_KEY".to_string());
+    spec.env_allowlist.push("CORIN_TEST_SECRET_KEY".to_string());
 
     let app = App::new();
     let cfg = ProcessServiceConfig::new("t3env", 1, spec).with_methods(["env_probe"]);
@@ -554,7 +553,7 @@ async fn t3_python_cross_language_worker_smoke() {
 async fn t3_reused_supervisor_clears_sha256_on_corrupt_restart_and_reports_host_lifecycle_on_shutdown(
 ) {
     let dir = std::env::temp_dir().join(format!(
-        "cordis-t3-p1-reg-{}-{}",
+        "corin-t3-p1-reg-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -657,7 +656,7 @@ async fn t3_reused_supervisor_clears_sha256_on_corrupt_restart_and_reports_host_
     let mut hang_spec = base_spec(vec!["--bad-proto".to_string()]);
     hang_spec.backoff_base = Duration::from_secs(5);
     hang_spec.backoff_max = Duration::from_secs(5);
-    let sup = rust_cordis_process::WorkerSupervisor::new(hang_spec, serde_json::Value::Null);
+    let sup = corin_process::WorkerSupervisor::new(hang_spec, serde_json::Value::Null);
     let caller_cancel = CancelToken::new();
     let sup_clone = Arc::clone(&sup);
     let caller_clone = caller_cancel.clone();
@@ -674,10 +673,8 @@ async fn t3_reused_supervisor_clears_sha256_on_corrupt_restart_and_reports_host_
 
 #[tokio::test]
 async fn t3_streaming_credit_backpressure_errors_fallback_and_span_tree() {
-    use cordis_core::{BoxFuture, CallContext, Dyn, ExternService};
-    use rust_cordis_process::{
-        ProcessPlugin, ProcessServiceConfig, SandboxEnforcement, SandboxPolicy,
-    };
+    use corin_core::{BoxFuture, CallContext, Dyn, ExternService};
+    use corin_process::{ProcessPlugin, ProcessServiceConfig, SandboxEnforcement, SandboxPolicy};
 
     let app = App::new();
     let traces = Arc::new(Mutex::new(Vec::new()));
@@ -721,7 +718,7 @@ async fn t3_streaming_credit_backpressure_errors_fallback_and_span_tree() {
             _ctx: CallContext,
             method: String,
             args: Config,
-        ) -> BoxFuture<cordis_core::Result<Config>> {
+        ) -> BoxFuture<corin_core::Result<Config>> {
             let ctx = self.ctx.clone();
             Box::pin(async move {
                 if method == "call_value" {
@@ -932,7 +929,7 @@ async fn t3_streaming_credit_backpressure_errors_fallback_and_span_tree() {
     adv_spec.sandbox = SandboxPolicy::default()
         .with_enforcement(SandboxEnforcement::Advisory)
         .with_deny_ui_access(true);
-    let adv_sup = rust_cordis_process::WorkerSupervisor::new(adv_spec, json!({}));
+    let adv_sup = corin_process::WorkerSupervisor::new(adv_spec, json!({}));
     adv_sup
         .ensure_ready(&CancelToken::new())
         .await
@@ -949,14 +946,12 @@ async fn t3_streaming_credit_backpressure_errors_fallback_and_span_tree() {
 
 #[tokio::test]
 async fn t3_sandbox_strict_rejects_unsupported_and_accepts_custom_launcher() {
-    use rust_cordis_process::{
-        LaunchedProcess, ProcessLauncher, SandboxCapabilities, SandboxPolicy,
-    };
+    use corin_process::{LaunchedProcess, ProcessLauncher, SandboxCapabilities, SandboxPolicy};
 
     // 1. Strict unsupported (`deny_network = true` on DefaultProcessLauncher) fails closed pre-spawn
     let mut strict_spec = base_spec(vec![]);
     strict_spec.sandbox = SandboxPolicy::strict().with_deny_network(true);
-    let strict_sup = rust_cordis_process::WorkerSupervisor::new(strict_spec, json!({}));
+    let strict_sup = corin_process::WorkerSupervisor::new(strict_spec, json!({}));
     let err = strict_sup
         .ensure_ready(&CancelToken::new())
         .await
@@ -999,7 +994,7 @@ async fn t3_sandbox_strict_rejects_unsupported_and_accepts_custom_launcher() {
     let custom_spec = base_spec(vec![])
         .with_sandbox(SandboxPolicy::strict().with_deny_network(true))
         .with_launcher(Arc::new(MockNetworkSandboxLauncher));
-    let custom_sup = rust_cordis_process::WorkerSupervisor::new(custom_spec, json!({}));
+    let custom_sup = corin_process::WorkerSupervisor::new(custom_spec, json!({}));
     custom_sup
         .ensure_ready(&CancelToken::new())
         .await
@@ -1045,7 +1040,7 @@ async fn t3_sandbox_strict_rejects_unsupported_and_accepts_custom_launcher() {
     let dishonest_spec = base_spec(vec![])
         .with_sandbox(SandboxPolicy::strict().with_deny_network(true))
         .with_launcher(Arc::new(DishonestSandboxLauncher));
-    let dishonest_sup = rust_cordis_process::WorkerSupervisor::new(dishonest_spec, json!({}));
+    let dishonest_sup = corin_process::WorkerSupervisor::new(dishonest_spec, json!({}));
     let post_err = dishonest_sup
         .ensure_ready(&CancelToken::new())
         .await
@@ -1058,7 +1053,7 @@ async fn t3_sandbox_strict_rejects_unsupported_and_accepts_custom_launcher() {
 
 #[tokio::test]
 async fn c_life_2_theorem63_teardown_drains_dependent_before_killing_t3_worker() {
-    use cordis_core::{plugin_fn, App, Inject};
+    use corin_core::{plugin_fn, App, Inject};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let app = App::new();
@@ -1067,7 +1062,7 @@ async fn c_life_2_theorem63_teardown_drains_dependent_before_killing_t3_worker()
         .with_eager_start(true);
     app.plugin(
         Arc::new(ProcessPlugin::new("t63-provider", cfg)),
-        cordis_core::Config::Null,
+        corin_core::Config::Null,
     )
     .await
     .unwrap();
@@ -1079,7 +1074,7 @@ async fn c_life_2_theorem63_teardown_drains_dependent_before_killing_t3_worker()
         Box::pin(async move {
             let cctx = ctx.clone();
             ctx.effect(move |_| {
-                cordis_core::Disposable::new(move || {
+                corin_core::Disposable::new(move || {
                     Box::pin(async move {
                         let res = cctx
                             .call_iface("t63echo@1", 1, "echo", json!({"bye": true}))
@@ -1091,7 +1086,7 @@ async fn c_life_2_theorem63_teardown_drains_dependent_before_killing_t3_worker()
             Ok(())
         })
     });
-    app.plugin(consumer, cordis_core::Config::Null)
+    app.plugin(consumer, corin_core::Config::Null)
         .await
         .unwrap();
 
@@ -1104,7 +1099,7 @@ async fn c_life_2_theorem63_teardown_drains_dependent_before_killing_t3_worker()
 
 #[tokio::test]
 async fn c_upg_2_call_options_deadline_propagates_min_to_t3_worker() {
-    use cordis_core::{App, CallOptions, ErrorPayload};
+    use corin_core::{App, CallOptions, ErrorPayload};
 
     let app = App::new();
     let cfg = ProcessServiceConfig::new("t3deadline", 1, base_spec(vec![]))
@@ -1162,10 +1157,10 @@ async fn c_upg_2_call_options_deadline_propagates_min_to_t3_worker() {
 #[ignore = "nightly soak: run via `cargo xtask soak [cycles]`"]
 #[tokio::test]
 async fn repeated_t3_soak_cycles_leave_no_residue() {
-    use cordis_core::CloseStatus;
+    use corin_core::CloseStatus;
 
-    let cycles: usize = std::env::var("CORDIS_T3_SOAK_CYCLES")
-        .or_else(|_| std::env::var("CORDIS_SOAK_CYCLES"))
+    let cycles: usize = std::env::var("CORIN_T3_SOAK_CYCLES")
+        .or_else(|_| std::env::var("CORIN_SOAK_CYCLES"))
         .ok()
         .and_then(|raw| raw.parse::<usize>().ok())
         .filter(|&n| n > 0)

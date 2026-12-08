@@ -1,19 +1,19 @@
-//! Regression tests for P1/P2 findings in `cordis-sdk` and `cordis-macros`.
+//! Regression tests for P1/P2 findings in `corin-sdk` and `corin-macros`.
 
-use cordis::core::Dyn;
+use corin::core::Dyn;
 
 #[test]
 fn decode_ret_rejects_non_json_dyn_instead_of_ok_none() {
     struct NativeOnly;
     let ret = Some(Dyn::new(NativeOnly));
-    let decoded: Result<Option<String>, _> = cordis::typed::events::decode_ret(ret);
+    let decoded: Result<Option<String>, _> = corin::typed::events::decode_ret(ret);
     assert!(
         decoded.is_err(),
         "non-JSON Dyn return value must return Err, not Ok(None)"
     );
 }
 
-#[cordis::config]
+#[corin::config]
 #[derive(Debug, PartialEq)]
 struct RawIdentConfig {
     pub r#type: u32,
@@ -29,14 +29,14 @@ fn config_macro_probes_raw_ident_field() {
     );
 }
 
-#[cordis::service(name = "raw.ident", version = 1)]
+#[corin::service(name = "raw.ident", version = 1)]
 trait RawIdentSvc {
     async fn echo(&self, r#type: String) -> Result<String, String>;
 }
 
 struct RawIdentImpl;
 
-#[cordis::service_impl]
+#[corin::service_impl]
 impl RawIdentSvc for RawIdentImpl {
     async fn echo(&self, r#type: String) -> Result<String, String> {
         Ok(r#type)

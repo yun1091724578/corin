@@ -9,7 +9,7 @@
 //!
 //! 策略留给提供者：内核只**传递**合并结果，不做访问控制裁决。
 
-use cordis_core::{
+use corin_core::{
     App, CallContext, Config, Ctx, ExternService, FiberState, Inject, Plugin, ResolvedConfig,
     Result,
 };
@@ -41,7 +41,7 @@ impl ExternService for Echo {
         call_ctx: CallContext,
         _method: String,
         _args: Config,
-    ) -> cordis_core::BoxFuture<Result<Config>> {
+    ) -> corin_core::BoxFuture<Result<Config>> {
         let caller_meta = call_ctx.into_caller_meta();
         Box::pin(async move { Ok(json!({ "meta": caller_meta })) })
     }
@@ -68,7 +68,7 @@ impl ExternService for Recorder {
         call_ctx: CallContext,
         _method: String,
         _args: Config,
-    ) -> cordis_core::BoxFuture<Result<Config>> {
+    ) -> corin_core::BoxFuture<Result<Config>> {
         // 先同步记账（锁立刻释放），再返回。
         self.0
             .lock()
@@ -80,7 +80,7 @@ impl ExternService for Recorder {
 
 /// 提供者插件：激活时把 `service` 以 `"svc"` 之名暴露出去。
 fn provider(name: &'static str, service: Arc<dyn ExternService>) -> Arc<dyn Plugin> {
-    cordis_core::plugin_fn(name, Inject::default(), move |ctx: Ctx, _config: Config| {
+    corin_core::plugin_fn(name, Inject::default(), move |ctx: Ctx, _config: Config| {
         let service = service.clone();
         Box::pin(async move {
             ctx.provide_iface("svc", service)?;
@@ -95,7 +95,7 @@ fn consumer(
     slot: &'static Mutex<Option<Ctx>>,
     inject: Inject,
 ) -> Arc<dyn Plugin> {
-    cordis_core::plugin_fn(name, inject, move |ctx: Ctx, _config: Config| {
+    corin_core::plugin_fn(name, inject, move |ctx: Ctx, _config: Config| {
         Box::pin(async move {
             *slot.lock().unwrap() = Some(ctx);
             Ok(())
@@ -231,7 +231,7 @@ async fn changing_intercept_does_not_restart_the_fiber() {
         .unwrap();
 
     let site = app.root.intercept("svc", json!({ "a": 1 }));
-    let consumer = cordis_core::plugin_fn(
+    let consumer = corin_core::plugin_fn(
         "t4-consumer",
         Inject::of(&["svc"]),
         |ctx: Ctx, _config: Config| {
@@ -287,7 +287,7 @@ async fn service_config_reaches_the_plugin_through_resolved_config() {
         .unwrap();
 
     let site = app.root.intercept("svc", json!({ "b": 2 }));
-    let consumer = cordis_core::plugin_fn(
+    let consumer = corin_core::plugin_fn(
         "t5-consumer",
         Inject(vec![("svc".into(), json!({ "a": 1 }))]),
         |ctx: Ctx, _config: Config| {
@@ -339,7 +339,7 @@ async fn intercept_metadata_survives_a_provider_replacement() {
         .unwrap();
 
     let site = app.root.intercept("svc", json!({ "b": 2 }));
-    let consumer = cordis_core::plugin_fn(
+    let consumer = corin_core::plugin_fn(
         "t6-consumer",
         Inject(vec![("svc".into(), json!({ "a": 1 }))]),
         |ctx: Ctx, _config: Config| {
@@ -355,7 +355,7 @@ async fn intercept_metadata_survives_a_provider_replacement() {
     ctx.call_iface("svc", 1, "hello", json!({})).await.unwrap();
 
     // 换提供者：同名服务不覆盖（`Store::provide` 会报冲突），所以先卸旧的再挂新的。
-    // 依赖消失会让消费者卸载、回来再重装——这正是 cordis 的语义，不是重挂整棵树。
+    // 依赖消失会让消费者卸载、回来再重装——这正是 corin 的语义，不是重挂整棵树。
     first.dispose().await;
     let second = app
         .plugin(

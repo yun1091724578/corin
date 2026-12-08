@@ -1,4 +1,4 @@
-//! M6 红测试：typed 服务（G6）——`#[cordis::service]` / `#[cordis::service_impl]`。
+//! M6 红测试：typed 服务（G6）——`#[corin::service]` / `#[corin::service_impl]`。
 //!
 //! 契约（D2，四条必须先修的缺陷 / 五条行为断言）：
 //! 1. `async fn` 非 dyn ⇒ 宏**脱糖**成 `fn(&'a self, …) -> ServiceFuture<'a, _>`；
@@ -12,8 +12,8 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cordis::core::{App, Config, Ctx, Dyn, Iface, Inject, ResolveError, ServiceFuture};
-use cordis::{service, service_impl};
+use corin::core::{App, Config, Ctx, Dyn, Iface, Inject, ResolveError, ServiceFuture};
+use corin::{service, service_impl};
 use serde_json::json;
 
 // ------------------------------------------------------------------ 服务声明
@@ -73,7 +73,7 @@ static T5_SEEN: Mutex<Option<String>> = Mutex::new(None);
 static T9_SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn provider(
-) -> impl Fn(Ctx, Config) -> cordis::core::BoxFuture<cordis::core::Result<()>> + Send + Sync + 'static
+) -> impl Fn(Ctx, Config) -> corin::core::BoxFuture<corin::core::Result<()>> + Send + Sync + 'static
 {
     |ctx: Ctx, _cfg| {
         Box::pin(async move {
@@ -85,7 +85,7 @@ fn provider(
 
 // ------------------------------------------------------------------ 测试
 
-/// M6-1：`#[cordis::service]` 产出键（`<name>@<major>`）与 typed 访问器，且端到端可 mount。
+/// M6-1：`#[corin::service]` 产出键（`<name>@<major>`）与 typed 访问器，且端到端可 mount。
 #[tokio::test]
 async fn service_macro_generates_key_and_typed_accessor() {
     assert_eq!(GreeterService::NAME, "greeter");
@@ -98,13 +98,13 @@ async fn service_macro_generates_key_and_typed_accessor() {
 
     let app = App::new();
     app.plugin(
-        cordis::core::plugin_fn("greeter-provider", Inject::default(), provider()),
+        corin::core::plugin_fn("greeter-provider", Inject::default(), provider()),
         Config::Null,
     )
     .await
     .unwrap();
 
-    let consumer = cordis::core::plugin_fn(
+    let consumer = corin::core::plugin_fn(
         "greeter-consumer",
         Inject::of(&["greeter@1"]),
         |ctx: Ctx, _cfg| {
@@ -162,13 +162,13 @@ async fn service_impl_macro_lets_authors_write_async_fn() {
 async fn typed_accessor_and_json_adapter_dispatch_to_the_same_impl() {
     let app = App::new();
     app.plugin(
-        cordis::core::plugin_fn("greeter-provider", Inject::default(), provider()),
+        corin::core::plugin_fn("greeter-provider", Inject::default(), provider()),
         Config::Null,
     )
     .await
     .unwrap();
 
-    let consumer = cordis::core::plugin_fn(
+    let consumer = corin::core::plugin_fn(
         "greeter-consumer",
         Inject::of(&["greeter@1"]),
         |ctx: Ctx, _cfg| {
@@ -217,13 +217,13 @@ async fn typed_accessor_and_json_adapter_dispatch_to_the_same_impl() {
 async fn typed_accessor_reports_type_mismatch_not_noinject() {
     let app = App::new();
     app.plugin(
-        cordis::core::plugin_fn("greeter-provider", Inject::default(), provider()),
+        corin::core::plugin_fn("greeter-provider", Inject::default(), provider()),
         Config::Null,
     )
     .await
     .unwrap();
 
-    let consumer = cordis::core::plugin_fn(
+    let consumer = corin::core::plugin_fn(
         "impostor-consumer",
         Inject::of(&["greeter@1"]),
         |ctx: Ctx, _cfg| {
@@ -279,7 +279,7 @@ async fn json_adapter_shape_checks_the_argument_envelope() {
 
     let not_array = adapter
         .call(
-            cordis::CallContext::detached(None),
+            corin::CallContext::detached(None),
             "greet".to_string(),
             json!({ "who": "x" }),
         )
@@ -288,7 +288,7 @@ async fn json_adapter_shape_checks_the_argument_envelope() {
         .to_string();
     let wrong_arity = adapter
         .call(
-            cordis::CallContext::detached(None),
+            corin::CallContext::detached(None),
             "greet".to_string(),
             json!(["a", "b"]),
         )
@@ -297,7 +297,7 @@ async fn json_adapter_shape_checks_the_argument_envelope() {
         .to_string();
     let bad_arg = adapter
         .call(
-            cordis::CallContext::detached(None),
+            corin::CallContext::detached(None),
             "greet".to_string(),
             json!([42]),
         )
@@ -306,7 +306,7 @@ async fn json_adapter_shape_checks_the_argument_envelope() {
         .to_string();
     let ok = adapter
         .call(
-            cordis::CallContext::detached(None),
+            corin::CallContext::detached(None),
             "greet".to_string(),
             json!(["z"]),
         )
@@ -333,6 +333,6 @@ async fn json_adapter_shape_checks_the_argument_envelope() {
     assert_eq!(seen[3], "\"hello, z\"");
 }
 
-fn to_error<E: std::fmt::Display>(err: E) -> cordis::core::Error {
+fn to_error<E: std::fmt::Display>(err: E) -> corin::core::Error {
     err.to_string().into()
 }

@@ -41,54 +41,44 @@ struct CrateRule {
 /// `crates/*` 的显式分层与纯度契约。任何新增在 `crates/` 下的包都必须先在此登记层级。
 const CRATE_RULES: &[CrateRule] = &[
     CrateRule {
-        name: "rust-cordis-macros",
+        name: "corin-macros",
         tier: 0,
         forbidden_deps: &[
             "tokio",
             "reqwest",
-            "rust-cordis-core",
-            "rust-cordis-process",
-            "rust-cordis-sdk",
-            "cordis-components",
+            "corin-core",
+            "corin-process",
+            "corin",
+            "corin-components",
         ],
         forbidden_tokio_features: &["full"],
     },
     CrateRule {
-        name: "rust-cordis-core",
+        name: "corin-core",
         tier: 1,
         forbidden_deps: &[
             "reqwest",
-            "rust-cordis-process",
-            "rust-cordis-sdk",
-            "rust-cordis-macros",
-            "cordis-components",
+            "corin-process",
+            "corin",
+            "corin-macros",
+            "corin-components",
         ],
         forbidden_tokio_features: &["full"],
     },
     CrateRule {
-        name: "rust-cordis-sdk",
+        name: "corin",
         tier: 2,
-        forbidden_deps: &[
-            "tokio",
-            "reqwest",
-            "rust-cordis-process",
-            "cordis-components",
-        ],
+        forbidden_deps: &["tokio", "reqwest", "corin-process", "corin-components"],
         forbidden_tokio_features: &["full"],
     },
     CrateRule {
-        name: "rust-cordis-process",
+        name: "corin-process",
         tier: 2,
-        forbidden_deps: &[
-            "reqwest",
-            "rust-cordis-sdk",
-            "rust-cordis-macros",
-            "cordis-components",
-        ],
+        forbidden_deps: &["reqwest", "corin", "corin-macros", "corin-components"],
         forbidden_tokio_features: &["full"],
     },
     CrateRule {
-        name: "cordis-components",
+        name: "corin-components",
         tier: 3,
         forbidden_deps: &["reqwest"],
         forbidden_tokio_features: &["full"],
@@ -1163,12 +1153,7 @@ fn check_consumer_lockfile_sync(repo_root: &Path) -> Vec<String> {
 }
 
 fn check_consumer_lockfile_str(lock_text: &str, expected_version: &str) -> Vec<String> {
-    const TRACKED: &[&str] = &[
-        "rust-cordis-core",
-        "rust-cordis-macros",
-        "rust-cordis-process",
-        "rust-cordis-sdk",
-    ];
+    const TRACKED: &[&str] = &["corin-core", "corin-macros", "corin-process", "corin"];
     let mut found: BTreeMap<String, String> = BTreeMap::new();
     let mut in_pkg = false;
     let mut cur_name: Option<String> = None;
@@ -1831,7 +1816,7 @@ mod tests {
         fn new(label: &str) -> Self {
             let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!(
-                "cordis-arch-test-{label}-{}-{n}",
+                "corin-arch-test-{label}-{}-{n}",
                 std::process::id()
             ));
             let _ = std::fs::remove_dir_all(&path);
@@ -2091,9 +2076,9 @@ mod tests {
         let manifest = |sub: &str| format!("/repo/crates/{sub}/Cargo.toml");
         let forwarded_metadata = json!({
             "packages": [
-                { "name": "rust-cordis-macros", "manifest_path": manifest("macros"), "dependencies": [] },
+                { "name": "corin-macros", "manifest_path": manifest("macros"), "dependencies": [] },
                 {
-                    "name": "rust-cordis-core",
+                    "name": "corin-core",
                     "manifest_path": manifest("core"),
                     "dependencies": [
                         { "name": "tokio", "rename": "tk", "kind": null, "features": ["rt"] }
@@ -2103,9 +2088,9 @@ mod tests {
                         "stealth_opt": ["tk?/full"]
                     }
                 },
-                { "name": "rust-cordis-sdk", "manifest_path": manifest("sdk"), "dependencies": [] },
-                { "name": "rust-cordis-process", "manifest_path": manifest("process"), "dependencies": [] },
-                { "name": "cordis-components", "manifest_path": manifest("components"), "dependencies": [] }
+                { "name": "corin", "manifest_path": manifest("sdk"), "dependencies": [] },
+                { "name": "corin-process", "manifest_path": manifest("process"), "dependencies": [] },
+                { "name": "corin-components", "manifest_path": manifest("components"), "dependencies": [] }
             ]
         });
         let violations = check_metadata_dag(&forwarded_metadata, &root, CRATE_RULES);
@@ -2127,29 +2112,29 @@ mod tests {
     fn consumer_lockfile_and_markdown_link_guards_catch_drift_and_dead_links() {
         let stale_lock = r#"
 [[package]]
-name = "rust-cordis-core"
+name = "corin-core"
 version = "0.4.0"
 [[package]]
-name = "rust-cordis-macros"
+name = "corin-macros"
 version = "0.3.0"
 [[package]]
-name = "rust-cordis-process"
+name = "corin-process"
 version = "0.3.0"
 [[package]]
-name = "rust-cordis-sdk"
+name = "corin"
 version = "0.4.0"
 "#;
         let lock_v = check_consumer_lockfile_str(stale_lock, "0.4.0");
         assert!(
             lock_v
                 .iter()
-                .any(|v| v.contains("rust-cordis-macros") && v.contains("0.3.0")),
+                .any(|v| v.contains("corin-macros") && v.contains("0.3.0")),
             "{lock_v:?}"
         );
         assert!(
             lock_v
                 .iter()
-                .any(|v| v.contains("rust-cordis-process") && v.contains("0.3.0")),
+                .any(|v| v.contains("corin-process") && v.contains("0.3.0")),
             "{lock_v:?}"
         );
 
@@ -2172,41 +2157,41 @@ version = "0.4.0"
         let bad_metadata = json!({
             "packages": [
                 {
-                    "name": "rust-cordis-macros",
+                    "name": "corin-macros",
                     "manifest_path": manifest("macros"),
                     "dependencies": [
                         { "name": "tokio", "kind": null, "features": [] }
                     ]
                 },
                 {
-                    "name": "rust-cordis-core",
+                    "name": "corin-core",
                     "manifest_path": manifest("core"),
                     "dependencies": [
                         { "name": "tokio", "kind": null, "features": ["full"] },
-                        { "name": "rust-cordis-process", "kind": null, "features": [] }
+                        { "name": "corin-process", "kind": null, "features": [] }
                     ]
                 },
                 {
-                    "name": "rust-cordis-sdk",
+                    "name": "corin",
                     "manifest_path": manifest("sdk"),
                     "dependencies": [
-                        { "name": "rust-cordis-process", "kind": null, "features": [] }
+                        { "name": "corin-process", "kind": null, "features": [] }
                     ]
                 },
                 {
-                    "name": "rust-cordis-process",
+                    "name": "corin-process",
                     "manifest_path": manifest("process"),
                     "dependencies": [
-                        { "name": "rust-cordis-sdk", "kind": null, "features": [] }
+                        { "name": "corin", "kind": null, "features": [] }
                     ]
                 },
                 {
-                    "name": "cordis-components",
+                    "name": "corin-components",
                     "manifest_path": manifest("components"),
                     "dependencies": []
                 },
                 {
-                    "name": "cordis-rogue",
+                    "name": "corin-rogue",
                     "manifest_path": manifest("rogue"),
                     "dependencies": []
                 }
@@ -2217,37 +2202,37 @@ version = "0.4.0"
         assert!(
             violations
                 .iter()
-                .any(|v| v.contains("rust-cordis-macros") && v.contains("tokio")),
+                .any(|v| v.contains("corin-macros") && v.contains("tokio")),
             "{violations:?}"
         );
         assert!(
             violations
                 .iter()
-                .any(|v| v.contains("rust-cordis-core") && v.contains("full")),
+                .any(|v| v.contains("corin-core") && v.contains("full")),
             "{violations:?}"
         );
         assert!(
             violations
                 .iter()
-                .any(|v| v.contains("逆向跨层依赖") && v.contains("rust-cordis-core")),
+                .any(|v| v.contains("逆向跨层依赖") && v.contains("corin-core")),
             "{violations:?}"
         );
         assert!(
             violations
                 .iter()
-                .any(|v| v.contains("rust-cordis-sdk") && v.contains("rust-cordis-process")),
+                .any(|v| v.contains("corin") && v.contains("corin-process")),
             "{violations:?}"
         );
         assert!(
             violations
                 .iter()
-                .any(|v| v.contains("rust-cordis-process") && v.contains("rust-cordis-sdk")),
+                .any(|v| v.contains("corin-process") && v.contains("corin")),
             "{violations:?}"
         );
         assert!(
             violations
                 .iter()
-                .any(|v| v.contains("未登记分层") && v.contains("cordis-rogue")),
+                .any(|v| v.contains("未登记分层") && v.contains("corin-rogue")),
             "{violations:?}"
         );
     }
@@ -2258,25 +2243,25 @@ version = "0.4.0"
         let manifest = |dir: &str| format!(r"E:\fake-repo\crates\{dir}\Cargo.toml");
         let bad_metadata = serde_json::json!({
             "packages": [
-                { "name": "rust-cordis-macros", "manifest_path": manifest("macros"), "dependencies": [] },
-                { "name": "rust-cordis-core", "manifest_path": manifest("core"), "dependencies": [] },
+                { "name": "corin-macros", "manifest_path": manifest("macros"), "dependencies": [] },
+                { "name": "corin-core", "manifest_path": manifest("core"), "dependencies": [] },
                 {
-                    "name": "rust-cordis-sdk",
+                    "name": "corin",
                     "manifest_path": manifest("sdk"),
                     "dependencies": [
-                        { "name": "rust-cordis-process", "kind": null, "features": [] }
+                        { "name": "corin-process", "kind": null, "features": [] }
                     ]
                 },
-                { "name": "rust-cordis-process", "manifest_path": manifest("process"), "dependencies": [] },
-                { "name": "cordis-components", "manifest_path": manifest("components"), "dependencies": [] }
+                { "name": "corin-process", "manifest_path": manifest("process"), "dependencies": [] },
+                { "name": "corin-components", "manifest_path": manifest("components"), "dependencies": [] }
             ]
         });
 
         let violations = check_metadata_dag(&bad_metadata, &root, CRATE_RULES);
         assert!(
             violations.iter().any(|v| v.contains("同层横向依赖")
-                && v.contains("rust-cordis-sdk")
-                && v.contains("rust-cordis-process")),
+                && v.contains("corin")
+                && v.contains("corin-process")),
             "{violations:?}"
         );
     }

@@ -6,11 +6,11 @@
 //! |---|---|
 //! | `inject(tools)` | `"tools"`（裸标识符当字符串） |
 //! | `inject("tools@1")` | `"tools@1"`（字面量原样用——**命名空间的写法**） |
-//! | `inject(TOOLS_KEY)` | 按路径求值（拿到 `&'static str`，方便与 `#[cordis::service]` 的 `KEY` 对齐） |
+//! | `inject(TOOLS_KEY)` | 按路径求值（拿到 `&'static str`，方便与 `#[corin::service]` 的 `KEY` 对齐） |
 //!
 //! 为什么裸标识符当字符串：`inject(tools, llm)` 读起来就是声明本身，而 `tools` 这个名字
 //! 在作者的作用域里通常**并不存在**（它是服务的键，不是变量）。要写命名空间就写字面量：
-//! 宏不替你猜 major（那是 `#[cordis::service]` 的 `KEY` 的职责）。
+//! 宏不替你猜 major（那是 `#[corin::service]` 的 `KEY` 的职责）。
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -20,7 +20,7 @@ use syn::{Expr, ExprLit, Ident, Lit, Meta, Token};
 pub fn entry(expr: &Expr) -> syn::Result<TokenStream> {
     match expr {
         // 裸标识符 ⇒ 字符串；但 `SCREAMING_SNAKE` 约定是常量，按路径求值
-        //（与 `#[cordis::service]` 生成的 `KEY` 对齐）。
+        //（与 `#[corin::service]` 生成的 `KEY` 对齐）。
         Expr::Path(expr_path)
             if expr_path.qself.is_none() && expr_path.path.get_ident().is_some() =>
         {
@@ -105,7 +105,7 @@ pub fn usize_value(meta: &syn::MetaNameValue) -> syn::Result<usize> {
     }
 }
 
-/// 只接受空参数（`#[cordis::events]` / `#[cordis::config]` 不接受参数）。
+/// 只接受空参数（`#[corin::events]` / `#[corin::config]` 不接受参数）。
 pub fn expect_empty(args: TokenStream, macro_name: &str) -> syn::Result<()> {
     if args.is_empty() {
         return Ok(());

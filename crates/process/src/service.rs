@@ -5,7 +5,7 @@ use crate::schema::{
 };
 use crate::supervisor::{WorkerCallMeta, WorkerSpec, WorkerSupervisor};
 use crate::wire::{WireCallerIdentity, WireErrorPayload};
-use cordis_core::{
+use corin_core::{
     BoxFuture, CallContext, Config, Ctx, Dyn, Error, ErrorPayload, ExternService, Inject, Plugin,
     Result, StreamSink, STREAM_WINDOW,
 };
@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// Configuration describing a generic T3 worker-backed Cordis service (`<service>@<version>`).
+/// Configuration describing a generic T3 worker-backed Corin service (`<service>@<version>`).
 #[derive(Debug, Clone)]
 pub struct ProcessServiceConfig {
     pub service: String,
@@ -201,7 +201,7 @@ impl ProcessService {
     pub fn update_config_paths(&self, values: &[(String, Config)]) -> Result<()> {
         self.supervisor
             .update_config_paths(values)
-            .map_err(|e| e.to_cordis_error())
+            .map_err(|e| e.to_corin_error())
     }
 }
 
@@ -261,7 +261,7 @@ impl ExternService for ProcessService {
             if let Some(sha) = worker_sha {
                 call_ctx.record_variant_sha256(sha);
             }
-            let reply = outcome.map_err(|e| e.to_cordis_error())?;
+            let reply = outcome.map_err(|e| e.to_corin_error())?;
 
             if let Some(schema) = output_schema.as_deref() {
                 if let Err(detail) = validate_json_schema_prevalidated(schema, &reply) {
@@ -314,12 +314,12 @@ impl ExternService for ProcessService {
             if let Some(sha) = worker_sha {
                 call_ctx.record_variant_sha256(sha);
             }
-            outcome.map_err(|e| e.to_cordis_error())
+            outcome.map_err(|e| e.to_corin_error())
         })
     }
 }
 
-/// Generic Cordis [`Plugin`] mounting a [`ProcessService`] for a [`WorkerSupervisor`] subprocess.
+/// Generic Corin [`Plugin`] mounting a [`ProcessService`] for a [`WorkerSupervisor`] subprocess.
 pub struct ProcessPlugin {
     plugin_name: String,
     cfg: ProcessServiceConfig,
@@ -424,7 +424,7 @@ impl Plugin for ProcessPlugin {
                 supervisor
                     .ensure_ready(&cancel)
                     .await
-                    .map_err(|e| e.to_cordis_error())?;
+                    .map_err(|e| e.to_corin_error())?;
             }
 
             let service = Arc::new(ProcessService::new(&cfg, supervisor, effective_cfg));

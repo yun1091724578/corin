@@ -1,14 +1,14 @@
 //! `cargo xtask package-check` 的隔离消费者：只用**打包产物**里的公开 API
-//! 验证 `rust-cordis-core` / `rust-cordis-macros` / `rust-cordis-process` / `rust-cordis-sdk`
+//! 验证 `corin-core` / `corin-macros` / `corin-process` / `corin`
 //! 四个可发布 crate 的 T1 强类型 Client、统一治理白名单与真实 T3 跨进程值/流调用闭环。
 
-use cordis::{
+use corin::{
     method_allow_list_for, set_method_allow_list_for, ErrorPayload, MethodAllowList,
 };
-use cordis_core::{
+use corin_core::{
     plugin_fn, App, CloseStatus, Config, FiberState, Inject, PushOutcome, StreamSink,
 };
-use cordis_process::{
+use corin_process::{
     default_safe_env_allowlist, validate_json_schema, AsyncWorkerConfig, MethodIoSchema,
     ProcessPlugin, ProcessServiceConfig, WorkerSpec,
 };
@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 const PROBE_TEXT: &str = "package-check-probe";
 
-#[cordis::service(name = "sdk_probe", version = 1, envelope = "object")]
+#[corin::service(name = "sdk_probe", version = 1, envelope = "object")]
 pub trait SdkProbe {
     async fn upper(&self, text: String) -> Result<String, ErrorPayload>;
     #[stream]
@@ -26,7 +26,7 @@ pub trait SdkProbe {
 
 struct SdkProbeImpl;
 
-#[cordis::service_impl]
+#[corin::service_impl]
 impl SdkProbe for SdkProbeImpl {
     async fn upper(&self, text: String) -> Result<String, ErrorPayload> {
         Ok(text.to_uppercase())
@@ -47,7 +47,7 @@ impl SdkProbe for SdkProbeImpl {
 async fn main() {
     // 自举 T3 worker 模式：由下面的宿主逻辑通过 `current_exe() --t3-worker` 拉起。
     if std::env::args().nth(1).as_deref() == Some("--t3-worker") {
-        if let Err(err) = cordis_process::serve_service(
+        if let Err(err) = corin_process::serve_service(
             SdkProbeService,
             Arc::new(SdkProbeImpl),
             AsyncWorkerConfig::default(),

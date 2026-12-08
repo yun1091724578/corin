@@ -1,7 +1,7 @@
 //! Multi-version canary router with session affinity and graceful drain.
 //!
 //! Designed for single-host multi-session concurrent AI Agents running on top
-//! of `rust-cordis`:
+//! of `corin`:
 //! - Coexisting T3/T1 plugin versions register under distinct service keys
 //!   (e.g. `solver.v1@1`, `solver.v2@1`) instead of overwriting a live label;
 //! - Each session pins to one version on first acquire so multi-turn agent
@@ -387,7 +387,7 @@ fn pick_weighted(
     if total == 0 {
         return Err("no active non-draining versions with positive weight".to_string());
     }
-    let mut bucket = cordis_core::fnv(session_id.as_bytes()) % total;
+    let mut bucket = corin_core::fnv(session_id.as_bytes()) % total;
     for (name, slot) in versions {
         if slot.draining || slot.weight == 0 {
             continue;

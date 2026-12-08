@@ -3,7 +3,7 @@
 //! - 平面 2：T1 `TraceSink` 保留结构化 `ErrorPayload.code`（含 `fail_error` / `fail_after_drain` 被消费者 `.take()` 后不丢失）；
 //! - 平面 3：`CallContext` / `CallOptions`（显式取消、调前短路 `not_executed`、Drop-to-Cancel、优雅卸载期不被误取消）。
 
-use cordis_core::{
+use corin_core::{
     declare_volatile, plugin_fn, with_optional_inject, App, BoxFuture, CallContext, CallOptions,
     CancelToken, Config, Ctx, Disposable, ErrorPayload, ExternService, FiberState, Inject, Outcome,
     Result, StreamError, StreamErrorKind, StreamSink, TraceRecord, TraceSink,
@@ -66,7 +66,7 @@ async fn plane1_declarative_optional_inject_and_volatile_forwarding() {
 
     // 先提供 req@1，不提供 tools@1
     app.root
-        .provide("req@1", cordis_core::Dyn::new(1u32))
+        .provide("req@1", corin_core::Dyn::new(1u32))
         .unwrap();
     let fiber = app.plugin(plugin, json!({ "model": "v1" })).await.unwrap();
     assert_eq!(
@@ -160,7 +160,7 @@ async fn plane2_t1_trace_preserves_error_payload_codes_across_value_and_stream()
                     ErrorPayload::new("上游限流")
                         .with_code("provider.rate_limited")
                         .with_category("business"),
-                ) as cordis_core::Error)
+                ) as corin_core::Error)
             })
         }
         fn call_stream(
@@ -175,14 +175,14 @@ async fn plane2_t1_trace_preserves_error_payload_codes_across_value_and_stream()
                 "sync_stream_err" => Box::pin(async {
                     Err(
                         Box::new(ErrorPayload::new("非法参数").with_code("engine.bad_request"))
-                            as cordis_core::Error,
+                            as corin_core::Error,
                     )
                 }),
                 "async_stream_err" => Box::pin(async {
                     tokio::task::yield_now().await;
                     Err(
                         Box::new(ErrorPayload::new("会话正忙").with_code("engine.session_busy"))
-                            as cordis_core::Error,
+                            as corin_core::Error,
                     )
                 }),
                 "fail_error_after_take" => Box::pin(async move {
@@ -368,7 +368,7 @@ async fn plane3_t1_call_context_cancel_drop_and_graceful_teardown() {
                         ErrorPayload::new("协作取消已生效")
                             .with_code("worker.cancelled")
                             .with_category("cancel"),
-                    ) as cordis_core::Error)
+                    ) as corin_core::Error)
                 }),
                 "spawn_bg" => Box::pin(async move {
                     // 模拟把取消令牌交给子进程/后台线程的场景：Future 被 drop 后后台仍须被唤醒

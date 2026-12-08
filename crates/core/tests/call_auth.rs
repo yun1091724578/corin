@@ -1,6 +1,6 @@
 //! 内核级调用方身份（`CallerIdentity`）与调用授权钩子（`CallAuthHook`）契约测试。
 
-use cordis_core::{
+use corin_core::{
     plugin_fn, App, BoxFuture, CallContext, CallerIdentity, Config, Ctx, ExternService, Inject,
     MethodUnauthorized, Result, StreamSink, UID_DISPOSED, UID_ROOT,
 };
@@ -253,7 +253,7 @@ async fn call_auth_hook_blocks_call_iface_and_stream_before_provider_and_fails_c
 
 #[tokio::test]
 async fn c_sec_1_composable_auth_disposed_get_and_version_zero_check() {
-    use cordis_core::{Dyn, Outcome, TraceRecord, TraceSink};
+    use corin_core::{Dyn, Outcome, TraceRecord, TraceSink};
     use std::sync::Mutex;
 
     struct Collector(Arc<Mutex<Vec<TraceRecord>>>);
@@ -279,7 +279,7 @@ async fn c_sec_1_composable_auth_disposed_get_and_version_zero_check() {
             _ctx: CallContext,
             _m: String,
             _a: Config,
-        ) -> BoxFuture<cordis_core::Result<Config>> {
+        ) -> BoxFuture<corin_core::Result<Config>> {
             Box::pin(async { Ok(json!("pong")) })
         }
     }
@@ -357,7 +357,7 @@ async fn c_sec_1_composable_auth_disposed_get_and_version_zero_check() {
 
 #[tokio::test]
 async fn method_allow_list_enforces_host_bound_identity_and_declared_injects() {
-    use cordis_core::{
+    use corin_core::{
         method_allow_list_for, set_method_allow_list_for, with_optional_inject, MethodAllowList,
     };
 

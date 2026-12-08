@@ -1,4 +1,4 @@
-//! typed 服务的 **JSON 线协议信封**（M6 / ADR 0015）：`#[cordis::service]` 生成的客户端与适配器共用的编解码胶水。
+//! typed 服务的 **JSON 线协议信封**（M6 / ADR 0015）：`#[corin::service]` 生成的客户端与适配器共用的编解码胶水。
 //!
 //! 支持两种线协议信封形态：
 //! - **`envelope = "object"`（推荐主路径）**：方法调用的负载为按参数名键控的 JSON 对象
@@ -7,7 +7,7 @@
 //!
 //! 两种形态的参数解包与形状校验均**在这里统一完成**（宿主侧对任意 JSON 服务值的形状校验属于领域契约，不在这层）。
 
-use cordis_core::{Config, Error};
+use corin_core::{Config, Error};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -69,7 +69,7 @@ pub fn open(
     }
 }
 
-/// 对象参数信封游标（`#[cordis::service(envelope = "object")]` 使用）。
+/// 对象参数信封游标（`#[corin::service(envelope = "object")]` 使用）。
 pub struct ObjectEnvelope {
     service: &'static str,
     method: String,
@@ -189,7 +189,7 @@ impl<E: std::error::Error + 'static> std::error::Error for ServiceReturnedError<
     }
 }
 
-/// 保留装箱动态错误内层具体类型的包装（用于 `E = cordis_core::Error`）。
+/// 保留装箱动态错误内层具体类型的包装（用于 `E = corin_core::Error`）。
 #[derive(Debug)]
 struct BoxedServiceReturnedError {
     message: String,
@@ -208,8 +208,8 @@ impl std::error::Error for BoxedServiceReturnedError {
     }
 }
 
-/// `#[cordis::service]` 宏使用的 autoref 特化载体：不收紧 `E: Display` 约束，
-/// 同时无损保留 `ErrorPayload`、`cordis_core::Error` 以及任意 `std::error::Error` 的 source 链。
+/// `#[corin::service]` 宏使用的 autoref 特化载体：不收紧 `E: Display` 约束，
+/// 同时无损保留 `ErrorPayload`、`corin_core::Error` 以及任意 `std::error::Error` 的 source 链。
 pub struct ErrorAdapter<E>(std::cell::RefCell<Option<E>>);
 
 impl<E> ErrorAdapter<E> {
@@ -222,7 +222,7 @@ pub trait IntoServiceErrorPayload {
     fn convert_service_error(&self, service: &str, method: &str) -> Error;
 }
 
-impl IntoServiceErrorPayload for &&ErrorAdapter<cordis_core::ErrorPayload> {
+impl IntoServiceErrorPayload for &&ErrorAdapter<corin_core::ErrorPayload> {
     fn convert_service_error(&self, service: &str, method: &str) -> Error {
         let mut payload = self
             .0
@@ -289,7 +289,7 @@ impl<E: std::fmt::Display> IntoServiceDisplayError for ErrorAdapter<E> {
 /// 方法名不存在：**列出可用方法**（可执行的诊断，与 `Ctx::call_iface` 同一口径，并携带结构化 `ErrorPayload`）。
 pub fn unknown_method(service: &str, method: &str, known: &[&str]) -> Error {
     Box::new(
-        cordis_core::ErrorPayload::new(format!(
+        corin_core::ErrorPayload::new(format!(
             "service \"{service}\" 没有方法 \"{method}\"；可用方法: {known:?}"
         ))
         .with_code(format!("{service}.bad_request"))
@@ -308,20 +308,20 @@ pub fn stream_only_method(service: &str, method: &str) -> Error {
     )
 }
 
-/// 将单值 `call` 返回值包装为“长度 1 的流”（供 `#[cordis::service]` 生成的 `call_stream` 回退分支复用）。
+/// 将单值 `call` 返回值包装为“长度 1 的流”（供 `#[corin::service]` 生成的 `call_stream` 回退分支复用）。
 pub fn deliver_single_value_stream(
-    value: cordis_core::BoxFuture<cordis_core::Result<Config>>,
-    sink: cordis_core::StreamSink,
-) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+    value: corin_core::BoxFuture<corin_core::Result<Config>>,
+    sink: corin_core::StreamSink,
+) -> corin_core::BoxFuture<corin_core::Result<()>> {
     Box::pin(async move {
         let value = value.await?;
         match sink.push(value) {
-            cordis_core::PushOutcome::Sent => {
+            corin_core::PushOutcome::Sent => {
                 sink.close();
                 Ok(())
             }
-            _ => Err(Box::new(cordis_core::StreamError::new(
-                cordis_core::StreamErrorKind::ClosedBeforeDelivery,
+            _ => Err(Box::new(corin_core::StreamError::new(
+                corin_core::StreamErrorKind::ClosedBeforeDelivery,
                 "流在提供者的返回值送达之前就结束了",
             )) as Error),
         }
@@ -330,7 +330,7 @@ pub fn deliver_single_value_stream(
 
 fn message(service: &str, method: &str, detail: String) -> Error {
     Box::new(
-        cordis_core::ErrorPayload::new(format!(
+        corin_core::ErrorPayload::new(format!(
             "service \"{service}\" 的方法 \"{method}\"：{detail}"
         ))
         .with_code(format!("{service}.bad_request"))
@@ -342,7 +342,7 @@ fn message(service: &str, method: &str, detail: String) -> Error {
 
 fn protocol_error(service: &str, method: &str, detail: String) -> Error {
     Box::new(
-        cordis_core::ErrorPayload::new(format!(
+        corin_core::ErrorPayload::new(format!(
             "service \"{service}\" 的方法 \"{method}\"：{detail}"
         ))
         .with_code(format!("{service}.protocol"))
@@ -355,7 +355,7 @@ fn protocol_error(service: &str, method: &str, detail: String) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cordis_core::to_error_payload;
+    use corin_core::to_error_payload;
 
     #[test]
     fn envelope_and_unknown_method_errors_carry_structured_payload() {

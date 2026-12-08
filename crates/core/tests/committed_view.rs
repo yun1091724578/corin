@@ -20,7 +20,7 @@
 //! 它激活时解析到的依赖；只有拆除彻底结束后才读不到。**
 //! 论文 p.61：*"Reading the view rather than the store is what Theorem 63 relies on."*
 
-use cordis_core::{App, Config, Ctx, Dyn, Inject};
+use corin_core::{App, Config, Ctx, Dyn, Inject};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -41,7 +41,7 @@ fn read_string(ctx: &Ctx, name: &str) -> String {
 #[tokio::test]
 async fn committed_view_is_scoped_by_realm() {
     let app = App::new();
-    let provider = cordis_core::plugin_fn("realm-view", Inject::default(), |ctx: Ctx, _cfg| {
+    let provider = corin_core::plugin_fn("realm-view", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ctx.provide("svc", Dyn::new(String::from("default")))?;
             let isolated = ctx.isolate("svc", Some(7));
@@ -86,7 +86,7 @@ async fn consumer_can_read_departing_service_during_its_own_teardown() {
     let app = App::new();
     let observed: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
-    let provider = cordis_core::plugin_fn("provider", Inject::default(), |ctx: Ctx, _cfg| {
+    let provider = corin_core::plugin_fn("provider", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ctx.provide("svc", Dyn::new(String::from("still-here")))?;
             Ok(())
@@ -95,12 +95,12 @@ async fn consumer_can_read_departing_service_during_its_own_teardown() {
 
     let slot = observed.clone();
     let consumer =
-        cordis_core::plugin_fn("consumer", Inject::of(&["svc"]), move |ctx: Ctx, _cfg| {
+        corin_core::plugin_fn("consumer", Inject::of(&["svc"]), move |ctx: Ctx, _cfg| {
             let slot = slot.clone();
             Box::pin(async move {
                 // 把"读依赖"放在 effect 的 disposer 里——即组件自己的拆除阶段。
                 ctx.effect(move |ctx| {
-                    cordis_core::Disposable::new(move || {
+                    corin_core::Disposable::new(move || {
                         Box::pin(async move {
                             *slot.lock().unwrap() = Some(read_string(&ctx, "svc"));
                         })
@@ -114,11 +114,11 @@ async fn consumer_can_read_departing_service_during_its_own_teardown() {
     provider_fiber.settle().await;
     let consumer_fiber = app.root.plugin(consumer, Config::Null);
     consumer_fiber.settle().await;
-    assert_eq!(consumer_fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(consumer_fiber.state(), corin_core::FiberState::Active);
 
     provider_fiber.dispose().await;
     consumer_fiber.settle().await;
-    assert_eq!(consumer_fiber.state(), cordis_core::FiberState::Pending);
+    assert_eq!(consumer_fiber.state(), corin_core::FiberState::Pending);
 
     let seen = observed.lock().unwrap().clone().expect("disposer 应当跑过");
     assert_eq!(
@@ -150,13 +150,13 @@ async fn provider_can_read_its_own_service_while_active_and_until_its_provide_ef
 
     let late_slot = read_late.clone();
     let early_slot = read_early.clone();
-    let provider = cordis_core::plugin_fn("provider", Inject::default(), move |ctx: Ctx, _cfg| {
+    let provider = corin_core::plugin_fn("provider", Inject::default(), move |ctx: Ctx, _cfg| {
         let late_slot = late_slot.clone();
         let early_slot = early_slot.clone();
         Box::pin(async move {
             // ① 注册最早 → 执行最晚（在 provide 的 disposer 之后）。
             ctx.effect(move |ctx| {
-                cordis_core::Disposable::new(move || {
+                corin_core::Disposable::new(move || {
                     Box::pin(async move {
                         *late_slot.lock().unwrap() = Some(read_string(&ctx, "svc"));
                     })
@@ -168,7 +168,7 @@ async fn provider_can_read_its_own_service_while_active_and_until_its_provide_ef
 
             // ③ 注册最晚 → 执行最先（在 provide 的 disposer 之前）。
             ctx.effect(move |ctx| {
-                cordis_core::Disposable::new(move || {
+                corin_core::Disposable::new(move || {
                     Box::pin(async move {
                         *early_slot.lock().unwrap() = Some(read_string(&ctx, "svc"));
                     })
@@ -181,7 +181,7 @@ async fn provider_can_read_its_own_service_while_active_and_until_its_provide_ef
 
     let provider_fiber = app.root.plugin(provider, Config::Null);
     provider_fiber.settle().await;
-    assert_eq!(provider_fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(provider_fiber.state(), corin_core::FiberState::Active);
 
     // 时刻一：激活期间必须能读到自己提供的东西。
     assert_eq!(
@@ -225,7 +225,7 @@ async fn committed_view_is_resnapshotted_on_every_activation() {
     let reads: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
 
     let gen = generation.clone();
-    let provider = cordis_core::plugin_fn("provider", Inject::default(), move |ctx: Ctx, _cfg| {
+    let provider = corin_core::plugin_fn("provider", Inject::default(), move |ctx: Ctx, _cfg| {
         let value = gen.fetch_add(1, Ordering::SeqCst) + 1;
         Box::pin(async move {
             ctx.provide("svc", Dyn::new(value))?;
@@ -235,7 +235,7 @@ async fn committed_view_is_resnapshotted_on_every_activation() {
 
     let seen = reads.clone();
     let consumer =
-        cordis_core::plugin_fn("consumer", Inject::of(&["svc"]), move |ctx: Ctx, _cfg| {
+        corin_core::plugin_fn("consumer", Inject::of(&["svc"]), move |ctx: Ctx, _cfg| {
             let seen = seen.clone();
             Box::pin(async move {
                 let value = match ctx.require("svc") {

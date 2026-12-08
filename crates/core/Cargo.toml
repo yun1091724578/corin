@@ -1,15 +1,15 @@
 [package]
-name = "rust-cordis-core"
+name = "corin-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Cordis 零 unsafe 内核：服务容器 + epoch 驱动的 fiber 生命周期 + 可逆 effect + 统一治理与结构化错误"
+description = "Corin 零 unsafe 内核：服务容器 + epoch 驱动的 fiber 生命周期 + 可逆 effect + 统一治理与结构化错误"
 
 [lib]
-name = "cordis_core"
+name = "corin_core"
 
 [dependencies]
 tokio = { workspace = true }

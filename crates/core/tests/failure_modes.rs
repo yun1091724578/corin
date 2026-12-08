@@ -6,7 +6,7 @@
 //!    上游 JS 在每个 yield 点检查 epoch，被抢占就中止当前 apply；Rust 里做不到抢占一个
 //!    正在 await 的异步函数，所以这条偏离必须被钉成可执行的断言，而不是留一句注释。
 
-use cordis_core::{plugin_fn, App, BoxFuture, Config, Ctx, Disposable, FiberState, Inject, Result};
+use corin_core::{plugin_fn, App, BoxFuture, Config, Ctx, Disposable, FiberState, Inject, Result};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

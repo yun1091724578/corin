@@ -1093,7 +1093,7 @@ impl Fiber {
         ctx
     }
 
-    /// 建插件 fiber。注意：**这里不做依赖解析**——按 cordis 的约定，
+    /// 建插件 fiber。注意：**这里不做依赖解析**——按 corin 的约定，
     /// `internal/plugin` 必须先派发（loader 会在这时按配置行追加 `inject`），
     /// 之后才允许计算依赖状态。
     pub(crate) fn new(
@@ -3400,7 +3400,7 @@ impl Fiber {
         }
     }
 
-    /// 逆序释放全部副作用。顺序语义与 cordis 一致：**LIFO**。
+    /// 逆序释放全部副作用。顺序语义与 corin 一致：**LIFO**。
     ///
     /// # panic 隔离（第三方插件的必备护栏）
     /// 一个行为不端的插件在 disposer 里 panic，不该让**整个宿主**的卸载流程中断

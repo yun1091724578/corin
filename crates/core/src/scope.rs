@@ -1,4 +1,4 @@
-//! Cordis 的 `Object.create(parent)` 在 Rust 的等价物。
+//! Corin 的 `Object.create(parent)` 在 Rust 的等价物。
 //!
 //! JS 里 isolate / intercept 两张表都是**原型链**：`Object.create(this[...])` 造子表，
 //! 读属性时沿原型链冒泡、子遮蔽父。Rust 没有原型，但有等价的更简单结构：

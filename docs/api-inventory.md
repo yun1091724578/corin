@@ -1,7 +1,7 @@
 # 契约公开面清单（受控子集）
 
 > 由 `cargo xtask inventory --write` 生成；`cargo xtask inventory --check` 在 CI 比对。
-> 范围：`rust-cordis-core` / `rust-cordis-macros` / `rust-cordis-process` 的受控公开入口（`ErrorPayload` 字段见 `crates/core/src/error.rs`）。**不是**所有 crate 的 `pub`。
+> 范围：`corin-core` / `corin-macros` / `corin-process` 的受控公开入口（`ErrorPayload` 字段见 `crates/core/src/error.rs`）。**不是**所有 crate 的 `pub`。
 > 新增/删除受控入口必须同步本文件。
 
 ## 核心 / 宏 / T3 载体公开入口（受控子集）

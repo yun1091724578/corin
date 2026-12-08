@@ -3,12 +3,12 @@
 //! # 它解决什么
 //! "换一个适配器"不该等于"重启所有依赖它的插件"。上游的原料是
 //! `AdapterRegistrationHandle.replace`；本仓的原料是
-//! [`Store::set`](cordis_core::Store::set)：**原地改写实现的值，身份不动**
+//! [`Store::set`](corin_core::Store::set)：**原地改写实现的值，身份不动**
 //! ⇒ 依赖者的 epoch 不变、不重挂，而它在自己的提交视图上读到的是**当下**的值
 //! （提交视图冻结的是身份，不是值）。
 //!
 //! # 关键设计：槽位的提供者身份是**注册表自己**
-//! [`Store::set`](cordis_core::Store::set) 只允许**提供者 fiber 自己**写。
+//! [`Store::set`](corin_core::Store::set) 只允许**提供者 fiber 自己**写。
 //! 如果槽位由注册它的插件提供，"替它换值"会被守卫拒绝；让每个插件自己 `ctx.set`
 //! 则绕开了注册表、也绕开了"名字是唯一的真相"。所以 `put` 一律由**注册表自己的 ctx**
 //! 执行：注册表是提供者，换值因此只需要一次同步写。
@@ -16,7 +16,7 @@
 //! # 两个面，一张表
 //! - `registry@1`：typed / JSON 面（[`Registry`] trait），跨载体与纯 JSON 值场景走它；
 //! - [`HANDLE_KEY`]：原生句柄（[`RegistryHandle`]），T1 插件用它持有任意 [`Dyn`] 值
-//!   （含 `#[cordis::service]` 的 typed 服务值）。
+//!   （含 `#[corin::service]` 的 typed 服务值）。
 //!
 //! 为什么要两个键：一个键在实现域内只有一个值，而一个值只有一种形态——
 //! `registry@1` 上挂的是 `Iface<dyn Registry>`（带 JSON 面），原生句柄装不进去。
@@ -31,7 +31,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 
-use cordis_core::{
+use corin_core::{
     plugin_fn, with_provision, Config, Context, Ctx, Disposable, Dyn, Error, ExternValue, Inject,
     Plugin,
 };
@@ -121,7 +121,7 @@ pub const HANDLE_KEY: &str = "registry.local";
 ///
 /// 跨载体调用者与"值本来就是 JSON"的场景走它；T1 插件想放任意
 /// 进程内对象（typed 服务、句柄）请用 [`RegistryHandle`]。
-#[cordis::service(name = "registry", version = 1)]
+#[corin::service(name = "registry", version = 1)]
 pub trait Registry {
     /// 注册一个具名槽位（首次）。同名已存在 ⇒ 错误（换值用 [`Registry::replace`]）。
     async fn put(&self, name: String, value: Config) -> Result<(), String>;
@@ -166,7 +166,7 @@ impl RegistryHandle {
             return Err(format!("槽位 \"{name}\" 为注册表保留键，不能覆写").into());
         }
         let _gate = self.gate.try_enter().ok_or_else(|| -> Error {
-            "注册表已卸载或重启：请重新获取 cordis_components::registry::handle()".into()
+            "注册表已卸载或重启：请重新获取 corin_components::registry::handle()".into()
         })?;
         let ctx = self.live_ctx()?;
         {
@@ -239,11 +239,11 @@ impl RegistryHandle {
         }))
     }
 
-    /// **原地换值**：一次同步写（[`Store::set`](cordis_core::Store::set)），
+    /// **原地换值**：一次同步写（[`Store::set`](corin_core::Store::set)），
     /// 槽位在服务表里的身份不变 ⇒ 依赖者 epoch 不变，但它们读到的是新值。
     pub fn replace(&self, name: &str, value: Dyn) -> Result<(), Error> {
         let _gate = self.gate.try_enter().ok_or_else(|| -> Error {
-            "注册表已卸载或重启：请重新获取 cordis_components::registry::handle()".into()
+            "注册表已卸载或重启：请重新获取 corin_components::registry::handle()".into()
         })?;
         let ctx = self.live_ctx()?;
         if !self
@@ -301,7 +301,7 @@ impl RegistryHandle {
     /// `assert`（那是内核护栏），组件不该去撞它——这里先给出可读错误。
     fn live_ctx(&self) -> Result<Ctx, Error> {
         let ctx = self.ctx.upgrade().ok_or_else(|| -> Error {
-            "注册表已卸载：请重新挂载 cordis_components::registry::plugin()".into()
+            "注册表已卸载：请重新挂载 corin_components::registry::plugin()".into()
         })?;
         if !ctx.is_active() {
             return Err(
@@ -359,7 +359,7 @@ struct TypedFace {
     handle: Arc<RegistryHandle>,
 }
 
-#[cordis::service_impl]
+#[corin::service_impl]
 impl Registry for TypedFace {
     async fn put(&self, name: String, value: Config) -> Result<(), String> {
         // JSON 面没有 disposer 可还：这类槽位随注册表卸载回收

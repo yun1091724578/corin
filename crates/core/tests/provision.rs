@@ -10,16 +10,16 @@
 //! 2. key 命名空间与 [`Store::impls_owned_by`] **同一口径**（今天都是裸名；
 //!    M6 启用 `<name>@<major>` 时两边一起换，不能只换一边）。
 
-use cordis_core::{with_provision, App, Config, Ctx, Dyn, Inject};
+use corin_core::{with_provision, App, Config, Ctx, Dyn, Inject};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
 static ISSUES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// 提供者插件：按 `keys` 提供同名服务。
-fn provider(name: &'static str, keys: &[&'static str]) -> Arc<dyn cordis_core::Plugin> {
+fn provider(name: &'static str, keys: &[&'static str]) -> Arc<dyn corin_core::Plugin> {
     let keys: Vec<String> = keys.iter().map(|key| (*key).to_string()).collect();
-    cordis_core::plugin_fn(name, Inject::default(), move |ctx: Ctx, _cfg| {
+    corin_core::plugin_fn(name, Inject::default(), move |ctx: Ctx, _cfg| {
         let keys = keys.clone();
         Box::pin(async move {
             for key in keys {
@@ -139,7 +139,7 @@ async fn finishing_activation_without_installing_a_declared_key_is_reported() {
         )
         .await
         .unwrap();
-    assert_eq!(fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(fiber.state(), corin_core::FiberState::Active);
 
     let report = app
         .store
@@ -156,14 +156,14 @@ async fn finishing_activation_without_installing_a_declared_key_is_reported() {
 
     // 对照面：还在 PENDING 的 fiber 不因"没装上"被报（它还没跑 apply）。
     let gated = with_provision(
-        cordis_core::plugin_fn("gated", Inject::of(&["lazy.svc"]), |_ctx: Ctx, _cfg| {
+        corin_core::plugin_fn("gated", Inject::of(&["lazy.svc"]), |_ctx: Ctx, _cfg| {
             Box::pin(async { Ok(()) })
         }),
         vec!["never".into()],
     );
     let pending = app.plugin(gated, Config::Null).await.unwrap();
     pending.settle().await;
-    assert_eq!(pending.state(), cordis_core::FiberState::Pending);
+    assert_eq!(pending.state(), corin_core::FiberState::Pending);
     let report = app
         .store
         .provision_report()

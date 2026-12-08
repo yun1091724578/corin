@@ -1,19 +1,19 @@
-//! M6 红测试：`#[cordis::plugin]` 与 `#[cordis::config]`（G6/G8/G12 的声明面）。
+//! M6 红测试：`#[corin::plugin]` 与 `#[corin::config]`（G6/G8/G12 的声明面）。
 //!
-//! `#[cordis::plugin]` 把插件的**声明**（name / inject / provision / volatile / config）
+//! `#[corin::plugin]` 把插件的**声明**（name / inject / provision / volatile / config）
 //! 收进语法树，并生成 `impl Plugin`——`apply` 由作者写成普通 `async fn`。
 //!
 //! 两条必须写死的契约：
 //! - **`Clone`**：`Plugin::apply` 返回 `'static` future，不能借用 `&self` ⇒ 宏在调用前克隆
 //!   一份（共享状态请放 `Arc`，与既有示例/夹具的写法一致）；
 //! - **声明照字面写**：`inject(tools)` 是裸名 `"tools"`，需要命名空间时写 `inject("tools@1")`
-//!   （宏不替你猜 major——那是 `#[cordis::service]` 的 `KEY` 的职责）。
+//!   （宏不替你猜 major——那是 `#[corin::service]` 的 `KEY` 的职责）。
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use cordis::core::{App, Config, Ctx, Dyn, ExternValue, FiberState, Inject, Plugin};
-use cordis::{config, plugin};
+use corin::core::{App, Config, Ctx, Dyn, ExternValue, FiberState, Inject, Plugin};
+use corin::{config, plugin};
 use serde_json::json;
 
 #[config]
@@ -39,7 +39,7 @@ pub struct AgentLoop {
 }
 
 impl AgentLoop {
-    async fn apply(&self, ctx: Ctx, config: Config) -> cordis::core::Result<()> {
+    async fn apply(&self, ctx: Ctx, config: Config) -> corin::core::Result<()> {
         let cfg = LoopConfig::parse(config)?;
         self.applied.fetch_add(1, Ordering::SeqCst);
         ctx.provide(
@@ -80,7 +80,7 @@ fn plugin_macro_emits_inject_provision_and_volatile() {
 async fn plugin_macro_apply_hook_runs_and_config_is_validated() {
     let app = App::new();
     // 依赖先就位：裸名与 `@major` 键都走同一张服务表。
-    let deps = cordis::core::plugin_fn("deps", Inject::default(), |ctx: Ctx, _cfg| {
+    let deps = corin::core::plugin_fn("deps", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ctx.provide("llm", Dyn::new(ExternValue(json!({}))))?;
             ctx.provide(
@@ -126,7 +126,7 @@ async fn plugin_macro_apply_hook_runs_and_config_is_validated() {
     assert_eq!(loop_plugin.applied.load(Ordering::SeqCst), 1);
     assert!(app.root.require("agentLoop@1").is_ok());
 
-    // 3) `#[cordis::config]` 自己的往返与可读错误。
+    // 3) `#[corin::config]` 自己的往返与可读错误。
     assert_eq!(
         LoopConfig::parse(json!({ "concurrency": 1, "prompt": "p" })).unwrap(),
         LoopConfig {
@@ -139,20 +139,20 @@ async fn plugin_macro_apply_hook_runs_and_config_is_validated() {
     assert!(err.to_string().contains("concurrency"), "{err}");
 }
 
-#[cordis::events]
+#[corin::events]
 pub enum KeywordEvents {
     #[event("r3/type")]
     Type(String),
 }
 
-#[cordis::service(name = "r3kw", version = 1)]
+#[corin::service(name = "r3kw", version = 1)]
 pub trait RawIdentService {
     async fn r#type(&self) -> Result<String, String>;
 }
 
 struct RawIdentImpl;
 
-#[cordis::service_impl]
+#[corin::service_impl]
 impl RawIdentService for RawIdentImpl {
     async fn r#type(&self) -> Result<String, String> {
         Ok("ok-type".to_string())
@@ -181,7 +181,7 @@ pub struct DefaultedPlugin {
 }
 
 impl DefaultedPlugin {
-    async fn apply(&self, ctx: Ctx, _config: Config) -> cordis::core::Result<()> {
+    async fn apply(&self, ctx: Ctx, _config: Config) -> corin::core::Result<()> {
         *self.saw_volatile.lock().unwrap() = ctx
             .volatile("flag")
             .and_then(|v| v.get().as_str().map(str::to_string));
@@ -193,7 +193,7 @@ impl DefaultedPlugin {
 async fn r3_p3_macros_keyword_event_raw_ident_method_and_config_defaults() {
     let app = App::new();
 
-    // 1. Keyword variant `Type` in `#[cordis::events]` compiles and dispatches.
+    // 1. Keyword variant `Type` in `#[corin::events]` compiles and dispatches.
     let seen = Arc::new(std::sync::Mutex::new(None::<String>));
     let _h = KeywordEvents::on_type(&app.root, {
         let seen = seen.clone();
@@ -217,7 +217,7 @@ async fn r3_p3_macros_keyword_event_raw_ident_method_and_config_defaults() {
         .unwrap();
     assert_eq!(res, json!("ok-type"));
 
-    // 3. `#[cordis::plugin(volatile("flag"), config(DefaultedConfig))]` preserves serde defaults
+    // 3. `#[corin::plugin(volatile("flag"), config(DefaultedConfig))]` preserves serde defaults
     //    in `fiber.resolved()` and creates the `VolatileRef`.
     let saw_volatile = Arc::new(std::sync::Mutex::new(None));
     let fiber = app

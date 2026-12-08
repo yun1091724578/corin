@@ -1,4 +1,4 @@
-use cordis::core::{App, CallOptions, Config, StreamSink};
+use corin::core::{App, CallOptions, Config, StreamSink};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -9,7 +9,7 @@ struct FlattenInput {
     limit: u32,
 }
 
-#[cordis::service(
+#[corin::service(
     name = "obj_tool",
     version = 1,
     envelope = "object",
@@ -25,7 +25,7 @@ pub trait ObjTool {
 
 struct ObjToolImpl;
 
-#[cordis::service_impl]
+#[corin::service_impl]
 impl ObjTool for ObjToolImpl {
     async fn ping(&self) -> Result<String, String> {
         Ok("pong".to_string())
@@ -46,7 +46,7 @@ impl ObjTool for ObjToolImpl {
     }
 }
 
-#[cordis::config]
+#[corin::config]
 #[serde(rename_all = "camelCase")]
 #[derive(Debug, PartialEq, Eq)]
 struct RenamedCfg {
@@ -110,8 +110,8 @@ async fn object_envelope_flatten_variant_is_method_stream_and_typed_client() {
     let client = ObjToolClient::new(&app.root);
     assert_eq!(client.ping().await.unwrap(), "pong");
     assert_eq!(
-        client.search("cordis".into(), Some(42)).await.unwrap(),
-        "cordis:42"
+        client.search("corin".into(), Some(42)).await.unwrap(),
+        "corin:42"
     );
     let client_with_opts = ObjToolClient::new(&app.root)
         .with_options(CallOptions::new().with_correlation_id("cid-client-opts"));

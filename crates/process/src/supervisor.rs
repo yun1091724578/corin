@@ -3,7 +3,7 @@
 //!   tree / resource-limit isolation (`ManagedChild`);
 //! - Performs `Hello` protocol negotiation + versioned `Configure` handshake (eliminating
 //!   concurrent `reconfigure` TOCTOU races via monotonic `config_gen`);
-//! - Enforces rust-cordis ADR 0001 §4 cancellation: enqueues one-way `Cancel` frame (non-blocking)
+//! - Enforces corin ADR 0001 §4 cancellation: enqueues one-way `Cancel` frame (non-blocking)
 //!   and settles locally immediately without waiting for worker acknowledgment;
 //! - Monitors worker liveness via periodic `Ping`/`Pong` heartbeats, detects crashes/hangs even
 //!   when stdin pipe buffers are full (dedicated non-blocking writer thread + kill-before-close),
@@ -11,7 +11,7 @@
 //!   exponential backoff + circuit breaker.
 //!
 //! Intentionally free of any service-specific (`tools@1`) coupling so it can be extracted verbatim
-//! into a standalone `rust-cordis-process` crate depending only on `rust-cordis-core`.
+//! into a standalone `corin-process` crate depending only on `corin-core`.
 
 use crate::blocking::{run_blocking_io, BlockingError};
 use crate::os_job::{
@@ -26,7 +26,7 @@ use crate::wire::{
     sha256_file_hex, HostToWorker, WireCallerIdentity, WireErrorCodes, WireErrorPayload,
     DEFAULT_MAX_FRAME_BYTES, DEFAULT_WIRE_PROTOCOL_VERSION, MAX_ALLOWED_FRAME_BYTES,
 };
-use cordis_core::{CancelToken, Ctx, PushOutcome, StreamSink};
+use corin_core::{CancelToken, Ctx, PushOutcome, StreamSink};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::path::{Component, Path, PathBuf};
@@ -283,7 +283,7 @@ struct SupervisorState {
 
 type ShaCacheEntry = (std::path::PathBuf, u64, std::time::SystemTime, Arc<str>);
 
-/// Supervised single-worker T3 RPC client reusable across any Cordis service.
+/// Supervised single-worker T3 RPC client reusable across any Corin service.
 pub struct WorkerSupervisor {
     spec: WorkerSpec,
     state: Mutex<SupervisorState>,
@@ -322,8 +322,8 @@ impl WorkerSupervisor {
     /// Start the periodic fiber-scoped heartbeat watchdog (uses `Ctx::spawn_scoped`) and register
     /// ordered shutdown via `Fiber::try_effect` so dependent consumers drain BEFORE the T3 worker
     /// is terminated (Theorem 63).
-    pub fn attach_to_fiber(self: &Arc<Self>, ctx: &Ctx) -> cordis_core::Result<()> {
-        let fiber = ctx.fiber_opt().ok_or_else(|| -> cordis_core::Error {
+    pub fn attach_to_fiber(self: &Arc<Self>, ctx: &Ctx) -> corin_core::Result<()> {
+        let fiber = ctx.fiber_opt().ok_or_else(|| -> corin_core::Error {
             "cannot attach worker to inactive context".into()
         })?;
         let interval = self.spec.heartbeat_interval;
@@ -365,7 +365,7 @@ impl WorkerSupervisor {
                         }
                     }
                 })
-                .map_err(|e| -> cordis_core::Error {
+                .map_err(|e| -> corin_core::Error {
                     format!("failed to attach worker heartbeat: {e}").into()
                 })?;
             Some(tok)
@@ -375,7 +375,7 @@ impl WorkerSupervisor {
 
         let sup_dispose = Arc::clone(self);
         if let Err(err) = fiber.try_effect(move |_| {
-            cordis_core::Disposable::new(move || {
+            corin_core::Disposable::new(move || {
                 Box::pin(async move {
                     sup_dispose.shutdown().await;
                 })
@@ -691,7 +691,7 @@ impl WorkerSupervisor {
     }
 
     /// Forward an RPC request to the worker with immediate local cancellation settlement
-    /// (rust-cordis ADR 0001 §4).
+    /// (corin ADR 0001 §4).
     #[allow(clippy::too_many_arguments)]
     pub async fn call(
         self: &Arc<Self>,
@@ -1066,7 +1066,7 @@ impl WorkerSupervisor {
                     if err.category == "business" {
                         self.record_success();
                     }
-                    sink.fail_after_drain(err.to_cordis_error());
+                    sink.fail_after_drain(err.to_corin_error());
                     return (Err(err), worker_sha);
                 }
                 None => {
@@ -1102,14 +1102,14 @@ impl WorkerSupervisor {
     }
 
     /// Atomically apply `(path, value)` updates against `SupervisorState::latest_config` using
-    /// Cordis dot-path semantics (`split_path`) and push the resulting `Configure` frame if a
+    /// Corin dot-path semantics (`split_path`) and push the resulting `Configure` frame if a
     /// worker is currently ready.
     pub fn update_config_paths(
         &self,
         values: &[(String, Value)],
     ) -> std::result::Result<(), WireErrorPayload> {
         let raw_paths: Vec<String> = values.iter().map(|(p, _)| p.clone()).collect();
-        if let Err(msg) = cordis_core::validate_volatile_paths(&raw_paths) {
+        if let Err(msg) = corin_core::validate_volatile_paths(&raw_paths) {
             return Err(WireErrorPayload::new(
                 "process.invalid_config_path",
                 "protocol",
@@ -1120,7 +1120,7 @@ impl WorkerSupervisor {
         }
         let parsed: Vec<(Vec<String>, &Value)> = values
             .iter()
-            .map(|(path, val)| (cordis_core::split_path(path), val))
+            .map(|(path, val)| (corin_core::split_path(path), val))
             .collect();
         self.apply_config_update_locked(|current| {
             let mut next = if current.is_object() {
@@ -1169,7 +1169,7 @@ impl WorkerSupervisor {
         cancel: &CancelToken,
     ) -> std::result::Result<(), WireErrorPayload> {
         let raw_paths: Vec<String> = values.iter().map(|(p, _)| p.clone()).collect();
-        if let Err(msg) = cordis_core::validate_volatile_paths(&raw_paths) {
+        if let Err(msg) = corin_core::validate_volatile_paths(&raw_paths) {
             return Err(WireErrorPayload::new(
                 "process.invalid_config_path",
                 "protocol",
@@ -1180,7 +1180,7 @@ impl WorkerSupervisor {
         }
         let parsed: Vec<(Vec<String>, &Value)> = values
             .iter()
-            .map(|(path, val)| (cordis_core::split_path(path), val))
+            .map(|(path, val)| (corin_core::split_path(path), val))
             .collect();
         self.apply_config_update_async(
             |current| {
@@ -2047,7 +2047,7 @@ mod tests {
     #[test]
     fn resolve_worker_binary_path_uses_spec_cwd_and_windows_exe_suffix() {
         let dir = std::env::temp_dir().join(format!(
-            "cordis-resolve-bin-{}-{}",
+            "corin-resolve-bin-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

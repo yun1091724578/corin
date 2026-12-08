@@ -3,7 +3,7 @@
 //! A plugin that does not declare a version must keep working. The loader and
 //! host may use this for diagnostics; it is not an authorization or ABI gate.
 
-use cordis_core::{BoxFuture, Config, Ctx, Inject, Plugin, PluginKey, Result};
+use corin_core::{BoxFuture, Config, Ctx, Inject, Plugin, PluginKey, Result};
 use std::sync::Arc;
 
 struct Versioned;
@@ -35,12 +35,12 @@ fn plugin_version_is_optional_and_explicit() {
     let versioned = Versioned;
     assert_eq!(versioned.version(), Some("1.2.3"));
 
-    let anonymous = cordis_core::plugin_fn("anonymous", Inject::default(), |_, _| {
+    let anonymous = corin_core::plugin_fn("anonymous", Inject::default(), |_, _| {
         Box::pin(async { Ok(()) })
     });
     assert_eq!(anonymous.version(), None);
 
-    let wrapped = cordis_core::with_provision(Arc::new(Versioned), Vec::new());
+    let wrapped = corin_core::with_provision(Arc::new(Versioned), Vec::new());
     assert_eq!(
         wrapped.version(),
         Some("1.2.3"),

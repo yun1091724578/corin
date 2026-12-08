@@ -1,3 +1,3 @@
-//! Re-export of [`cordis_core::run_blocking_io`] and [`cordis_core::BlockingError`].
+//! Re-export of [`corin_core::run_blocking_io`] and [`corin_core::BlockingError`].
 
-pub use cordis_core::{run_blocking_io, BlockingError};
+pub use corin_core::{run_blocking_io, BlockingError};

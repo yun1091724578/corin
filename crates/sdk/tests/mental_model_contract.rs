@@ -1,12 +1,12 @@
-use cordis::core::{
+use corin::core::{
     to_error_payload, App, BoxFuture, CallInterceptor, CallInvocation, CallOptions, CancelToken,
     Config, InterceptDecision, Outcome, TraceRecord, TraceSink,
 };
-use cordis::ErrorPayload;
+use corin::ErrorPayload;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-#[cordis::service(name = "greeter", version = 1, envelope = "object")]
+#[corin::service(name = "greeter", version = 1, envelope = "object")]
 pub trait Greeter {
     async fn greet(&self, who: String) -> Result<String, ErrorPayload>;
 }
@@ -16,7 +16,7 @@ struct GreeterImpl {
     calls: AtomicUsize,
 }
 
-#[cordis::service_impl]
+#[corin::service_impl]
 impl Greeter for GreeterImpl {
     async fn greet(&self, who: String) -> Result<String, ErrorPayload> {
         self.calls.fetch_add(1, Ordering::SeqCst);

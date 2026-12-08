@@ -612,7 +612,7 @@ pub(crate) fn start_pipe_io(
     let pending_for_writer = Arc::clone(&pending);
     let on_disc_writer = Arc::clone(&on_disconnect);
     let codes_for_writer = error_codes.clone();
-    let _ = spawn_io_thread("cordis-worker-stdin", move || {
+    let _ = spawn_io_thread("corin-worker-stdin", move || {
         let mut pipe = stdin;
         while let Some(bytes) = writer_for_thread.next_batch() {
             if let Err(e) = pipe.write_all(&bytes).and_then(|_| pipe.flush()) {
@@ -630,7 +630,7 @@ pub(crate) fn start_pipe_io(
     })?;
 
     let tail_clone = Arc::clone(&stderr_tail);
-    if let Err(e) = spawn_io_thread("cordis-worker-stderr", move || {
+    if let Err(e) = spawn_io_thread("corin-worker-stderr", move || {
         let mut reader = stderr;
         let mut buf = [0u8; 4096];
         loop {
@@ -645,7 +645,7 @@ pub(crate) fn start_pipe_io(
         return Err(e);
     }
 
-    if let Err(e) = spawn_io_thread("cordis-worker-stdout", move || {
+    if let Err(e) = spawn_io_thread("corin-worker-stdout", move || {
         let mut reader = BufReader::new(stdout);
         let mut saw_hello = false;
         let disconnect_err = loop {

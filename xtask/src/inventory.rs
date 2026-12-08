@@ -968,7 +968,7 @@ pub fn render(root: &Path) -> Result<String, String> {
         "> 由 `cargo xtask inventory --write` 生成；`cargo xtask inventory --check` 在 CI 比对。\n",
     );
     out.push_str(
-        "> 范围：`rust-cordis-core` / `rust-cordis-macros` / `rust-cordis-process` 的受控公开入口（`ErrorPayload` 字段见 `crates/core/src/error.rs`）。**不是**所有 crate 的 `pub`。\n",
+        "> 范围：`corin-core` / `corin-macros` / `corin-process` 的受控公开入口（`ErrorPayload` 字段见 `crates/core/src/error.rs`）。**不是**所有 crate 的 `pub`。\n",
     );
     out.push_str("> 新增/删除受控入口必须同步本文件。\n\n");
 
@@ -1036,8 +1036,7 @@ mod tests {
 
     #[test]
     fn read_normalizes_crlf_before_marker_matching() {
-        let dir =
-            std::env::temp_dir().join(format!("cordis-inventory-crlf-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("corin-inventory-crlf-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("创建临时目录");
         std::fs::write(dir.join("source.rs"), "first\r\nsecond\r\n").expect("写临时源码");

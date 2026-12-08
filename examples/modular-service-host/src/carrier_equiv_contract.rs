@@ -1,8 +1,8 @@
-use cordis::core::{CallContext, StreamSink};
-use cordis::ErrorPayload;
+use corin::core::{CallContext, StreamSink};
+use corin::ErrorPayload;
 use serde_json::{json, Value};
 
-#[cordis::service(name = "equiv", version = 1, envelope = "object")]
+#[corin::service(name = "equiv", version = 1, envelope = "object")]
 pub trait EquivContract {
     async fn echo(&self, msg: String) -> Result<String, ErrorPayload>;
     async fn slow_wait(&self, ctx: CallContext) -> Result<String, ErrorPayload>;
@@ -20,7 +20,7 @@ pub trait EquivContract {
 #[derive(Default)]
 pub struct EquivImpl;
 
-#[cordis::service_impl]
+#[corin::service_impl]
 impl EquivContract for EquivImpl {
     async fn echo(&self, msg: String) -> Result<String, ErrorPayload> {
         if msg == "fail" {
@@ -54,7 +54,7 @@ impl EquivContract for EquivImpl {
         sink: StreamSink,
     ) -> Result<(), ErrorPayload> {
         for idx in 1..=count {
-            if sink.send(Value::from(idx)).await != cordis::core::PushOutcome::Sent {
+            if sink.send(Value::from(idx)).await != corin::core::PushOutcome::Sent {
                 return Ok(());
             }
         }

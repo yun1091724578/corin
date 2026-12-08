@@ -1,4 +1,4 @@
-use cordis_core::{
+use corin_core::{
     plugin_fn, run_blocking_io, scope_correlation, App, BlockingError, BoxFuture, CallContext,
     CallInterceptor, CallInvocation, CallOptions, CallOutcomeDetail, CancelToken, Config, Ctx,
     ErrorPayload, ExternService, Inject, InterceptDecision, StreamSink,
@@ -34,7 +34,7 @@ impl ExternService for TestTimeoutSvc {
         ctx: CallContext,
         method: String,
         _args: Config,
-    ) -> BoxFuture<cordis_core::Result<Config>> {
+    ) -> BoxFuture<corin_core::Result<Config>> {
         let seen_corr = self.seen_corr.clone();
         let seen_deadline = self.seen_deadline.clone();
         let cancelled_flag = self.cancelled_flag.clone();
@@ -73,7 +73,7 @@ impl ExternService for TestTimeoutSvc {
         _method: String,
         _args: Config,
         sink: StreamSink,
-    ) -> BoxFuture<cordis_core::Result<()>> {
+    ) -> BoxFuture<corin_core::Result<()>> {
         let cancelled_flag = self.cancelled_flag.clone();
         Box::pin(async move {
             struct StreamCancelDropGuard(CallContext, Arc<AtomicBool>);

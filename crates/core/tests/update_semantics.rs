@@ -1,16 +1,16 @@
 //! M3-1：`internal/update` / `internal/commit` 的对齐规格。
 //!
 //! 上游参照：
-//! - `cordis/packages/core/src/fiber.ts:486-506`（`update`：先 `_resolve` → commit → 赋值 → waterfall）
-//! - `cordis/packages/core/src/events.ts:54-73`（内置 listener 路由 + global prepend 拼接）
-//! - vendor 修改：`deepseek-harness/vendor/cordis/src/fiber.ts:736-753`
+//! - `corin/packages/core/src/fiber.ts:486-506`（`update`：先 `_resolve` → commit → 赋值 → waterfall）
+//! - `corin/packages/core/src/events.ts:54-73`（内置 listener 路由 + global prepend 拼接）
+//! - vendor 修改：`deepseek-harness/vendor/corin/src/fiber.ts:736-753`
 //!
 //! 有意偏离（附录 A）：① `internal/commit` **总是**发出（上游 `noSave` 不发），
 //! 让 loader 用单一通道区分"推进记录"与"写盘"；② `Ret=Option<Dyn>` 合并 null/undefined
 //! ⇒ "调了 next 但显式返回 None"与"未调 next"无法区分，统一按否决
 //! （上游只把 `undefined` 当否决）。
 
-use cordis_core::{App, Config, Ctx, Disposable, Dyn, Fiber, Inject, UpdateOutcome};
+use corin_core::{App, Config, Ctx, Disposable, Dyn, Fiber, Inject, UpdateOutcome};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -23,13 +23,13 @@ fn json(value: &str) -> Config {
 fn counting_plugin(
     name: &'static str,
     applies: Arc<AtomicUsize>,
-    hook: Option<Arc<dyn Fn(cordis_core::Call) + Send + Sync>>,
-) -> Arc<dyn cordis_core::Plugin> {
+    hook: Option<Arc<dyn Fn(corin_core::Call) + Send + Sync>>,
+) -> Arc<dyn corin_core::Plugin> {
     // 服务名带插件名：两个 fiber 挂同一个 App 时不得相撞（同一域里一个服务名一个实现）。
     let svc = format!("svc.{name}");
-    Arc::new(cordis_core::FnPlugin {
+    Arc::new(corin_core::FnPlugin {
         name,
-        key: cordis_core::unique_key(name),
+        key: corin_core::unique_key(name),
         inject: Inject::default(),
         validator: None,
         f: Arc::new(move |ctx: Ctx, _cfg: Config| {
@@ -39,7 +39,7 @@ fn counting_plugin(
             Box::pin(async move {
                 applies.fetch_add(1, Ordering::SeqCst);
                 if let Some(hook) = hook {
-                    ctx.on("internal/update", move |call: cordis_core::Call| {
+                    ctx.on("internal/update", move |call: corin_core::Call| {
                         hook(call);
                         Box::pin(async { Some(Dyn::new(true)) })
                     });
@@ -51,8 +51,8 @@ fn counting_plugin(
     })
 }
 
-fn plain_plugin(name: &'static str) -> Arc<dyn cordis_core::Plugin> {
-    cordis_core::plugin_fn(name, Inject::default(), |_ctx: Ctx, _cfg| {
+fn plain_plugin(name: &'static str) -> Arc<dyn corin_core::Plugin> {
+    corin_core::plugin_fn(name, Inject::default(), |_ctx: Ctx, _cfg| {
         Box::pin(async { Ok(()) })
     })
 }
@@ -67,7 +67,7 @@ async fn per_fiber_update_hook_only_runs_for_its_fiber() {
     let log = Arc::new(Mutex::new(Vec::<String>::new()));
 
     let make = |label: &'static str, log: Arc<Mutex<Vec<String>>>| {
-        let hook: Arc<dyn Fn(cordis_core::Call) + Send + Sync> = Arc::new(move |_call| {
+        let hook: Arc<dyn Fn(corin_core::Call) + Send + Sync> = Arc::new(move |_call| {
             log.lock().unwrap().push(label.to_string());
         });
         counting_plugin(label, Arc::new(AtomicUsize::new(0)), Some(hook))
@@ -77,8 +77,8 @@ async fn per_fiber_update_hook_only_runs_for_its_fiber() {
     fiber_a.settle().await;
     let fiber_b = app.root.plugin(make("b", log.clone()), Config::Null);
     fiber_b.settle().await;
-    assert_eq!(fiber_a.state(), cordis_core::FiberState::Active);
-    assert_eq!(fiber_b.state(), cordis_core::FiberState::Active);
+    assert_eq!(fiber_a.state(), corin_core::FiberState::Active);
+    assert_eq!(fiber_b.state(), corin_core::FiberState::Active);
 
     let outcome = fiber_a
         .update_with(json(r#"{"v":1}"#), false)
@@ -104,7 +104,7 @@ async fn global_update_hooks_run_for_every_fiber() {
         let seen = seen.clone();
         app.root.on_with(
             "internal/update",
-            move |call: cordis_core::Call| {
+            move |call: corin_core::Call| {
                 let seen = seen.clone();
                 Box::pin(async move {
                     let fiber = call.args[0]
@@ -154,7 +154,7 @@ async fn update_args_carry_fiber_resolved_config_and_no_save() {
     {
         let config_runs = config_runs.clone();
         app.root
-            .on("internal/config", move |call: cordis_core::Call| {
+            .on("internal/config", move |call: corin_core::Call| {
                 let config_runs = config_runs.clone();
                 Box::pin(async move {
                     config_runs.fetch_add(1, Ordering::SeqCst);
@@ -169,7 +169,7 @@ async fn update_args_carry_fiber_resolved_config_and_no_save() {
 
     {
         let recorded_in_hook = recorded.clone();
-        let hook: Arc<dyn Fn(cordis_core::Call) + Send + Sync> = Arc::new(move |call| {
+        let hook: Arc<dyn Fn(corin_core::Call) + Send + Sync> = Arc::new(move |call| {
             let fiber = call.args[0].downcast::<Fiber>().expect("fiber 实参");
             let resolved = call.args[1].downcast::<Config>().expect("resolved 实参");
             let resolved = (*resolved).clone();
@@ -224,7 +224,7 @@ async fn internal_config_listener_receives_fiber() {
     {
         let recorded_in_hook = recorded.clone();
         app.root
-            .on("internal/config", move |call: cordis_core::Call| {
+            .on("internal/config", move |call: corin_core::Call| {
                 let recorded = recorded_in_hook.clone();
                 Box::pin(async move {
                     let fiber = call.args[0]
@@ -273,7 +273,7 @@ async fn commit_receives_raw_config_waterfall_receives_resolved() {
             });
     }
     {
-        app.root.on("internal/config", |call: cordis_core::Call| {
+        app.root.on("internal/config", |call: corin_core::Call| {
             Box::pin(async move {
                 // M3-2：raw 在第二位（首位是 fiber）。
                 let raw = call.args[1].downcast::<Config>().expect("raw config");
@@ -284,7 +284,7 @@ async fn commit_receives_raw_config_waterfall_receives_resolved() {
         });
     }
 
-    let hook: Arc<dyn Fn(cordis_core::Call) + Send + Sync> = Arc::new({
+    let hook: Arc<dyn Fn(corin_core::Call) + Send + Sync> = Arc::new({
         let seen_resolved = seen_resolved.clone();
         move |call| {
             let resolved = call.args[1].downcast::<Config>().expect("resolved 实参");
@@ -330,7 +330,7 @@ async fn commit_fires_before_waterfall_and_survives_veto() {
                 order.lock().unwrap().push("commit".to_string())
             });
     }
-    let hook: Arc<dyn Fn(cordis_core::Call) + Send + Sync> = Arc::new({
+    let hook: Arc<dyn Fn(corin_core::Call) + Send + Sync> = Arc::new({
         let order = order.clone();
         move |_call| order.lock().unwrap().push("update".to_string())
     });
@@ -356,12 +356,12 @@ async fn commit_fires_before_waterfall_and_survives_veto() {
 fn counting_plugin_vetoing(
     name: &'static str,
     applies: Arc<AtomicUsize>,
-    hook: Arc<dyn Fn(cordis_core::Call) + Send + Sync>,
-) -> Arc<dyn cordis_core::Plugin> {
+    hook: Arc<dyn Fn(corin_core::Call) + Send + Sync>,
+) -> Arc<dyn corin_core::Plugin> {
     let svc = format!("svc.{name}");
-    Arc::new(cordis_core::FnPlugin {
+    Arc::new(corin_core::FnPlugin {
         name,
-        key: cordis_core::unique_key(name),
+        key: corin_core::unique_key(name),
         inject: Inject::default(),
         validator: None,
         f: Arc::new(move |ctx: Ctx, _cfg: Config| {
@@ -370,7 +370,7 @@ fn counting_plugin_vetoing(
             let svc = svc.clone();
             Box::pin(async move {
                 applies.fetch_add(1, Ordering::SeqCst);
-                ctx.on("internal/update", move |call: cordis_core::Call| {
+                ctx.on("internal/update", move |call: corin_core::Call| {
                     hook(call);
                     Box::pin(async { None })
                 });
@@ -389,7 +389,7 @@ async fn fiber_config_set_before_dispatch() {
     let observed: Arc<Mutex<Option<(Config, Config)>>> = Arc::new(Mutex::new(None));
 
     {
-        app.root.on("internal/config", |call: cordis_core::Call| {
+        app.root.on("internal/config", |call: corin_core::Call| {
             Box::pin(async move {
                 // M3-2：raw 在第二位（首位是 fiber）。
                 let raw = call.args[1].downcast::<Config>().expect("raw config");
@@ -399,7 +399,7 @@ async fn fiber_config_set_before_dispatch() {
             })
         });
     }
-    let hook: Arc<dyn Fn(cordis_core::Call) + Send + Sync> = Arc::new({
+    let hook: Arc<dyn Fn(corin_core::Call) + Send + Sync> = Arc::new({
         let observed = observed.clone();
         move |call| {
             let fiber = call.args[0].downcast::<Fiber>().expect("fiber 实参");
@@ -431,17 +431,17 @@ async fn fiber_config_set_before_dispatch() {
 async fn veto_prevents_restart_and_reports_vetoed() {
     let app = App::new();
     let applies = Arc::new(AtomicUsize::new(0));
-    let hook: Arc<dyn Fn(cordis_core::Call) + Send + Sync> = Arc::new(|_call| {});
+    let hook: Arc<dyn Fn(corin_core::Call) + Send + Sync> = Arc::new(|_call| {});
     let fiber = app.root.plugin(
         counting_plugin_vetoing("veto", applies.clone(), hook),
         Config::Null,
     );
     fiber.settle().await;
-    assert_eq!(fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(fiber.state(), corin_core::FiberState::Active);
 
     let outcome = fiber.update_with(json(r#"{"v":1}"#), false).await.unwrap();
     assert_eq!(outcome, UpdateOutcome::Vetoed, "被否决不是错误");
-    assert_eq!(fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(fiber.state(), corin_core::FiberState::Active);
     assert_eq!(applies.load(Ordering::SeqCst), 1, "否决不重启");
     assert!(
         app.root.get_as::<bool>("svc.veto").is_some(),
@@ -455,9 +455,9 @@ async fn veto_prevents_restart_and_reports_vetoed() {
 #[tokio::test]
 async fn veto_restores_resolved_and_volatile_reference() {
     let app = App::new();
-    let seen: Arc<Mutex<Option<Arc<cordis_core::VolatileRef>>>> = Arc::new(Mutex::new(None));
+    let seen: Arc<Mutex<Option<Arc<corin_core::VolatileRef>>>> = Arc::new(Mutex::new(None));
     let seen_in = seen.clone();
-    let base = cordis_core::plugin_fn("vol-veto", Inject::default(), move |ctx: Ctx, _cfg| {
+    let base = corin_core::plugin_fn("vol-veto", Inject::default(), move |ctx: Ctx, _cfg| {
         let seen = seen_in.clone();
         Box::pin(async move {
             ctx.on("internal/update", |_call| Box::pin(async { None }));
@@ -465,7 +465,7 @@ async fn veto_restores_resolved_and_volatile_reference() {
             Ok(())
         })
     });
-    let plugin = cordis_core::declare_volatile(base, &["data"]);
+    let plugin = corin_core::declare_volatile(base, &["data"]);
     let fiber = app.root.plugin(plugin, json(r#"{"data":1}"#));
     fiber.settle().await;
 
@@ -515,13 +515,13 @@ async fn listener_hook_can_take_over_registration() {
     }
 
     let calls2 = calls.clone();
-    let plugin = cordis_core::plugin_fn(
+    let plugin = corin_core::plugin_fn(
         "shadowed-registrar",
         Inject::default(),
         move |ctx: Ctx, _cfg| {
             let calls = calls2.clone();
             Box::pin(async move {
-                ctx.on("shadowed", move |_call: cordis_core::Call| {
+                ctx.on("shadowed", move |_call: corin_core::Call| {
                     let calls = calls.clone();
                     Box::pin(async move {
                         calls.fetch_add(1, Ordering::SeqCst);
@@ -551,9 +551,9 @@ async fn waterfall_null_is_treated_as_veto() {
     let app = App::new();
     let applies = Arc::new(AtomicUsize::new(0));
 
-    let plugin = Arc::new(cordis_core::FnPlugin {
+    let plugin = Arc::new(corin_core::FnPlugin {
         name: "null-veto",
-        key: cordis_core::unique_key("null-veto"),
+        key: corin_core::unique_key("null-veto"),
         inject: Inject::default(),
         validator: None,
         f: Arc::new({
@@ -562,7 +562,7 @@ async fn waterfall_null_is_treated_as_veto() {
                 let applies = applies.clone();
                 Box::pin(async move {
                     applies.fetch_add(1, Ordering::SeqCst);
-                    ctx.on("internal/update", |call: cordis_core::Call| {
+                    ctx.on("internal/update", |call: corin_core::Call| {
                         Box::pin(async move {
                             let _ = call.next.call(call.args.clone()).await; // 明确放行了下游……
                             None // ……但自己返回 None
@@ -592,14 +592,14 @@ async fn update_validation_failure_returns_err_and_fiber_stays() {
     let app = App::new();
     let applies = Arc::new(AtomicUsize::new(0));
 
-    let plugin = cordis_core::plugin_fn_validated(
+    let plugin = corin_core::plugin_fn_validated(
         "validated",
         Inject::default(),
         |raw: Config| {
             if raw.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
                 Ok(raw)
             } else {
-                Err(cordis_core::ValidationError {
+                Err(corin_core::ValidationError {
                     issues: vec!["ok: required".into()],
                 })
             }
@@ -618,7 +618,7 @@ async fn update_validation_failure_returns_err_and_fiber_stays() {
     );
     let fiber = app.root.plugin(plugin, json(r#"{"ok":true}"#));
     fiber.settle().await;
-    assert_eq!(fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(fiber.state(), corin_core::FiberState::Active);
 
     let error = fiber
         .update_with(json(r#"{"ok":false}"#), false)
@@ -627,7 +627,7 @@ async fn update_validation_failure_returns_err_and_fiber_stays() {
     assert!(error.to_string().contains("ok: required"), "{error}");
     assert_eq!(
         fiber.state(),
-        cordis_core::FiberState::Active,
+        corin_core::FiberState::Active,
         "fiber 不得被打成 FAILED"
     );
     assert_eq!(fiber.config(), json(r#"{"ok":true}"#), "旧配置必须原地不动");

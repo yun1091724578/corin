@@ -1,6 +1,6 @@
 #![cfg(not(all(windows, target_env = "gnu")))]
 //! `loom` concurrency model checks for hand-written protocol abstractions of
-//! `cordis-core`'s concurrency primitives:
+//! `corin-core`'s concurrency primitives:
 //!
 //! IMPORTANT: This file tests hand-written abstractions (`LoomCancelToken`, `FiberModel`,
 //! `StoreModel`) and does NOT compile `crates/core/src/{fiber,store,cancel}.rs` under `loom`.
@@ -14,7 +14,7 @@
 //! 4. `StoreModel`: `unregister_fiber` vs `runtime_for` + `register_fiber` (no orphaned fibers,
 //!    strict `runtimes -> runtime.fibers` lock order).
 
-use cordis_core::FiberState;
+use corin_core::FiberState;
 use loom::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use loom::sync::{Arc, Condvar, Mutex};
 use loom::thread;

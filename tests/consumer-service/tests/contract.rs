@@ -1,20 +1,20 @@
 //! 独立外部消费者契约测试：仅使用公开路径依赖验证 T1 强类型 Client、统一治理与 MethodAllowList。
 
-use cordis::core::{
+use corin::core::{
     plugin_fn, App, CallInterceptor, CallInvocation, Config, Ctx, InterceptDecision,
     MethodUnauthorized, Outcome, TraceRecord, TraceSink,
 };
-use cordis::{method_allow_list_for, set_method_allow_list_for, ErrorPayload, MethodAllowList};
+use corin::{method_allow_list_for, set_method_allow_list_for, ErrorPayload, MethodAllowList};
 use std::sync::{Arc, Mutex};
 
-#[cordis::service(name = "greeter", version = 1, envelope = "object")]
+#[corin::service(name = "greeter", version = 1, envelope = "object")]
 pub trait Greeter {
     async fn greet(&self, who: String) -> Result<String, ErrorPayload>;
 }
 
 struct GreeterImpl;
 
-#[cordis::service_impl]
+#[corin::service_impl]
 impl Greeter for GreeterImpl {
     async fn greet(&self, who: String) -> Result<String, ErrorPayload> {
         if who.is_empty() {
@@ -47,8 +47,8 @@ impl CallInterceptor for PassThroughInterceptor {
         &self,
         _inv: CallInvocation,
         _args: Config,
-        _cancel: cordis::core::CancelToken,
-    ) -> cordis::core::BoxFuture<Result<InterceptDecision, ErrorPayload>> {
+        _cancel: corin::core::CancelToken,
+    ) -> corin::core::BoxFuture<Result<InterceptDecision, ErrorPayload>> {
         Box::pin(async { Ok(InterceptDecision::Allow) })
     }
 }
@@ -70,7 +70,7 @@ async fn external_consumer_exercises_typed_client_allow_list_interceptor_and_tra
         .plugin(
             plugin_fn(
                 "allowed-caller",
-                cordis::core::Inject::of(&["greeter@1"]),
+                corin::core::Inject::of(&["greeter@1"]),
                 |_ctx: Ctx, _| Box::pin(async { Ok(()) }),
             ),
             Config::Null,
@@ -91,7 +91,7 @@ async fn external_consumer_exercises_typed_client_allow_list_interceptor_and_tra
         .plugin(
             plugin_fn(
                 "blocked-caller",
-                cordis::core::Inject::of(&["greeter@1"]),
+                corin::core::Inject::of(&["greeter@1"]),
                 |_ctx: Ctx, _| Box::pin(async { Ok(()) }),
             ),
             Config::Null,

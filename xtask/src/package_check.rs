@@ -30,12 +30,7 @@ use serde_json::Value;
 /// 包清单：**唯一来源**。清残留、判新鲜度、解包扫描、打包顺序全部从这里派生。
 ///
 /// 顺序有约束：core/macros 无内部依赖在前，process/sdk 依赖 core/macros 在后。
-const ALL_PACKAGES: [&str; 4] = [
-    "rust-cordis-core",
-    "rust-cordis-macros",
-    "rust-cordis-process",
-    "rust-cordis-sdk",
-];
+const ALL_PACKAGES: [&str; 4] = ["corin-core", "corin-macros", "corin-process", "corin"];
 /// 打包顺序：无内部依赖的底层包（core/macros）在前。
 const HEAD_PACKAGES: &[&str] = &[ALL_PACKAGES[0], ALL_PACKAGES[1]];
 /// 依赖内部包的尾部包（process/sdk），通过临时 patch 后打包。
@@ -160,7 +155,7 @@ impl KeepSource {
     fn describe(self) -> &'static str {
         match self {
             Self::Flag => "--keep",
-            Self::Env => "CORDIS_PACKAGE_KEEP",
+            Self::Env => "CORIN_PACKAGE_KEEP",
         }
     }
 }
@@ -224,7 +219,7 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
             "临时目录不能是驱动器根（{}）：本命令会递归清空自己的临时目录，盘符根一旦被当成\
              无主目录就会删掉整盘；请给一个子目录，例如 {}",
             root.display(),
-            root.join("cordis-package-consumer").display()
+            root.join("corin-package-consumer").display()
         ));
     }
     // `..` 必须在拉起任何东西之前拒绝：canonicalize 只能解析已存在的路径段，
@@ -246,22 +241,22 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
     }))
 }
 
-/// 默认目录：`C:\cordis-package-consumer`（Windows）或系统临时目录下的同名子目录。
+/// 默认目录：`C:\corin-package-consumer`（Windows）或系统临时目录下的同名子目录。
 ///
 /// 必须是 ASCII：仓库根含中文，GNU ld 处理不了非 ASCII 路径，而消费者要真的链接。
 fn default_root() -> PathBuf {
-    if let Some(value) = std::env::var_os("CORDIS_PACKAGE_CONSUMER_DIR") {
+    if let Some(value) = std::env::var_os("CORIN_PACKAGE_CONSUMER_DIR") {
         return PathBuf::from(value);
     }
     if cfg!(windows) {
-        PathBuf::from(r"C:\cordis-package-consumer")
+        PathBuf::from(r"C:\corin-package-consumer")
     } else {
-        std::env::temp_dir().join("cordis-package-consumer")
+        std::env::temp_dir().join("corin-package-consumer")
     }
 }
 
 fn keep_from_env() -> bool {
-    match std::env::var("CORDIS_PACKAGE_KEEP") {
+    match std::env::var("CORIN_PACKAGE_KEEP") {
         Ok(raw) => {
             let raw = raw.trim();
             !raw.is_empty() && raw != "0" && !raw.eq_ignore_ascii_case("false")
@@ -461,7 +456,7 @@ impl Check {
         if !text.is_ascii() {
             return Err(format!(
                 "临时目录必须是纯 ASCII 路径（GNU ld 处理不了非 ASCII 路径）：{text}；\
-                 用 --dir 或 CORDIS_PACKAGE_CONSUMER_DIR 指向例如 C:\\cordis-package-consumer"
+                 用 --dir 或 CORIN_PACKAGE_CONSUMER_DIR 指向例如 C:\\corin-package-consumer"
             ));
         }
         // 幂等：上次的残留整体清掉，不靠"目录是否为空"这种赌。但**不能**清空
@@ -679,11 +674,11 @@ impl Check {
         })
     }
 
-    /// 尾部包（`rust-cordis-process` / `rust-cordis-sdk`）的打包：**必须 `--no-verify` + 一份 `[patch.crates-io]`**。
+    /// 尾部包（`corin-process` / `corin`）的打包：**必须 `--no-verify` + 一份 `[patch.crates-io]`**。
     ///
     /// 三条实测约束（缺一条就红，别试图去掉）：
     /// 1. 打包会把内部 path 依赖改写成 registry 依赖
-    ///    `rust-cordis-core = "^{version}"` / `rust-cordis-macros = "^{version}"`，而本地尚未发布
+    ///    `corin-core = "^{version}"` / `corin-macros = "^{version}"`，而本地尚未发布
     ///    新版本到 crates.io：`--verify` 会在 `target/package/` 里真实构建，必然拉不到新版本 → 必须 `--no-verify`；
     /// 2. 连**生成 .crate** 这一步也要重新解析依赖图（否则报
     ///    `failed to prepare local package for uploading`）→ 必须给一份 patch；
@@ -1145,12 +1140,12 @@ fn headline(reused: bool, packaged: usize) -> String {
     }
 }
 
-/// 消费者可执行文件：`<root>/target/debug/cordis-package-consumer<EXE_SUFFIX>`。
+/// 消费者可执行文件：`<root>/target/debug/corin-package-consumer<EXE_SUFFIX>`。
 ///
 /// 生成消费者与 `--reuse-dir` 复用目录两处都要它，拼法只留一份（`EXE_SUFFIX` 也一样）。
 fn consumer_exe(root: &Path) -> PathBuf {
     root.join("target").join("debug").join(format!(
-        "cordis-package-consumer{}",
+        "corin-package-consumer{}",
         std::env::consts::EXE_SUFFIX
     ))
 }
@@ -1443,7 +1438,7 @@ mod tests {
     impl Tree {
         fn new(label: &str) -> Self {
             let root = std::env::temp_dir().join(format!(
-                "cordis-package-check-{label}-{}",
+                "corin-package-check-{label}-{}",
                 std::process::id()
             ));
             let _ = fs::remove_dir_all(&root);
@@ -1566,7 +1561,7 @@ mod tests {
         let host = tree.unpacked.join("host");
         fs::write(
             host.join("Cargo.toml"),
-            b"[package]\nname = \"rust-cordis-host\"\nversion = \"9.8.7\"\n",
+            b"[package]\nname = \"corin-host\"\nversion = \"9.8.7\"\n",
         )
         .unwrap();
         assert_eq!(unpacked_version(&host).unwrap(), "9.8.7");
@@ -1716,9 +1711,7 @@ mod tests {
         );
         assert!(
             exe.file_name()
-                .map(|name| name
-                    .to_string_lossy()
-                    .starts_with("cordis-package-consumer"))
+                .map(|name| name.to_string_lossy().starts_with("corin-package-consumer"))
                 .unwrap_or(false),
             "{}",
             exe.display()
@@ -1796,7 +1789,7 @@ mod tests {
     fn parse_rejects_a_dir_with_a_parent_component() {
         // 绝对路径 + `..`：canonicalize 之前无法判断它是否落在仓库内，必须直接拒。
         let sneaky = std::env::temp_dir()
-            .join("cordis-package-check-sneaky")
+            .join("corin-package-check-sneaky")
             .join("..")
             .join("elsewhere");
         let args = vec!["--dir".to_string(), sneaky.to_string_lossy().into_owned()];
@@ -1829,6 +1822,6 @@ mod tests {
         assert!(options.reuse_dir);
         // 保留理由要按来源如实打印（环境变量与开关不是同一个旋钮）。
         assert_eq!(KeepSource::Flag.describe(), "--keep");
-        assert_eq!(KeepSource::Env.describe(), "CORDIS_PACKAGE_KEEP");
+        assert_eq!(KeepSource::Env.describe(), "CORIN_PACKAGE_KEEP");
     }
 }

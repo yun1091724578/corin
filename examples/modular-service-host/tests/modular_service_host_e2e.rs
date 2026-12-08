@@ -1,4 +1,4 @@
-use cordis_core::{App, CallOptions, Outcome, Plugin, TraceRecord, TraceSink};
+use corin_core::{App, CallOptions, Outcome, Plugin, TraceRecord, TraceSink};
 use modular_service_host::{
     compute_process_plugin, ComputeContractClient, GatewayContractClient, GatewayPlugin,
     KvContractClient, KvPlugin, PolicyPlugin,
@@ -22,7 +22,7 @@ fn find_worker_bin() -> PathBuf {
 #[tokio::test]
 async fn modular_service_host_t1_t3_volatile_correlation_schema_and_recovery() {
     let worker_bin = find_worker_bin();
-    let expected_worker_sha = cordis_process::sha256_file_hex(&worker_bin).expect("hash worker");
+    let expected_worker_sha = corin_process::sha256_file_hex(&worker_bin).expect("hash worker");
     let app = App::new();
     let traces = Arc::new(Mutex::new(Vec::new()));
     assert!(app.set_trace_sink(Arc::new(TraceCollector(Arc::clone(&traces)))));
@@ -50,14 +50,14 @@ async fn modular_service_host_t1_t3_volatile_correlation_schema_and_recovery() {
 
     // 1. Happy path through T1 gateway -> T1 policy -> T3 compute -> T1 kv with shared correlation_id
     let reply = gateway
-        .handle("corr-42".into(), "k1".into(), "cordis host".into())
+        .handle("corr-42".into(), "k1".into(), "corin host".into())
         .await
         .expect("gateway handle");
-    assert_eq!(reply.stored, "CORDIS HOST");
-    assert_eq!(reply.len, 11);
+    assert_eq!(reply.stored, "CORIN HOST");
+    assert_eq!(reply.len, 10);
 
     let stored = kv.get("k1".into()).await.expect("kv get");
-    assert_eq!(stored.as_deref(), Some("CORDIS HOST"));
+    assert_eq!(stored.as_deref(), Some("CORIN HOST"));
 
     // Verify multi-hop TraceSink attribution with shared correlation_id
     {
@@ -115,7 +115,7 @@ async fn modular_service_host_t1_t3_volatile_correlation_schema_and_recovery() {
     );
     // Existing kv@1 state survives hot config update
     let still_there = kv.get("k1".into()).await.expect("kv get after volatile");
-    assert_eq!(still_there.as_deref(), Some("CORDIS HOST"));
+    assert_eq!(still_there.as_deref(), Some("CORIN HOST"));
 
     // 4. T3 worker crash isolation & transparent lazy restart on next call
     let crash_res = compute.crash().await;

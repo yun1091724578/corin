@@ -1,4 +1,4 @@
-//! Single audited blocking-I/O offload boundary for Cordis hosts and plugins.
+//! Single audited blocking-I/O offload boundary for Corin hosts and plugins.
 
 use crate::CancelToken;
 use std::fmt;

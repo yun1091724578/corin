@@ -12,8 +12,8 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
-use cordis_components::registry;
-use cordis_core::{plugin_fn, App, Config, Ctx, Dyn, ExternValue, FiberState, Inject};
+use corin_components::registry;
+use corin_core::{plugin_fn, App, Config, Ctx, Dyn, ExternValue, FiberState, Inject};
 use serde_json::json;
 
 /// 读槽位里的 `model` 字段（读不到就是 `"?"`）。

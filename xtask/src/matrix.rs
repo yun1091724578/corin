@@ -308,9 +308,9 @@ mod tests {
     #[test]
     fn check_reports_missing_and_extra_guarantees() {
         let support_path =
-            std::env::temp_dir().join(format!("cordis-matrix-support-{}.md", std::process::id()));
+            std::env::temp_dir().join(format!("corin-matrix-support-{}.md", std::process::id()));
         let matrix_path =
-            std::env::temp_dir().join(format!("cordis-matrix-{}.md", std::process::id()));
+            std::env::temp_dir().join(format!("corin-matrix-{}.md", std::process::id()));
         std::fs::write(&support_path, support()).unwrap();
         std::fs::write(
             &matrix_path,
@@ -336,11 +336,11 @@ mod tests {
     #[test]
     fn check_rejects_empty_evidence_and_invalid_contract() {
         let support_path = std::env::temp_dir().join(format!(
-            "cordis-matrix-evidence-support-{}.md",
+            "corin-matrix-evidence-support-{}.md",
             std::process::id()
         ));
         let matrix_path =
-            std::env::temp_dir().join(format!("cordis-matrix-evidence-{}.md", std::process::id()));
+            std::env::temp_dir().join(format!("corin-matrix-evidence-{}.md", std::process::id()));
         std::fs::write(&support_path, support()).unwrap();
         std::fs::write(
             &matrix_path,

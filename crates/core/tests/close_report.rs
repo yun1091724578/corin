@@ -1,6 +1,6 @@
 //! 结构化关闭报告（`CloseReport`）与三段生命周期等待预算（`LifecyclePolicy`）验收测试。
 
-use cordis_core::{
+use corin_core::{
     plugin_fn, App, CleanupErrorKind, CloseStatus, Config, Ctx, Disposable, FiberState, Inject,
     LifecyclePolicy, ReloadDeferred,
 };
@@ -308,7 +308,7 @@ async fn drain_timeout_ms_bounds_waiting_for_stuck_dependent_consumer() {
 
     let provider = plugin_fn("stuck-dep-provider", Inject::default(), |ctx: Ctx, _| {
         Box::pin(async move {
-            ctx.provide("dep.svc", cordis_core::Dyn::new(1u32))?;
+            ctx.provide("dep.svc", corin_core::Dyn::new(1u32))?;
             Ok(())
         })
     });
@@ -766,7 +766,7 @@ async fn restart_unload_respects_dispose_timeout_and_blocks_overlapping_load() {
     assert_eq!(close.status, CloseStatus::Completed);
 }
 
-async fn wait_state(fiber: &Arc<cordis_core::Fiber>, want: FiberState) {
+async fn wait_state(fiber: &Arc<corin_core::Fiber>, want: FiberState) {
     tokio::time::timeout(Duration::from_secs(2), async {
         while fiber.state() != want {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -793,7 +793,7 @@ async fn provider_restart_with_slow_consumer_auto_recovers_after_cleanup() {
 
     let provider = plugin_fn("live-provider", Inject::default(), |ctx: Ctx, _| {
         Box::pin(async move {
-            ctx.provide("live.svc", cordis_core::Dyn::new(1u32))?;
+            ctx.provide("live.svc", corin_core::Dyn::new(1u32))?;
             Ok(())
         })
     });
@@ -844,7 +844,7 @@ async fn consumer_slow_unload_on_provider_loss_reactivates_when_provider_returns
 
     let provider = plugin_fn("live-provider-b", Inject::default(), |ctx: Ctx, _| {
         Box::pin(async move {
-            ctx.provide("live.b", cordis_core::Dyn::new(1u32))?;
+            ctx.provide("live.b", corin_core::Dyn::new(1u32))?;
             Ok(())
         })
     });

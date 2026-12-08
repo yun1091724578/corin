@@ -2,7 +2,7 @@
 //! reused by both the `shell` tool and the generic T3 out-of-process worker supervisor.
 //!
 //! Intentionally free of any `tools@1` domain coupling so this module can move verbatim into a
-//! standalone `rust-cordis-process` crate alongside `remote/{wire,transport,supervisor}.rs`.
+//! standalone `corin-process` crate alongside `remote/{wire,transport,supervisor}.rs`.
 
 use std::ffi::OsStr;
 use std::io;

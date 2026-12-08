@@ -1,4 +1,4 @@
-//! M6 红测试：`#[cordis::events]`（G12）——typed 事件面。
+//! M6 红测试：`#[corin::events]`（G12）——typed 事件面。
 //!
 //! 两条硬约束：
 //! - **事件名逐字**：`"tools/before-invoke"` 就是这一个字符串，宏**绝不**
@@ -8,26 +8,26 @@
 
 use std::sync::Mutex;
 
-use cordis::core::{App, Config, Ctx, Dyn, ExternValue, Inject, Ret};
-use cordis::events;
-use cordis::typed::events::decode_ret;
+use corin::core::{App, Config, Ctx, Dyn, ExternValue, Inject, Ret};
+use corin::events;
+use corin::typed::events::decode_ret;
 use serde_json::json;
 
-#[derive(Clone, Debug, PartialEq, ::cordis::serde::Serialize, ::cordis::serde::Deserialize)]
-#[serde(crate = "::cordis::serde")]
+#[derive(Clone, Debug, PartialEq, ::corin::serde::Serialize, ::corin::serde::Deserialize)]
+#[serde(crate = "::corin::serde")]
 pub struct StepReport {
     pub round: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, ::cordis::serde::Serialize, ::cordis::serde::Deserialize)]
-#[serde(crate = "::cordis::serde")]
+#[derive(Clone, Debug, PartialEq, ::corin::serde::Serialize, ::corin::serde::Deserialize)]
+#[serde(crate = "::corin::serde")]
 pub struct Invoke {
     pub tool: String,
     pub prompt: String,
 }
 
-#[derive(Clone, Debug, PartialEq, ::cordis::serde::Serialize, ::cordis::serde::Deserialize)]
-#[serde(crate = "::cordis::serde")]
+#[derive(Clone, Debug, PartialEq, ::corin::serde::Serialize, ::corin::serde::Deserialize)]
+#[serde(crate = "::corin::serde")]
 pub struct Decision {
     pub allow: bool,
     pub reason: String,
@@ -65,7 +65,7 @@ async fn events_macro_generates_verbatim_names_and_dispatch_modes() {
 
     let app = App::new();
     let listeners =
-        cordis::core::plugin_fn("typed-listeners", Inject::default(), |ctx: Ctx, _cfg| {
+        corin::core::plugin_fn("typed-listeners", Inject::default(), |ctx: Ctx, _cfg| {
             Box::pin(async move {
                 // emit：监听器看得见 typed 载荷，返回值被丢弃。
                 AgentEvents::on_pre_step(&ctx, |payload: StepReport| {
@@ -183,7 +183,7 @@ async fn events_macro_generates_verbatim_names_and_dispatch_modes() {
 async fn typed_waterfall_payload_is_shared_with_json_listeners() {
     let app = App::new();
     let interceptor =
-        cordis::core::plugin_fn("typed-interceptor", Inject::default(), |ctx: Ctx, _cfg| {
+        corin::core::plugin_fn("typed-interceptor", Inject::default(), |ctx: Ctx, _cfg| {
             Box::pin(async move {
                 // ① typed 拦截器：改写载荷再问下游（`await next(args)` 的 typed 形态）。
                 AgentEvents::on_before_invoke(&ctx, |payload: Invoke, next| {
@@ -273,7 +273,7 @@ async fn typed_waterfall_payload_is_shared_with_json_listeners() {
     assert!(T8_RAW.lock().unwrap().is_empty());
 
     // 原生尾：链尾仍可传一个原生 `Ret`（`ExternValue` 形态），首个监听器短路时它不跑。
-    let tail: Option<cordis::core::BoxFuture<Ret>> = Some(Box::pin(async {
+    let tail: Option<corin::core::BoxFuture<Ret>> = Some(Box::pin(async {
         Some(Dyn::new(ExternValue(
             json!({ "tool": "web", "prompt": "tail" }),
         )))

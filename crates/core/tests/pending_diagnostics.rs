@@ -1,12 +1,9 @@
 //! 阶段 3：Pending 诊断必须给出精确 key 和原因，不靠日志猜。
 
-use cordis_core::{plugin_fn, App, Check, Config, Dyn, FiberState, Inject, PendingReason};
+use corin_core::{plugin_fn, App, Check, Config, Dyn, FiberState, Inject, PendingReason};
 use std::sync::Arc;
 
-fn noop(
-    _ctx: cordis_core::Ctx,
-    _config: Config,
-) -> cordis_core::BoxFuture<cordis_core::Result<()>> {
+fn noop(_ctx: corin_core::Ctx, _config: Config) -> corin_core::BoxFuture<corin_core::Result<()>> {
     Box::pin(async { Ok(()) })
 }
 
@@ -34,7 +31,7 @@ async fn version_mismatch_reports_related_provider_key() {
     let app = App::new();
     let provider = app
         .plugin(
-            plugin_fn("tools-v1", Inject::default(), |ctx: cordis_core::Ctx, _| {
+            plugin_fn("tools-v1", Inject::default(), |ctx: corin_core::Ctx, _| {
                 Box::pin(async move {
                     ctx.provide("tools@1", Dyn::new(1u32))?;
                     Ok(())
@@ -73,7 +70,7 @@ async fn unready_provider_is_distinguished_from_missing() {
             plugin_fn(
                 "slow-tools",
                 Inject::default(),
-                move |ctx: cordis_core::Ctx, _| {
+                move |ctx: corin_core::Ctx, _| {
                     let check = check.clone();
                     Box::pin(async move {
                         ctx.provide_checked("slow@1", Dyn::new(1u32), check)?;
@@ -111,7 +108,7 @@ async fn active_fiber_has_no_pending_injects() {
             plugin_fn(
                 "ready-provider",
                 Inject::default(),
-                |ctx: cordis_core::Ctx, _| {
+                |ctx: corin_core::Ctx, _| {
                     Box::pin(async move {
                         ctx.provide("provided", Dyn::new(1u32))?;
                         Ok(())
@@ -143,7 +140,7 @@ async fn provider_in_another_realm_is_reported_as_realm_mismatch() {
         plugin_fn(
             "realm-tools",
             Inject::default(),
-            |ctx: cordis_core::Ctx, _| {
+            |ctx: corin_core::Ctx, _| {
                 Box::pin(async move {
                     ctx.provide("tools@1", Dyn::new(1u32))?;
                     Ok(())
@@ -182,7 +179,7 @@ async fn provider_that_has_not_applied_is_missing_not_not_ready() {
         plugin_fn(
             "not-applied",
             Inject::default(),
-            |ctx: cordis_core::Ctx, _| {
+            |ctx: corin_core::Ctx, _| {
                 Box::pin(async move {
                     ctx.provide("late-api", Dyn::new(1u32))?;
                     Ok(())

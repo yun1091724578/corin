@@ -360,7 +360,7 @@ mod tests {
 
     fn fixture(tag: &str) -> PathBuf {
         let root =
-            std::env::temp_dir().join(format!("cordis-contract-{tag}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("corin-contract-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(
@@ -569,7 +569,7 @@ async fn async_test() {}
     #[test]
     fn r3_p2_rejects_ignore_with_reason_string() {
         let root =
-            std::env::temp_dir().join(format!("cordis-contract-ignore-eq-{}", std::process::id()));
+            std::env::temp_dir().join(format!("corin-contract-ignore-eq-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(

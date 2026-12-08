@@ -1,18 +1,18 @@
-//! Generic NDJSON wire protocol for out-of-process Cordis T3 workers.
+//! Generic NDJSON wire protocol for out-of-process Corin T3 workers.
 //!
 //! Intentionally decoupled from any service-specific request/response types or naming so this
 //! module (alongside `os_job.rs`, `blocking.rs`, `transport.rs`, and `supervisor.rs`) can be
-//! extracted verbatim into a standalone `rust-cordis-process` crate depending only on
-//! `rust-cordis-core`.
+//! extracted verbatim into a standalone `corin-process` crate depending only on
+//! `corin-core`.
 
 #[cfg(feature = "host")]
-use cordis_core::{CallerIdentity, ErrorPayload};
+use corin_core::{CallerIdentity, ErrorPayload};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{self, BufRead, Read};
 use std::path::Path;
 
-pub const DEFAULT_WIRE_PROTOCOL_VERSION: &str = "cordis-process/1";
+pub const DEFAULT_WIRE_PROTOCOL_VERSION: &str = "corin-process/1";
 pub const CAPABILITY_STREAM: &str = "stream";
 pub const DEFAULT_MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_ALLOWED_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -35,7 +35,7 @@ impl Default for WireErrorCodes {
     }
 }
 
-/// Serializable mirror of `cordis_core::CallerIdentity` carried explicitly across the T3 process
+/// Serializable mirror of `corin_core::CallerIdentity` carried explicitly across the T3 process
 /// boundary in wire envelopes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireCallerIdentity {
@@ -154,7 +154,7 @@ impl WireErrorPayload {
     }
 
     #[cfg(feature = "host")]
-    pub fn to_cordis_payload(&self) -> ErrorPayload {
+    pub fn to_corin_payload(&self) -> ErrorPayload {
         let non_empty = |s: &str| {
             if s.is_empty() {
                 "unknown".to_string()
@@ -174,22 +174,22 @@ impl WireErrorPayload {
     }
 
     #[cfg(feature = "host")]
-    pub fn to_cordis_error(&self) -> cordis_core::Error {
-        Box::new(self.to_cordis_payload())
+    pub fn to_corin_error(&self) -> corin_core::Error {
+        Box::new(self.to_corin_payload())
     }
 }
 
 #[cfg(feature = "host")]
 impl From<&WireErrorPayload> for ErrorPayload {
     fn from(value: &WireErrorPayload) -> Self {
-        value.to_cordis_payload()
+        value.to_corin_payload()
     }
 }
 
 #[cfg(feature = "host")]
 impl From<WireErrorPayload> for ErrorPayload {
     fn from(value: WireErrorPayload) -> Self {
-        value.to_cordis_payload()
+        value.to_corin_payload()
     }
 }
 
@@ -586,7 +586,7 @@ mod tests {
     #[test]
     fn sha256_file_matches_nist_abc_vector() {
         let tmp =
-            std::env::temp_dir().join(format!("cordis_wire_sha256_{}.tmp", std::process::id()));
+            std::env::temp_dir().join(format!("corin_wire_sha256_{}.tmp", std::process::id()));
         std::fs::write(&tmp, b"abc").unwrap();
         let hex = sha256_file_hex(&tmp).unwrap();
         let _ = std::fs::remove_file(&tmp);

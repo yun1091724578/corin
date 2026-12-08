@@ -6,5 +6,5 @@
 # proxy = "http://127.0.0.1:7897"
 
 # [build]
-# target-dir = "C:/cordis-rs-target"
+# target-dir = "C:/corin-target"
 # rustflags = ["-C", "prefer-dynamic=no"]

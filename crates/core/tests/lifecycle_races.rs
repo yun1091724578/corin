@@ -3,7 +3,7 @@
 //! 四条测试对应四类真实竞态：提供者资源关闭过早、effect 登记与卸载交错、
 //! dispose Future 被丢弃导致恢复栈丢失、重复 dispose 提前返回。
 
-use cordis_core::{plugin_fn, App, Config, Ctx, Disposable, Dyn, FiberState, Inject, Level};
+use corin_core::{plugin_fn, App, Config, Ctx, Disposable, Dyn, FiberState, Inject, Level};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -29,7 +29,7 @@ async fn try_plugin_on_disposed_context_returns_error() {
     );
 }
 
-fn noop_plugin() -> Arc<dyn cordis_core::Plugin> {
+fn noop_plugin() -> Arc<dyn corin_core::Plugin> {
     plugin_fn("race-fiber", Inject::default(), |_ctx: Ctx, _cfg| {
         Box::pin(async { Ok(()) })
     })

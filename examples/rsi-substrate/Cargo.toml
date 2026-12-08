@@ -35,8 +35,8 @@ name = "t3-worker-v3"
 path = "src/bin/t3_worker_v3.rs"
 
 [dependencies]
-cordis-core = { workspace = true }
-cordis-process = { workspace = true }
+corin-core = { workspace = true }
+corin-process = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread"] }

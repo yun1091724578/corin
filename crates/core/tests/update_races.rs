@@ -1,10 +1,10 @@
 //! 并发 `update_with` 的收敛规格。
 //!
-//! 上游参照：cordiverse/cordis#194 与 PR #202。核心断言只有一条：
+//! 上游参照：cordiverse/corin#194 与 PR #202。核心断言只有一条：
 //! 旧 update 的 handler 不能把新 update 已提交的状态覆盖回去。旧 handler 可以在
 //! 新 update 期间继续跑（inertia），但所有 chain 静默后必须对**最新**配置 replay。
 
-use cordis_core::{App, Call, Config, Ctx, Dyn, Inject, Plugin, UpdateOutcome};
+use corin_core::{App, Call, Config, Ctx, Dyn, Inject, Plugin, UpdateOutcome};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::Notify;
@@ -29,9 +29,9 @@ fn gated_plugin(
     release: Arc<Notify>,
     veto_value: Option<i64>,
 ) -> Arc<dyn Plugin> {
-    Arc::new(cordis_core::FnPlugin {
+    Arc::new(corin_core::FnPlugin {
         name: "update-race",
-        key: cordis_core::unique_key("update-race"),
+        key: corin_core::unique_key("update-race"),
         inject: Inject::default(),
         validator: None,
         f: Arc::new(move |ctx: Ctx, config: Config| {
@@ -75,7 +75,7 @@ fn gated_plugin(
 }
 
 fn spawn_update(
-    fiber: &Arc<cordis_core::Fiber>,
+    fiber: &Arc<corin_core::Fiber>,
     value: i64,
 ) -> tokio::task::JoinHandle<UpdateOutcome> {
     let fiber = fiber.clone();

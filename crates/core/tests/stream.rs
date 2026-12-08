@@ -13,7 +13,7 @@
 //! - **close 不丢缓冲**（排空后给 `Ok(None)`），**fail 立刻给 `Err`**（缓冲丢弃）；
 //! - **消费者离场** ⇒ 提供者的下一次推送拿到 `Gone`，等待中的 credit 回调也被驳回。
 
-use cordis_core::{
+use corin_core::{
     plugin_fn, App, BoxFuture, Config, Ctx, ExternService, Inject, PushOutcome, Result,
     StreamObserver, StreamOutcome, StreamSink, STREAM_WINDOW,
 };
@@ -335,7 +335,7 @@ impl ExternService for ValueProvider {
 
     fn call(
         &self,
-        _call_ctx: cordis_core::CallContext,
+        _call_ctx: corin_core::CallContext,
         method: String,
         _args: Config,
     ) -> BoxFuture<Result<Config>> {
@@ -366,7 +366,7 @@ impl ExternService for ChunkProvider {
 
     fn call(
         &self,
-        _call_ctx: cordis_core::CallContext,
+        _call_ctx: corin_core::CallContext,
         _method: String,
         _args: Config,
     ) -> BoxFuture<Result<Config>> {
@@ -375,7 +375,7 @@ impl ExternService for ChunkProvider {
 
     fn call_stream(
         &self,
-        _call_ctx: cordis_core::CallContext,
+        _call_ctx: corin_core::CallContext,
         _method: String,
         _args: Config,
         sink: StreamSink,
@@ -392,7 +392,7 @@ impl ExternService for ChunkProvider {
     }
 }
 
-fn provider(name: &'static str, service: Arc<dyn ExternService>) -> Arc<dyn cordis_core::Plugin> {
+fn provider(name: &'static str, service: Arc<dyn ExternService>) -> Arc<dyn corin_core::Plugin> {
     plugin_fn(name, Inject::default(), move |ctx: Ctx, _config: Config| {
         let service = service.clone();
         Box::pin(async move {
@@ -406,7 +406,7 @@ async fn app_with(name: &'static str, service: Arc<dyn ExternService>) -> App {
     let app = App::new();
     let fiber = app.root.plugin(provider(name, service), Config::Null);
     fiber.settle().await;
-    assert_eq!(fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(fiber.state(), corin_core::FiberState::Active);
     app
 }
 
@@ -467,7 +467,7 @@ impl ExternService for SlowProvider {
 
     fn call(
         &self,
-        _call_ctx: cordis_core::CallContext,
+        _call_ctx: corin_core::CallContext,
         _method: String,
         _args: Config,
     ) -> BoxFuture<Result<Config>> {
@@ -476,7 +476,7 @@ impl ExternService for SlowProvider {
 
     fn call_stream(
         &self,
-        _call_ctx: cordis_core::CallContext,
+        _call_ctx: corin_core::CallContext,
         _method: String,
         _args: Config,
         sink: StreamSink,
@@ -599,7 +599,7 @@ impl ExternService for CancelRaceProvider {
 
     fn call(
         &self,
-        _call_ctx: cordis_core::CallContext,
+        _call_ctx: corin_core::CallContext,
         _method: String,
         _args: Config,
     ) -> BoxFuture<Result<Config>> {
@@ -608,7 +608,7 @@ impl ExternService for CancelRaceProvider {
 
     fn call_stream(
         &self,
-        _call_ctx: cordis_core::CallContext,
+        _call_ctx: corin_core::CallContext,
         _method: String,
         _args: Config,
         sink: StreamSink,
@@ -808,7 +808,7 @@ async fn call_iface_stream_async_failure_preserves_concrete_error_type() {
         }
         fn call(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             _method: String,
             _args: Config,
         ) -> BoxFuture<Result<Config>> {
@@ -816,7 +816,7 @@ async fn call_iface_stream_async_failure_preserves_concrete_error_type() {
         }
         fn call_stream(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             _method: String,
             _args: Config,
             _sink: StreamSink,
@@ -826,7 +826,7 @@ async fn call_iface_stream_async_failure_preserves_concrete_error_type() {
                 Err(Box::new(StructuredStreamErr {
                     code: "E_ASYNC_FAIL",
                     message: "failed after pending",
-                }) as cordis_core::Error)
+                }) as corin_core::Error)
             })
         }
     }
@@ -889,7 +889,7 @@ async fn fail_after_drain_delivers_buffered_chunks_then_typed_error_and_reports_
 
 #[tokio::test]
 async fn custom_stream_window_and_async_stream_precheck_and_t1_tracing() {
-    use cordis_core::{
+    use corin_core::{
         current_correlation_id, scope_correlation, Outcome, StreamError, StreamErrorKind,
         TraceRecord, TraceSink,
     };
@@ -922,7 +922,7 @@ async fn custom_stream_window_and_async_stream_precheck_and_t1_tracing() {
         }
         fn call(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             _method: String,
             _args: Config,
         ) -> BoxFuture<Result<Config>> {
@@ -935,7 +935,7 @@ async fn custom_stream_window_and_async_stream_precheck_and_t1_tracing() {
         }
         fn call_stream(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             _method: String,
             _args: Config,
             sink: StreamSink,
@@ -1082,14 +1082,14 @@ async fn custom_stream_window_and_async_stream_precheck_and_t1_tracing() {
         .downcast_ref::<StreamError>()
         .expect("kernel stream cancel must carry structured StreamError");
     assert_eq!(se.kind, StreamErrorKind::Cancelled);
-    assert_eq!(se.code(), "cordis.stream.cancelled");
+    assert_eq!(se.code(), "corin.stream.cancelled");
 
     app.close().await;
 }
 
 #[tokio::test]
 async fn c_strm_1_2_3_clean_close_trace_no_sleep_payload_no_double_box_and_panic_classification() {
-    use cordis_core::{ErrorPayload, Outcome, TraceRecord, TraceSink};
+    use corin_core::{ErrorPayload, Outcome, TraceRecord, TraceSink};
 
     struct Collector(Arc<Mutex<Vec<TraceRecord>>>);
     impl TraceSink for Collector {
@@ -1118,7 +1118,7 @@ async fn c_strm_1_2_3_clean_close_trace_no_sleep_payload_no_double_box_and_panic
         }
         fn call(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             _method: String,
             _args: Config,
         ) -> BoxFuture<Result<Config>> {
@@ -1126,7 +1126,7 @@ async fn c_strm_1_2_3_clean_close_trace_no_sleep_payload_no_double_box_and_panic
         }
         fn call_stream(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             method: String,
             _args: Config,
             sink: StreamSink,

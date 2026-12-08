@@ -1,4 +1,4 @@
-//! `#[cordis::events]`（M6，G12）：typed 事件面。
+//! `#[corin::events]`（M6，G12）：typed 事件面。
 //!
 //! # 两条硬约束
 //! 1. **事件名逐字**：`#[event("tools/before-invoke")]` 产出的就是
@@ -15,7 +15,7 @@ use syn::{
 use crate::attr;
 
 pub fn events(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    attr::expect_empty(args, "cordis::events")?;
+    attr::expect_empty(args, "corin::events")?;
     let item: ItemEnum = syn::parse2(item)?;
     if !item.generics.params.is_empty() || item.generics.where_clause.is_some() {
         return Err(Error::new_spanned(
@@ -240,7 +240,7 @@ fn dispatch_helper(
     let dispatch_fn = mode.dispatch_fn();
     let doc = format!("派发 `{event}`（{}）。", mode.doc());
     let returns = if mode.returns_ret() {
-        quote!(::cordis::core::Ret)
+        quote!(::corin::core::Ret)
     } else {
         quote!(())
     };
@@ -252,7 +252,7 @@ fn dispatch_helper(
         quote!(::std::boxed::Box::pin(async {}))
     };
     let tail = if mode == Mode::Waterfall {
-        quote!(tail: ::core::option::Option<::cordis::core::BoxFuture<::cordis::core::Ret>>,)
+        quote!(tail: ::core::option::Option<::corin::core::BoxFuture<::corin::core::Ret>>,)
     } else {
         quote!()
     };
@@ -264,11 +264,11 @@ fn dispatch_helper(
     quote! {
         #[doc = #doc]
         pub fn #ident(
-            ctx: &::cordis::core::Ctx,
+            ctx: &::corin::core::Ctx,
             payload: #payload,
             #tail
-        ) -> ::cordis::core::BoxFuture<#returns> {
-            match ::cordis::typed::events::args_or_log(ctx, Self::#event_const, &payload) {
+        ) -> ::corin::core::BoxFuture<#returns> {
+            match ::corin::typed::events::args_or_log(ctx, Self::#event_const, &payload) {
                 ::core::option::Option::Some(args) => ctx.#dispatch_fn(Self::#event_const, #tail_arg),
                 ::core::option::Option::None => #empty,
             }
@@ -280,26 +280,26 @@ fn listener_helper(ident: &Ident, event_const: &Ident, payload: &Type, mode: Mod
     let event = mode.doc();
     let handler_bound = match mode {
         Mode::Emit => quote! {
-            F: ::core::ops::Fn(#payload) -> ::cordis::core::BoxFuture<
-                ::core::result::Result<(), ::cordis::core::Error>
+            F: ::core::ops::Fn(#payload) -> ::corin::core::BoxFuture<
+                ::core::result::Result<(), ::corin::core::Error>
             > + ::core::marker::Send + ::core::marker::Sync + 'static
         },
         Mode::Waterfall => quote! {
             F: ::core::ops::Fn(
                 #payload,
-                ::cordis::typed::events::TypedNext<#payload>,
-            ) -> ::cordis::core::BoxFuture<
-                ::core::result::Result<::core::option::Option<#payload>, ::cordis::core::Error>
+                ::corin::typed::events::TypedNext<#payload>,
+            ) -> ::corin::core::BoxFuture<
+                ::core::result::Result<::core::option::Option<#payload>, ::corin::core::Error>
             > + ::core::marker::Send + ::core::marker::Sync + 'static
         },
         _ => quote! {
-            F: ::core::ops::Fn(#payload) -> ::cordis::core::BoxFuture<
-                ::core::result::Result<::core::option::Option<#payload>, ::cordis::core::Error>
+            F: ::core::ops::Fn(#payload) -> ::corin::core::BoxFuture<
+                ::core::result::Result<::core::option::Option<#payload>, ::corin::core::Error>
             > + ::core::marker::Send + ::core::marker::Sync + 'static
         },
     };
     let handler_call = if mode == Mode::Waterfall {
-        quote!(handler(payload, ::cordis::typed::events::TypedNext::new(call.next, Self::#event_const)))
+        quote!(handler(payload, ::corin::typed::events::TypedNext::new(call.next, Self::#event_const)))
     } else {
         quote!(handler(payload))
     };
@@ -307,7 +307,7 @@ fn listener_helper(ident: &Ident, event_const: &Ident, payload: &Type, mode: Mod
         // `emit`：监听器的返回值本来就被丢弃，所以只看成功/失败（失败记日志，不炸宿主）。
         Mode::Emit => quote! {
             if let ::core::result::Result::Err(err) = fut.await {
-                log_ctx.log(::cordis::core::Level::Error, &err.to_string());
+                log_ctx.log(::corin::core::Level::Error, &err.to_string());
             }
             ::core::option::Option::None
         },
@@ -315,17 +315,17 @@ fn listener_helper(ident: &Ident, event_const: &Ident, payload: &Type, mode: Mod
         _ => quote! {
             match fut.await {
                 ::core::result::Result::Ok(::core::option::Option::Some(payload)) => {
-                    match ::cordis::typed::events::encode_payload(Self::#event_const, &payload) {
+                    match ::corin::typed::events::encode_payload(Self::#event_const, &payload) {
                         ::core::result::Result::Ok(encoded) => ::core::option::Option::Some(encoded),
                         ::core::result::Result::Err(err) => {
-                            log_ctx.log(::cordis::core::Level::Error, &err.to_string());
+                            log_ctx.log(::corin::core::Level::Error, &err.to_string());
                             ::core::option::Option::None
                         }
                     }
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => ::core::option::Option::None,
                 ::core::result::Result::Err(err) => {
-                    log_ctx.log(::cordis::core::Level::Error, &err.to_string());
+                    log_ctx.log(::corin::core::Level::Error, &err.to_string());
                     ::core::option::Option::None
                 }
             }
@@ -337,19 +337,19 @@ fn listener_helper(ident: &Ident, event_const: &Ident, payload: &Type, mode: Mod
     );
     quote! {
         #[doc = #doc]
-        pub fn #ident<F>(ctx: &::cordis::core::Ctx, handler: F) -> ::cordis::core::Disposable
+        pub fn #ident<F>(ctx: &::corin::core::Ctx, handler: F) -> ::corin::core::Disposable
         where
             #handler_bound
         {
-            ctx.on(Self::#event_const, move |call: ::cordis::core::Call| {
+            ctx.on(Self::#event_const, move |call: ::corin::core::Call| {
                 let log_ctx = call.ctx.clone();
-                let payload = match ::cordis::typed::events::decode_payload::<#payload>(
+                let payload = match ::corin::typed::events::decode_payload::<#payload>(
                     &call.args,
                     Self::#event_const,
                 ) {
                     ::core::result::Result::Ok(payload) => payload,
                     ::core::result::Result::Err(err) => {
-                        log_ctx.log(::cordis::core::Level::Error, &err.to_string());
+                        log_ctx.log(::corin::core::Level::Error, &err.to_string());
                         return ::std::boxed::Box::pin(async { ::core::option::Option::None });
                     }
                 };

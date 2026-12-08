@@ -1,8 +1,8 @@
-use cordis_core::{
+use corin_core::{
     to_error_payload, App, BoxFuture, CallInterceptor, CallInvocation, CallOptions,
     CallOutcomeDetail, CancelToken, Config, InterceptDecision, Outcome, TraceRecord, TraceSink,
 };
-use cordis_process::{default_safe_env_allowlist, ProcessPlugin, ProcessServiceConfig, WorkerSpec};
+use corin_process::{default_safe_env_allowlist, ProcessPlugin, ProcessServiceConfig, WorkerSpec};
 use modular_service_host::carrier_equiv_contract::{
     EquivContractClient, EquivContractService, EquivImpl,
 };
@@ -34,7 +34,7 @@ impl CallInterceptor for RecordingInterceptor {
         call: CallInvocation,
         args: Config,
         _cancel: CancelToken,
-    ) -> BoxFuture<std::result::Result<InterceptDecision, cordis_core::ErrorPayload>> {
+    ) -> BoxFuture<std::result::Result<InterceptDecision, corin_core::ErrorPayload>> {
         let before = self.before.clone();
         Box::pin(async move {
             before

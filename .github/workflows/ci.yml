@@ -75,10 +75,10 @@ jobs:
       - name: Package publishable crates
         shell: bash
         run: |
-          cargo package -p rust-cordis-core -p rust-cordis-macros --no-verify --locked
-          cargo package -p rust-cordis-process -p rust-cordis-sdk --no-verify --locked \
-            --config 'patch.crates-io.rust-cordis-core.path="crates/core"' \
-            --config 'patch.crates-io.rust-cordis-macros.path="crates/macros"'
+          cargo package -p corin-core -p corin-macros --no-verify --locked
+          cargo package -p corin-process -p corin --no-verify --locked \
+            --config 'patch.crates-io.corin-core.path="crates/core"' \
+            --config 'patch.crates-io.corin-macros.path="crates/macros"'
 
   semver:
     runs-on: ubuntu-latest
@@ -99,7 +99,7 @@ jobs:
       - name: Check SemVer compatibility against crates.io baseline
         run: >
           cargo semver-checks check-release
-          --package rust-cordis-core
-          --package rust-cordis-process
-          --package rust-cordis-sdk
+          --package corin-core
+          --package corin-process
+          --package corin
           --all-features

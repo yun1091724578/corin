@@ -1,6 +1,6 @@
 //! 行级 optional inject：不阻塞装载，但声明了访问意图。
 
-use cordis_core::{plugin_fn, App, Config, Ctx, Dyn, Inject, Plugin};
+use corin_core::{plugin_fn, App, Config, Ctx, Dyn, Inject, Plugin};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -178,7 +178,7 @@ async fn optional_inject_respects_check_predicate_and_parent_bubbling() {
 
 #[tokio::test]
 async fn optional_consumer_in_flight_call_drains_before_provider_disposer_and_notifies() {
-    use cordis_core::{BoxFuture, CallContext, ExternService};
+    use corin_core::{BoxFuture, CallContext, ExternService};
 
     struct SlowSvc {
         entered: Arc<tokio::sync::Notify>,
@@ -203,7 +203,7 @@ async fn optional_consumer_in_flight_call_drains_before_provider_disposer_and_no
             _ctx: CallContext,
             _m: String,
             _a: Config,
-        ) -> BoxFuture<cordis_core::Result<Config>> {
+        ) -> BoxFuture<corin_core::Result<Config>> {
             let entered = self.entered.clone();
             let release = self.release.clone();
             let in_flight = self.in_flight.clone();
@@ -232,7 +232,7 @@ async fn optional_consumer_in_flight_call_drains_before_provider_disposer_and_no
                 seen_c.fetch_add(1, Ordering::SeqCst);
             }
             None
-        }) as BoxFuture<cordis_core::Ret>
+        }) as BoxFuture<corin_core::Ret>
     });
 
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -253,7 +253,7 @@ async fn optional_consumer_in_flight_call_drains_before_provider_disposer_and_no
         Box::pin(async move {
             let in_flight_d = in_flight_c.clone();
             ctx.effect(move |_| {
-                cordis_core::Disposable::new(move || {
+                corin_core::Disposable::new(move || {
                     Box::pin(async move {
                         disposer_saw_c.store(in_flight_d.load(Ordering::SeqCst), Ordering::SeqCst);
                     })
@@ -315,7 +315,7 @@ async fn optional_consumer_in_flight_call_drains_before_provider_disposer_and_no
 
 #[tokio::test]
 async fn optional_consumer_default_untraced_service_still_drains_in_flight_call() {
-    use cordis_core::{BoxFuture, CallContext, ExternService};
+    use corin_core::{BoxFuture, CallContext, ExternService};
 
     // Intentionally does NOT override `trace_native_calls()`, keeping default `false`.
     struct UntracedSlowSvc {
@@ -338,7 +338,7 @@ async fn optional_consumer_default_untraced_service_still_drains_in_flight_call(
             _ctx: CallContext,
             _m: String,
             _a: Config,
-        ) -> BoxFuture<cordis_core::Result<Config>> {
+        ) -> BoxFuture<corin_core::Result<Config>> {
             let entered = self.entered.clone();
             let release = self.release.clone();
             let in_flight = self.in_flight.clone();
@@ -374,7 +374,7 @@ async fn optional_consumer_default_untraced_service_still_drains_in_flight_call(
             Box::pin(async move {
                 let in_flight_d = in_flight_c.clone();
                 ctx.effect(move |_| {
-                    cordis_core::Disposable::new(move || {
+                    corin_core::Disposable::new(move || {
                         Box::pin(async move {
                             disposer_saw_c
                                 .store(in_flight_d.load(Ordering::SeqCst), Ordering::SeqCst);
@@ -435,7 +435,7 @@ async fn optional_consumer_default_untraced_service_still_drains_in_flight_call(
 
 #[tokio::test]
 async fn self_spawning_untraced_stream_provider_drains_in_flight_before_dispose() {
-    use cordis_core::{BoxFuture, CallContext, ExternService, StreamSink};
+    use corin_core::{BoxFuture, CallContext, ExternService, StreamSink};
 
     // Hand-written ExternService (default `trace_native_calls() == false`) whose `call_stream`
     // spawns its own background task and returns `Ready(Ok(()))` before closing the sink.
@@ -459,7 +459,7 @@ async fn self_spawning_untraced_stream_provider_drains_in_flight_before_dispose(
             _ctx: CallContext,
             _m: String,
             _a: Config,
-        ) -> BoxFuture<cordis_core::Result<Config>> {
+        ) -> BoxFuture<corin_core::Result<Config>> {
             Box::pin(async { Ok(Config::Null) })
         }
         fn call_stream(
@@ -468,7 +468,7 @@ async fn self_spawning_untraced_stream_provider_drains_in_flight_before_dispose(
             _m: String,
             _a: Config,
             sink: StreamSink,
-        ) -> BoxFuture<cordis_core::Result<()>> {
+        ) -> BoxFuture<corin_core::Result<()>> {
             let entered = self.entered.clone();
             let release = self.release.clone();
             let in_flight = self.in_flight.clone();
@@ -506,7 +506,7 @@ async fn self_spawning_untraced_stream_provider_drains_in_flight_before_dispose(
             Box::pin(async move {
                 let in_flight_d = in_flight_c.clone();
                 ctx.effect(move |_| {
-                    cordis_core::Disposable::new(move || {
+                    corin_core::Disposable::new(move || {
                         Box::pin(async move {
                             disposer_saw_c
                                 .store(in_flight_d.load(Ordering::SeqCst), Ordering::SeqCst);
@@ -558,7 +558,7 @@ async fn self_spawning_untraced_stream_provider_drains_in_flight_before_dispose(
 
 #[tokio::test]
 async fn async_handoff_stream_provider_drains_in_flight_before_dispose() {
-    use cordis_core::{BoxFuture, CallContext, ExternService, StreamSink};
+    use corin_core::{BoxFuture, CallContext, ExternService, StreamSink};
 
     // Async `call_stream` that yields (`Poll::Pending`) during async setup before handing `sink`
     // off to a background task and returning `Ok(())` while the stream is still open.
@@ -582,7 +582,7 @@ async fn async_handoff_stream_provider_drains_in_flight_before_dispose() {
             _ctx: CallContext,
             _m: String,
             _a: Config,
-        ) -> BoxFuture<cordis_core::Result<Config>> {
+        ) -> BoxFuture<corin_core::Result<Config>> {
             Box::pin(async { Ok(Config::Null) })
         }
         fn call_stream(
@@ -591,7 +591,7 @@ async fn async_handoff_stream_provider_drains_in_flight_before_dispose() {
             _m: String,
             _a: Config,
             sink: StreamSink,
-        ) -> BoxFuture<cordis_core::Result<()>> {
+        ) -> BoxFuture<corin_core::Result<()>> {
             let entered = self.entered.clone();
             let release = self.release.clone();
             let in_flight = self.in_flight.clone();
@@ -633,7 +633,7 @@ async fn async_handoff_stream_provider_drains_in_flight_before_dispose() {
             Box::pin(async move {
                 let in_flight_d = in_flight_c.clone();
                 ctx.effect(move |_| {
-                    cordis_core::Disposable::new(move || {
+                    corin_core::Disposable::new(move || {
                         Box::pin(async move {
                             disposer_saw_c
                                 .store(in_flight_d.load(Ordering::SeqCst), Ordering::SeqCst);
@@ -688,7 +688,7 @@ async fn async_handoff_stream_provider_drains_in_flight_before_dispose() {
 
 #[tokio::test]
 async fn implicit_eof_releases_handoff_in_flight_guard_while_stream_retained() {
-    use cordis_core::{
+    use corin_core::{
         BoxFuture, CallContext, CallOptions, ExternService, Outcome, StreamSink, TraceRecord,
         TraceSink,
     };
@@ -727,7 +727,7 @@ async fn implicit_eof_releases_handoff_in_flight_guard_while_stream_retained() {
             _ctx: CallContext,
             _method: String,
             _args: Config,
-        ) -> BoxFuture<cordis_core::Result<Config>> {
+        ) -> BoxFuture<corin_core::Result<Config>> {
             Box::pin(async { Ok(Config::Null) })
         }
         fn call_stream(
@@ -736,7 +736,7 @@ async fn implicit_eof_releases_handoff_in_flight_guard_while_stream_retained() {
             _method: String,
             _args: Config,
             sink: StreamSink,
-        ) -> BoxFuture<cordis_core::Result<()>> {
+        ) -> BoxFuture<corin_core::Result<()>> {
             let release = self.release.clone();
             let in_flight = self.in_flight.clone();
             Box::pin(async move {
@@ -775,7 +775,7 @@ async fn implicit_eof_releases_handoff_in_flight_guard_while_stream_retained() {
             Box::pin(async move {
                 let in_flight_d = in_flight_c.clone();
                 ctx.effect(move |_| {
-                    cordis_core::Disposable::new(move || {
+                    corin_core::Disposable::new(move || {
                         Box::pin(async move {
                             disposer_saw_c
                                 .store(in_flight_d.load(Ordering::SeqCst), Ordering::SeqCst);

@@ -8,8 +8,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use cordis::core::{App, Config, Ctx, FiberState, Inject};
-use cordis::{service, service_impl};
+use corin::core::{App, Config, Ctx, FiberState, Inject};
+use corin::{service, service_impl};
 
 #[service(name = "tools", version = 1)]
 pub trait ToolsV1 {
@@ -50,13 +50,13 @@ async fn key_namespacing_prevents_collision_between_two_tools_at_v1() {
 
     let app = App::new();
     // 两个提供者各注册一个 major：键不同 ⇒ 都能装上（这正是命名空间要买的东西）。
-    let v1 = cordis::core::plugin_fn("tools-v1", Inject::default(), |ctx: Ctx, _cfg| {
+    let v1 = corin::core::plugin_fn("tools-v1", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ToolsV1Service::provide(&ctx, Arc::new(ToolsV1Impl))?;
             Ok(())
         })
     });
-    let v2 = cordis::core::plugin_fn("tools-v2", Inject::default(), |ctx: Ctx, _cfg| {
+    let v2 = corin::core::plugin_fn("tools-v2", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ToolsV2Service::provide(&ctx, Arc::new(ToolsV2Impl))?;
             Ok(())
@@ -68,7 +68,7 @@ async fn key_namespacing_prevents_collision_between_two_tools_at_v1() {
     assert_eq!(v2_fiber.state(), FiberState::Active);
 
     // 消费者声明 `tools@2`：拿到的必须是 v2 的实现；`tools@1` 它没声明 ⇒ 看不见。
-    let consumer = cordis::core::plugin_fn(
+    let consumer = corin::core::plugin_fn(
         "tools-consumer",
         Inject::of(&["tools@2"]),
         |ctx: Ctx, _cfg| {
@@ -77,7 +77,7 @@ async fn key_namespacing_prevents_collision_between_two_tools_at_v1() {
                 let answer = v2
                     .invoke("search".into())
                     .await
-                    .map_err(|err| -> cordis::core::Error { err.into() })?;
+                    .map_err(|err| -> corin::core::Error { err.into() })?;
                 let unseen = match ToolsV1Service::local_direct(&ctx) {
                     Ok(_) => "Ok(读到了没声明的版本)".to_string(),
                     Err(err) => err.to_string(),
@@ -96,7 +96,7 @@ async fn key_namespacing_prevents_collision_between_two_tools_at_v1() {
     );
 
     // 版本不匹配 = 停在 Pending（不是静默拿到别的版本）。
-    let pending = cordis::core::plugin_fn(
+    let pending = corin::core::plugin_fn(
         "tools-pending",
         Inject::of(&["tools@3"]),
         |ctx: Ctx, _cfg| {
@@ -115,7 +115,7 @@ async fn key_namespacing_prevents_collision_between_two_tools_at_v1() {
 
     // 同 key 二次注册：内核不变量（一个键一个实现域内唯一）照旧成立。
     let duplicate =
-        cordis::core::plugin_fn("tools-duplicate", Inject::default(), |ctx: Ctx, _cfg| {
+        corin::core::plugin_fn("tools-duplicate", Inject::default(), |ctx: Ctx, _cfg| {
             Box::pin(async move {
                 match ToolsV2Service::provide(&ctx, Arc::new(ToolsV2Impl)) {
                     Ok(_) => Err("tools@2 被注册了两次".into()),

@@ -4,7 +4,7 @@
 //! - typed 监听器与弱类型 JSON 监听器看到的是**同一份 JSON**；
 //! - `next` 接力传的也还是同一份 JSON。
 
-use cordis_core::{Args, BoxFuture, Config, Ctx, Dyn, Error, ExternValue, Level, Next, Ret};
+use corin_core::{Args, BoxFuture, Config, Ctx, Dyn, Error, ExternValue, Level, Next, Ret};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::marker::PhantomData;

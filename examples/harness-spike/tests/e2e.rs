@@ -3,7 +3,7 @@
 //! 五条断言各自钉一件事：
 //! 1. **作用域隔离**（M4）：两个 agent 的同名工具互不可见；子代理 `bind_scope_parent`
 //!    之后**继承**父这一支；成环被拒。
-//! 2. **typed 服务**（M6）：`#[cordis::service]` 的三个面（typed / JSON / 原生句柄）
+//! 2. **typed 服务**（M6）：`#[corin::service]` 的三个面（typed / JSON / 原生句柄）
 //!    打到同一份实现，键是 `<name>@<major>`。
 //! 3. **typed 事件**（M6）：名字**逐字**；坏载荷不打给 typed 监听器，只记一条可读错误。
 //! 4. **replay 适配器**（领域接缝）：读录制的 chunk 序列 ⇒ 同一份录制跑两次逐字段相同，
@@ -12,8 +12,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use cordis::core::{plugin_fn, App, Config, Ctx, Dyn, ExternValue, FiberState, Iface, Inject};
-use cordis::typed::events::decode_ret;
+use corin::core::{plugin_fn, App, Config, Ctx, Dyn, ExternValue, FiberState, Iface, Inject};
+use corin::typed::events::decode_ret;
 use harness_spike::{
     agent_scope, boot, call_tool, mount_agent, mount_tool, owner_chain, replay_llm, scripted_llm,
     Agent, AgentService, HarnessEvents, Llm, LlmService, Plan, ReplayLlm, SessionsService, Step,
@@ -103,7 +103,7 @@ async fn scope_isolation_hides_same_named_tools_between_agents() {
     assert!(err.contains("成环"), "{err}");
 }
 
-/// M11-2（**M6**）：三个服务都是 `#[cordis::service]` 产出的；typed 面与 JSON 面
+/// M11-2（**M6**）：三个服务都是 `#[corin::service]` 产出的；typed 面与 JSON 面
 /// （参数信封 `[a1…aN]`）打到**同一份实现**。
 #[tokio::test]
 async fn typed_services_are_callable_in_process_and_over_json() {
@@ -273,7 +273,7 @@ async fn replay_adapter_drives_the_loop_deterministically() {
         replay_llm(
             "replay",
             vec![
-                json!({ "tool": "search", "input": { "q": "cordis" } }),
+                json!({ "tool": "search", "input": { "q": "corin" } }),
                 json!({ "tool": "notes", "input": { "text": "记一笔" } }),
             ],
         ),
@@ -371,7 +371,7 @@ async fn replacing_the_llm_adapter_keeps_the_consumer_epoch() {
 
 #[tokio::test]
 async fn r2_p2_scoped_tool_shadows_global_tool_with_same_name() {
-    use cordis_core::{BoxFuture, CallContext, Config, ExternService, Result as CoreResult};
+    use corin_core::{BoxFuture, CallContext, Config, ExternService, Result as CoreResult};
 
     struct ConstTool(&'static str);
     impl ExternService for ConstTool {
@@ -478,7 +478,7 @@ async fn r3_p2_agent_scope_anchor_drops_and_tool_plugin_unregisters_on_dispose()
 
 #[tokio::test]
 async fn r3_p2_child_scope_tool_shadows_parent_and_global_across_hooks_and_catalog() {
-    use cordis_core::{BoxFuture, CallContext, Config, ExternService, Result as CoreResult};
+    use corin_core::{BoxFuture, CallContext, Config, ExternService, Result as CoreResult};
 
     struct TaggedIface(&'static str);
     impl ExternService for TaggedIface {
@@ -599,8 +599,8 @@ async fn r3_p2_child_scope_tool_shadows_parent_and_global_across_hooks_and_catal
 
 #[tokio::test]
 async fn r4_p1_tool_plugin_rolls_back_catalog_entry_on_concurrent_dispose() {
-    use cordis::core::Fiber;
-    use cordis::service_impl;
+    use corin::core::Fiber;
+    use corin::service_impl;
     use harness_spike::{tool_plugin, Tools};
     use std::collections::BTreeMap;
     use tokio::sync::Notify;

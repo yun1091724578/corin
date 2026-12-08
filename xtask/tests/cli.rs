@@ -108,7 +108,7 @@ fn docs_passes_on_the_real_contract() {
 
 #[test]
 fn docs_accepts_an_explicit_path_and_fails_on_a_bogus_reference() {
-    let dir = std::env::temp_dir().join(format!("cordis-xtask-cli-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("corin-xtask-cli-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let doc = dir.join("contract.md");
     std::fs::write(
@@ -165,7 +165,7 @@ fn inventory_passes_on_the_real_catalog() {
 
 #[test]
 fn inventory_fails_on_a_tampered_catalog() {
-    let dir = std::env::temp_dir().join(format!("cordis-xtask-inventory-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("corin-xtask-inventory-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let doc = dir.join("inventory.md");
     std::fs::write(&doc, "tampered\n").unwrap();
@@ -193,7 +193,7 @@ fn inventory_fails_on_a_tampered_catalog() {
 
 #[test]
 fn inventory_write_round_trips() {
-    let dir = std::env::temp_dir().join(format!("cordis-xtask-write-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("corin-xtask-write-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let doc = dir.join("inventory.md");
 
@@ -281,7 +281,7 @@ fn matrix_fails_on_a_missing_guarantee() {
         .parent()
         .expect("xtask 位于仓库根目录下")
         .to_path_buf();
-    let dir = std::env::temp_dir().join(format!("cordis-xtask-matrix-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("corin-xtask-matrix-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let support = dir.join("support.md");
     let platform = dir.join("platform.md");
@@ -340,7 +340,7 @@ fn soak_rejects_invalid_or_extra_arguments() {
         assert_eq!(output.status.code(), Some(2));
     }
     let output = Command::new(bin())
-        .env("CORDIS_SOAK_CYCLES", "many")
+        .env("CORIN_SOAK_CYCLES", "many")
         .arg("soak")
         .output()
         .expect("spawn xtask");
@@ -390,7 +390,7 @@ fn package_check_help_lists_the_new_command() {
     for needle in [
         "--keep",
         "--online",
-        "CORDIS_PACKAGE_CONSUMER_DIR",
+        "CORIN_PACKAGE_CONSUMER_DIR",
         "--reuse-dir",
     ] {
         assert!(stdout.contains(needle), "用法缺少 {needle}: {stdout}");
@@ -478,7 +478,7 @@ fn package_check_refuses_a_non_ascii_root() {
 fn package_check_refuses_to_wipe_a_foreign_directory() {
     // `--dir` 打错一个字符就是递归删除：非空且没有归属标记的目录必须拒绝清空。
     let dir = std::env::temp_dir().join(format!(
-        "cordis-package-check-foreign-{}",
+        "corin-package-check-foreign-{}",
         std::process::id()
     ));
     if !dir.to_string_lossy().is_ascii() {
@@ -513,7 +513,7 @@ fn package_check_refuses_to_wipe_a_foreign_directory() {
 fn package_check_rejects_a_dir_with_a_parent_component() {
     // `..` 在 canonicalize 之前无法判定落点，必须在拉起任何 cargo 之前就拒。
     let sneaky = std::env::temp_dir()
-        .join("cordis-package-check-sneaky")
+        .join("corin-package-check-sneaky")
         .join("..")
         .join("elsewhere");
     let output = Command::new(bin())
@@ -531,7 +531,7 @@ fn package_check_rejects_a_dir_with_a_parent_component() {
     assert!(stderr.contains("不能含 `..`"), "stderr={stderr}");
     assert!(
         !std::env::temp_dir()
-            .join("cordis-package-check-sneaky")
+            .join("corin-package-check-sneaky")
             .join("..")
             .join("elsewhere")
             .exists(),
@@ -590,7 +590,7 @@ fn package_check_refuses_a_case_variant_of_the_repo_path() {
 fn package_check_reuse_dir_requires_an_existing_marked_root() {
     // `--reuse-dir` 只复用带自己标记的目录：既不能凭空造，也不能指向别人的目录。
     let missing = std::env::temp_dir().join(format!(
-        "cordis-package-reuse-missing-{}",
+        "corin-package-reuse-missing-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&missing);
@@ -613,7 +613,7 @@ fn package_check_reuse_dir_requires_an_existing_marked_root() {
     assert!(!missing.exists(), "被拒绝的目录不该被创建");
 
     let foreign = std::env::temp_dir().join(format!(
-        "cordis-package-reuse-foreign-{}",
+        "corin-package-reuse-foreign-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&foreign);
@@ -637,7 +637,7 @@ fn package_check_reuse_dir_requires_an_existing_marked_root() {
     let _ = std::fs::remove_dir_all(&foreign);
 }
 
-/// 解包目录里 core 的策略源码文件（`unpacked/rust-cordis-core-<版本>/src/policy.rs`）。
+/// 解包目录里 core 的策略源码文件（`unpacked/corin-core-<版本>/src/policy.rs`）。
 fn unpacked_core_policy_source(root: &Path) -> PathBuf {
     let unpacked = root.join("unpacked");
     let dir = std::fs::read_dir(&unpacked)
@@ -648,19 +648,19 @@ fn unpacked_core_policy_source(root: &Path) -> PathBuf {
             path.is_dir()
                 && path
                     .file_name()
-                    .map(|name| name.to_string_lossy().starts_with("rust-cordis-core-"))
+                    .map(|name| name.to_string_lossy().starts_with("corin-core-"))
                     .unwrap_or(false)
         })
-        .unwrap_or_else(|| panic!("{} 里没有 rust-cordis-core 的解包目录", unpacked.display()));
+        .unwrap_or_else(|| panic!("{} 里没有 corin-core 的解包目录", unpacked.display()));
     dir.join("src").join("policy.rs")
 }
 
 #[test]
 #[ignore = "慢：需要先跑一次 package-check --keep；用 --ignored 手动执行"]
 fn reuse_dir_flags_a_broken_unpacked_artifact() {
-    let root = match std::env::var_os("CORDIS_PACKAGE_CONSUMER_DIR") {
+    let root = match std::env::var_os("CORIN_PACKAGE_CONSUMER_DIR") {
         Some(value) => PathBuf::from(value),
-        None => std::env::temp_dir().join("cordis-package-reuse"),
+        None => std::env::temp_dir().join("corin-package-reuse"),
     };
     if !root.to_string_lossy().is_ascii() {
         eprintln!(
@@ -763,8 +763,8 @@ fn docs_consistency_and_reference_index_pass() {
     let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
 
     assert!(
-        !readme.contains("dist/cordis-0.1.1-formal"),
-        "README.md 不应引用仓库中不存在的 dist/cordis-0.1.1-formal 路径"
+        !readme.contains("dist/corin-0.1.1-formal"),
+        "README.md 不应引用仓库中不存在的 dist/corin-0.1.1-formal 路径"
     );
     assert!(
         !readme.contains("第三方组件（受审计）"),

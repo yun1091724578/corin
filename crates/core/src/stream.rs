@@ -73,10 +73,10 @@ impl StreamError {
     /// 稳定的机器可读错误码。
     pub fn code(&self) -> &'static str {
         match self.kind {
-            StreamErrorKind::Cancelled => "cordis.stream.cancelled",
-            StreamErrorKind::TaskAborted => "cordis.stream.task_aborted",
-            StreamErrorKind::LifecycleUnavailable => "cordis.stream.lifecycle_unavailable",
-            StreamErrorKind::ClosedBeforeDelivery => "cordis.stream.closed_before_delivery",
+            StreamErrorKind::Cancelled => "corin.stream.cancelled",
+            StreamErrorKind::TaskAborted => "corin.stream.task_aborted",
+            StreamErrorKind::LifecycleUnavailable => "corin.stream.lifecycle_unavailable",
+            StreamErrorKind::ClosedBeforeDelivery => "corin.stream.closed_before_delivery",
         }
     }
 

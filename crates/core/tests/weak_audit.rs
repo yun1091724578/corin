@@ -14,7 +14,7 @@
 
 use std::sync::Weak;
 
-use cordis_core::{
+use corin_core::{
     plugin_fn, App, Call, Config, Context, Ctx, Disposable, Dyn, FiberState, Inject, Ret,
 };
 
@@ -32,7 +32,7 @@ async fn ctx_is_not_leaked_after_fiber_dispose() {
             let mine = scoped.downgrade();
             scoped.on("probe/ping", move |_call: Call| {
                 let _mine = mine.clone(); // 闭包**故意**持有派生 ctx 的弱引用
-                Box::pin(async { None::<Dyn> }) as cordis_core::BoxFuture<Ret>
+                Box::pin(async { None::<Dyn> }) as corin_core::BoxFuture<Ret>
             });
             let _ = SCOPED.set(scoped.downgrade());
             Ok(())
@@ -231,7 +231,7 @@ fn dropping_an_app_with_a_root_listener_releases_the_store() {
     {
         let app = App::new();
         let _listener = app.root.on("root/listen", |_call: Call| {
-            Box::pin(async { None::<Dyn> }) as cordis_core::BoxFuture<Ret>
+            Box::pin(async { None::<Dyn> }) as corin_core::BoxFuture<Ret>
         });
         weak_store = std::sync::Arc::downgrade(&app.store);
     }
@@ -244,14 +244,14 @@ fn dropping_an_app_with_a_root_listener_releases_the_store() {
 #[tokio::test]
 async fn dropping_app_with_mounted_plugin_cancels_tasks_and_releases_store() {
     let weak_store;
-    let task_cancel = std::sync::Arc::new(std::sync::Mutex::new(None::<cordis_core::CancelToken>));
+    let task_cancel = std::sync::Arc::new(std::sync::Mutex::new(None::<corin_core::CancelToken>));
     let task_cancel_w = task_cancel.clone();
     {
         let app = App::new();
         weak_store = std::sync::Arc::downgrade(&app.store);
-        let plugin = cordis_core::plugin_fn(
+        let plugin = corin_core::plugin_fn(
             "mounted-leaker",
-            cordis_core::Inject::default(),
+            corin_core::Inject::default(),
             move |ctx: Ctx, _cfg| {
                 let task_cancel_w = task_cancel_w.clone();
                 Box::pin(async move {
@@ -261,12 +261,12 @@ async fn dropping_app_with_mounted_plugin_cancels_tasks_and_releases_store() {
                         })
                         .expect("spawn_scoped");
                     *task_cancel_w.lock().unwrap() = Some(tok);
-                    ctx.effect(|_| cordis_core::Disposable::sync(|| {}));
+                    ctx.effect(|_| corin_core::Disposable::sync(|| {}));
                     Ok(())
                 })
             },
         );
-        app.plugin(plugin, cordis_core::Config::Null).await.unwrap();
+        app.plugin(plugin, corin_core::Config::Null).await.unwrap();
     }
     let tok = task_cancel.lock().unwrap().take().expect("token recorded");
     assert!(
@@ -283,7 +283,7 @@ async fn dropping_app_with_mounted_plugin_cancels_tasks_and_releases_store() {
 #[tokio::test]
 #[ignore = "nightly soak: run via `cargo xtask soak [cycles]`"]
 async fn repeated_core_soak_cycles_leave_no_residue() {
-    let cycles: u64 = std::env::var("CORDIS_SOAK_CYCLES")
+    let cycles: u64 = std::env::var("CORIN_SOAK_CYCLES")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|&n| n > 0)
@@ -305,7 +305,7 @@ async fn repeated_core_soak_cycles_leave_no_residue() {
         let fiber = app.plugin(plugin, Config::Null).await.expect("mount soak");
         assert_eq!(fiber.state(), FiberState::Active);
         let report = app.close_with_report(None).await;
-        assert_eq!(report.status, cordis_core::CloseStatus::Completed);
+        assert_eq!(report.status, corin_core::CloseStatus::Completed);
         drop(fiber);
         tokio::task::yield_now().await;
         assert!(

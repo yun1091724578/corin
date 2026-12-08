@@ -26,7 +26,7 @@
 
 - **T1**：仅承载与宿主同仓库或经严格人工 review 的第一方可信组件；
 - **T3**：承载独立演进插件、跨语言 worker、需要崩溃/卡死故障域隔离的组件，以及经受审演化流水线产出的 RSI 变体；
-- **不可信第三方 / 未审恶意代码**：必须在 T3 外层通过 `ProcessLauncher` 叠加容器、MicroVM、OS 沙箱或 Wasm 运行时，绝不能假设 `rust-cordis-process` 默认配置构成多租户安全沙箱。
+- **不可信第三方 / 未审恶意代码**：必须在 T3 外层通过 `ProcessLauncher` 叠加容器、MicroVM、OS 沙箱或 Wasm 运行时，绝不能假设 `corin-process` 默认配置构成多租户安全沙箱。
 
 ---
 
@@ -35,7 +35,7 @@
 | 载体 | 信任域与边界 | SDK 内置机制 | 不承诺 |
 |---|---|---|---|
 | **T1**（进程内原生） | 与宿主同信任域 | Fiber 生命周期监督、`MethodAllowList` / `CallAuthHook` / `CallInterceptor` / `TraceSink`、`spawn_scoped` 取消与三段停机预算 | 安全沙箱、per-plugin 硬内存上限、强杀阻塞线程 |
-| **T3**（`rust-cordis-process`） | 独立地址空间与故障域 | 清空并白名单过滤子进程环境变量、OS 进程树回收（Windows Job Object / Unix PGID）、内存与进程数限制（`JobLimits`）、`expected_sha256` 二进制指纹固定、`MethodIoSchema` 输入/输出校验、显式 fail-closed `SandboxPolicy`（`Advisory` / `Strict`） | 多租户安全沙箱、无额外配置的完整文件系统/网络隔离 |
+| **T3**（`corin-process`） | 独立地址空间与故障域 | 清空并白名单过滤子进程环境变量、OS 进程树回收（Windows Job Object / Unix PGID）、内存与进程数限制（`JobLimits`）、`expected_sha256` 二进制指纹固定、`MethodIoSchema` 输入/输出校验、显式 fail-closed `SandboxPolicy`（`Advisory` / `Strict`） | 多租户安全沙箱、无额外配置的完整文件系统/网络隔离 |
 
 ---
 

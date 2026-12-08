@@ -1,6 +1,6 @@
 //! WP2b：按 fiber 枚举可调用服务（契约锁的数据面）。
 
-use cordis_core::{
+use corin_core::{
     plugin_fn, App, BoxFuture, CallContext, Config, Ctx, Disposable, Dyn, ExternService, Inject,
     Result, ServiceInfo, UID_DISPOSED,
 };
@@ -46,7 +46,7 @@ fn provider(
     adapter_key: &'static str,
     data: &'static str,
     version: u32,
-) -> Arc<dyn cordis_core::Plugin> {
+) -> Arc<dyn corin_core::Plugin> {
     plugin_fn(name, Inject::default(), move |ctx: Ctx, _config: Config| {
         Box::pin(async move {
             ctx.provide_iface(key, Arc::new(Greeter { version }))?;

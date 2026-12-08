@@ -51,7 +51,7 @@ struct AllowRule {
 /// - **身份来源**：直接取自内核绑定到调用点 `Context` 所属 `Fiber` 的 [`CallerIdentity`]
 ///   （`fiber_uid` / `plugin` / 不可变 `row_label` / `is_root`），与 `TraceSink` 完全解耦；
 /// - **不覆盖**：同进程原生 `Ctx::get` / `Ctx::require` / `Ctx::require_as` / `Ctx::iface`
-///   （含 `#[cordis::service]` 生成的 `<Trait>Service::local_direct` 显式旁路）、以及弱类型事件派发
+///   （含 `#[corin::service]` 生成的 `<Trait>Service::local_direct` 显式旁路）、以及弱类型事件派发
 ///   （`emit` / `parallel` / `serial` / `bail` / `waterfall`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MethodAllowList {

@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cordis_core::{
+use corin_core::{
     current_call_id, current_correlation_id, plugin_fn, scope_correlation, App, BoxFuture,
     CallContext, CallInterceptor, CallInvocation, CancelToken, Config, Dyn, ErrorPayload,
     ExternService, Inject, InterceptDecision, Outcome, Result, StreamSink, TraceRecord, TraceSink,
@@ -66,7 +66,7 @@ impl ExternService for LeafService {
                     ErrorPayload::new("leaf business failure")
                         .with_code("leaf.boom")
                         .with_category("business"),
-                ) as cordis_core::Error);
+                ) as corin_core::Error);
             }
             Ok(json!({
                 "ok": true,
@@ -101,7 +101,7 @@ impl ExternService for LeafService {
 }
 
 struct MidService {
-    ctx: cordis_core::Ctx,
+    ctx: corin_core::Ctx,
 }
 
 impl ExternService for MidService {
@@ -159,7 +159,7 @@ impl ExternService for MidService {
 }
 
 struct RootService {
-    ctx: cordis_core::Ctx,
+    ctx: corin_core::Ctx,
 }
 
 impl ExternService for RootService {
@@ -638,7 +638,7 @@ async fn before_call_respects_cancel_and_dropped_future_invokes_after_call() {
             1,
             "echo",
             json!({}),
-            cordis_core::CallOptions::new().with_cancel(cancel),
+            corin_core::CallOptions::new().with_cancel(cancel),
         ),
     )
     .await
@@ -741,20 +741,20 @@ async fn spawn_native_task_failure_records_lifecycle_unavailable_not_host_cancel
     .unwrap();
     let err = stream.next().await.unwrap_err();
     let se = err
-        .downcast_ref::<cordis_core::StreamError>()
+        .downcast_ref::<corin_core::StreamError>()
         .expect("StreamError");
-    assert_eq!(se.code(), "cordis.stream.lifecycle_unavailable");
+    assert_eq!(se.code(), "corin.stream.lifecycle_unavailable");
 
     let recs = sink.take();
     assert_eq!(recs.len(), 1);
     assert_eq!(
         recs[0].outcome,
-        Outcome::Err("cordis.stream.lifecycle_unavailable".into())
+        Outcome::Err("corin.stream.lifecycle_unavailable".into())
     );
     let recorded = after_outcomes.lock().unwrap().clone();
     assert_eq!(
         recorded,
-        vec![Outcome::Err("cordis.stream.lifecycle_unavailable".into())]
+        vec![Outcome::Err("corin.stream.lifecycle_unavailable".into())]
     );
     app.close().await;
 }
@@ -1007,16 +1007,16 @@ async fn no_fiber_async_interceptor_on_non_native_traced_service_records_trace()
     .unwrap();
     let err = stream.next().await.unwrap_err();
     assert_eq!(
-        err.downcast_ref::<cordis_core::StreamError>()
+        err.downcast_ref::<corin_core::StreamError>()
             .unwrap()
             .code(),
-        "cordis.stream.lifecycle_unavailable"
+        "corin.stream.lifecycle_unavailable"
     );
     let recs = sink.take();
     assert_eq!(recs.len(), 1);
     assert_eq!(
         recs[0].outcome,
-        Outcome::Err("cordis.stream.lifecycle_unavailable".into())
+        Outcome::Err("corin.stream.lifecycle_unavailable".into())
     );
     app.close().await;
 }

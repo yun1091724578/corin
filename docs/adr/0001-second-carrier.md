@@ -2,26 +2,26 @@
 
 - **状态**：已实施并收口（2026-12-08：移除历史 T2 `cdylib` 载体，确立 **T1 + T3** 为唯一双载体主轴）
 - **日期**：2026-10-16（2026-12-08 随 `0.4.0` 架构收敛重写）
-- **决定**：保持 `rust-cordis-core` 零 `unsafe` 且与载体无关；外部进程载体（T3 `rust-cordis-process`，以及未来可能的 Wasm 载体）均通过标准 `Plugin` + `ExternService` 接口接入内核，不修改内核基础语义。
+- **决定**：保持 `corin-core` 零 `unsafe` 且与载体无关；外部进程载体（T3 `corin-process`，以及未来可能的 Wasm 载体）均通过标准 `Plugin` + `ExternService` 接口接入内核，不修改内核基础语义。
 
 ---
 
 ## 1. 背景：载体为什么是可替换的
 
-Cordis 的核心将“插件挂载”建模为**对 `Context` / `Fiber` 的一个可逆 `effect`**，其逆操作撤销服务注册、监听器与后台任务。这一模型不绑定任何特定装载方式：
+Corin 的核心将“插件挂载”建模为**对 `Context` / `Fiber` 的一个可逆 `effect`**，其逆操作撤销服务注册、监听器与后台任务。这一模型不绑定任何特定装载方式：
 
 | 层 | crate | 职责 | 边界 |
 |---|---|---|---|
-| 内核 | `rust-cordis-core` | 服务容器、依赖树、epoch/Fiber 生命周期、`effect`、`spawn_scoped`、统一调用管线、Span 树、`ErrorPayload`、通用治理（`MethodAllowList` / `CallAuthHook` / `CallInterceptor` / `TraceSink`） | 零 `unsafe`；不感知子进程、OS 句柄或线协议 |
-| 门面与宏 | `rust-cordis-sdk` / `rust-cordis-macros` | `#[cordis::service]` / `<Trait>Client` / `#[cordis::plugin]` / 统一信封编解码 | 屏蔽 T1/T3 载体差异 |
-| 进程载体（T3） | `rust-cordis-process` | 受监管子进程生命周期、`cordis-process/1` NDJSON stdio 协议、流式信用背压、凭据环境清洗、进程树回收、SHA-256 固定、IO Schema 门禁与 `SandboxPolicy` | 仅经公开 `Plugin` + `ExternService` 接入 `core` |
+| 内核 | `corin-core` | 服务容器、依赖树、epoch/Fiber 生命周期、`effect`、`spawn_scoped`、统一调用管线、Span 树、`ErrorPayload`、通用治理（`MethodAllowList` / `CallAuthHook` / `CallInterceptor` / `TraceSink`） | 零 `unsafe`；不感知子进程、OS 句柄或线协议 |
+| 门面与宏 | `corin` / `corin-macros` | `#[corin::service]` / `<Trait>Client` / `#[corin::plugin]` / 统一信封编解码 | 屏蔽 T1/T3 载体差异 |
+| 进程载体（T3） | `corin-process` | 受监管子进程生命周期、`corin-process/1` NDJSON stdio 协议、流式信用背压、凭据环境清洗、进程树回收、SHA-256 固定、IO Schema 门禁与 `SandboxPolicy` | 仅经公开 `Plugin` + `ExternService` 接入 `core` |
 
 ---
 
 ## 2. 双载体定位与诚实边界
 
 - **T1（进程内原生组件）**：编译进宿主二进制，零 IPC 开销，适合高频、核心、与宿主同信任域的受控模块；跨服务调用默认走 `<Trait>Client` 统一治理管线（经统一 JSON 信封编解码以保持与 T3 的可观察语义等价；纯同进程零序列化大载荷内部协作请保持为普通 Rust Trait 或显式调用 `<Trait>Service::local_direct`）。
-- **T3（`rust-cordis-process` 独立子进程）**：
+- **T3（`corin-process` 独立子进程）**：
   - **解决什么**：让插件运行在**独立地址空间与故障域**中——崩溃/卡死不拖死宿主、可经 Windows Job Object / Unix 进程组回收整棵进程树并惰性重启、支持跨语言 worker（Rust / Python / Node.js 等）。
   - **不解决什么**：
     1. **T3 不是多租户安全沙箱**：SDK 不承诺仅靠进程拆分即可安全运行任意恶意代码；真正的不可信隔离需叠加 OS/容器/MicroVM/Wasm 执行边界（见 [ADR 0005](0005-trust-model-and-plugin-source-boundary.md)）。
@@ -41,7 +41,7 @@ Cordis 的核心将“插件挂载”建模为**对 `Context` / `Fiber` 的一�
 
 ## 4. 关于历史 T2（同进程 `cdylib` / C ABI）的退场说明
 
-早期版本（`0.1.x`–`0.3.0`）曾提供同进程 `cdylib` 载体（`rust-cordis-abi` / `rust-cordis-host` / `cordis-cli`），用于探索类 JS ESM 动态加载语义。实践表明：
+早期版本（`0.1.x`–`0.3.0`）曾提供同进程 `cdylib` 载体（`corin-abi` / `corin-host` / `corin-cli`），用于探索类 JS ESM 动态加载语义。实践表明：
 - T2 与宿主共享地址空间，无法隔离崩溃或模型生成代码，且同步原生阻塞不可抢占；
 - T2 跨边界仍降级为 JSON，未获得显著零拷贝红利却引入了全仓过半的 FFI / 暂存副本 / 保活复杂度；
 - 真实场景均可被 **T1（可信核心）+ T3（动态/隔离/跨语言）** 完整覆盖。

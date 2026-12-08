@@ -119,7 +119,7 @@ pub fn current_call_id() -> u64 {
 /// fn assert_send<T: Send>(_: T) {}
 /// fn bad() {
 ///     let _ = assert_send(async {
-///         let _g = cordis_core::enter_call_span(1);
+///         let _g = corin_core::enter_call_span(1);
 ///         std::future::ready(()).await;
 ///     });
 /// }

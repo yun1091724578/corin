@@ -13,7 +13,7 @@
 //! 身份与生命周期：scope 由 `ScopeAnchor` 标识，锚点只持 `Weak<Fiber>`——
 //! 作用域比 fiber 活得久，而锚点不把 fiber 吊住（防环）。
 
-use cordis_core::{
+use corin_core::{
     App, Call, Config, Ctx, Dyn, ExternValue, FiberState, Inject, Mode, Ret, ScopeAnchor,
 };
 use serde_json::json;
@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 fn hook(
     tag: &'static str,
     log: &'static Mutex<Vec<String>>,
-) -> impl Fn(Call) -> cordis_core::BoxFuture<Ret> + Send + Sync + 'static {
+) -> impl Fn(Call) -> corin_core::BoxFuture<Ret> + Send + Sync + 'static {
     move |_call: Call| {
         log.lock().unwrap().push(tag.to_string());
         let value = json!({ "handled": tag });
@@ -41,7 +41,7 @@ static T1_SITE: Mutex<Option<Ctx>> = Mutex::new(None);
 #[tokio::test]
 async fn filtered_context_can_register_events_and_carries_the_fiber() {
     let app = App::new();
-    let owner = cordis_core::plugin_fn("m4-owner", Inject::default(), |ctx: Ctx, _cfg| {
+    let owner = corin_core::plugin_fn("m4-owner", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             // G18：子 context 必须带 fiber（否则 `Store::on` 里的 `ctx.fiber()` 直接 panic）。
             let mine = ctx.filter_subtree();
@@ -106,7 +106,7 @@ struct Tools;
 impl Tools {
     async fn invoke(&self, caller: &Ctx, name: &str) {
         let args = vec![Dyn::new(ExternValue(json!({ "name": name })))];
-        let tail: cordis_core::BoxFuture<Ret> =
+        let tail: corin_core::BoxFuture<Ret> =
             Box::pin(async { Some(Dyn::new(ExternValue(json!({ "noop": true })))) });
         caller
             .waterfall("tools/before-invoke", args, Some(tail), None)
@@ -119,7 +119,7 @@ impl Tools {
 #[tokio::test]
 async fn service_method_can_observe_the_callers_scope() {
     let app = App::new();
-    let provider = cordis_core::plugin_fn("m4-tools", Inject::default(), |ctx: Ctx, _cfg| {
+    let provider = corin_core::plugin_fn("m4-tools", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ctx.provide("tools", Dyn::new(Tools))?;
             Ok(())
@@ -220,7 +220,7 @@ static T5_HITS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 async fn realm_and_fiber_dispatch_filters_are_unaffected() {
     let app = App::new();
     // 同一个 fiber 上两条钩子：一条注册在普通 ctx，一条注册在带 scope 的 ctx。
-    let owner = cordis_core::plugin_fn("m4-axis", Inject::default(), |ctx: Ctx, _cfg| {
+    let owner = corin_core::plugin_fn("m4-axis", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ctx.on("m4/axis", hook("plain", &T5_HITS));
             ctx.filter_subtree().on("m4/axis", hook("scoped", &T5_HITS));
@@ -231,7 +231,7 @@ async fn realm_and_fiber_dispatch_filters_are_unaffected() {
     assert_eq!(app.store.hook_count("m4/axis"), 2);
 
     // ① 别的 fiber 的子树过滤：两条都不在 ⇒ 一条也不跑。
-    let stranger = cordis_core::plugin_fn("m4-stranger", Inject::default(), |_ctx: Ctx, _cfg| {
+    let stranger = corin_core::plugin_fn("m4-stranger", Inject::default(), |_ctx: Ctx, _cfg| {
         Box::pin(async { Ok(()) })
     });
     let stranger_fiber = app.plugin(stranger, Config::Null).await.unwrap();
@@ -280,7 +280,7 @@ static T6_SLOT: Mutex<Option<(Ctx, Arc<ScopeAnchor>)>> = Mutex::new(None);
 #[tokio::test]
 async fn scope_survives_the_anchor_fiber_going_away() {
     let app = App::new();
-    let owner = cordis_core::plugin_fn("m4-scoped", Inject::default(), |ctx: Ctx, _cfg| {
+    let owner = corin_core::plugin_fn("m4-scoped", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             // "锚点只持 Weak"的第一手证据：派生作用域**不得**增加 fiber 的强引用计数。
             let fiber = ctx.fiber();

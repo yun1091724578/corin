@@ -1,4 +1,4 @@
-use cordis_process::{serve_service, AsyncWorkerConfig};
+use corin_process::{serve_service, AsyncWorkerConfig};
 use modular_service_host::carrier_equiv_contract::{EquivContractService, EquivImpl};
 use std::sync::Arc;
 

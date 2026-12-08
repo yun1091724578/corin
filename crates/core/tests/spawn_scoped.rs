@@ -1,7 +1,7 @@
 //! 受管后台任务（`Ctx::spawn_scoped` / `Fiber::spawn_scoped`）：
 //! 生命周期归属 fiber、卸载取消并等待、自然结束自动摘除、ADR 0009 correlation 透传。
 
-use cordis_core::{
+use corin_core::{
     current_correlation_id, plugin_fn, scope_correlation, App, Config, Ctx, FiberState, Inject,
     ReloadDeferred, SpawnScopedError, UpdateOutcome,
 };
@@ -451,7 +451,7 @@ async fn spawn_scoped_self_dispose_initiates_shutdown_and_exits_without_deadlock
                 let task_returned_tx = task_returned_in.clone();
                 Box::pin(async move {
                     let _ = ctx.effect(move |_| {
-                        cordis_core::Disposable::sync(move || {
+                        corin_core::Disposable::sync(move || {
                             disposer_ran.store(true, Ordering::SeqCst);
                         })
                     });
@@ -503,7 +503,7 @@ async fn spawn_scoped_reentrant_provider_ancestor_and_restart_do_not_deadlock() 
             .plugin(
                 plugin_fn("prov", Inject::default(), |ctx: Ctx, _| {
                     Box::pin(async move {
-                        let _ = ctx.provide("svc", cordis_core::Dyn::new(1u32))?;
+                        let _ = ctx.provide("svc", corin_core::Dyn::new(1u32))?;
                         Ok(())
                     })
                 }),
@@ -722,7 +722,7 @@ async fn spawn_scoped_reentrant_restart_reports_deferred_when_next_gen_apply_fai
                     Box::pin(async move {
                         let current = prov_gen.fetch_add(1, Ordering::SeqCst) + 1;
                         if current == 1 {
-                            let _ = ctx.provide("svc", cordis_core::Dyn::new(1u32))?;
+                            let _ = ctx.provide("svc", corin_core::Dyn::new(1u32))?;
                             Ok(())
                         } else {
                             Err("provider gen2 boom".into())
@@ -1025,7 +1025,7 @@ async fn spawn_scoped_unpolled_drop_releases_resources_before_signaling_close() 
 
 #[tokio::test]
 async fn native_stream_unpolled_drop_releases_resources_before_signaling_close() {
-    use cordis_core::{AsyncStream, BoxFuture, ExternService, Result, StreamSink};
+    use corin_core::{AsyncStream, BoxFuture, ExternService, Result, StreamSink};
 
     struct BlockingResource {
         entered: std::sync::mpsc::Sender<()>,
@@ -1060,7 +1060,7 @@ async fn native_stream_unpolled_drop_releases_resources_before_signaling_close()
 
         fn call(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             _method: String,
             _args: Config,
         ) -> BoxFuture<Result<Config>> {
@@ -1069,7 +1069,7 @@ async fn native_stream_unpolled_drop_releases_resources_before_signaling_close()
 
         fn call_stream(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             _method: String,
             _args: Config,
             _sink: StreamSink,

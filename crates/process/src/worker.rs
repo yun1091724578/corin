@@ -1,7 +1,7 @@
-//! Zero-Tokio, std-only NDJSON stdio worker runtime speaking `cordis-process/1`.
+//! Zero-Tokio, std-only NDJSON stdio worker runtime speaking `corin-process/1`.
 //!
 //! Compile with `default-features = false` in T3 worker binaries so they never
-//! link `rust-cordis-core`, `tokio`, or host runtime dependencies.
+//! link `corin-core`, `tokio`, or host runtime dependencies.
 //!
 //! Execution model: `run_stdio_worker` / `run_stdio_worker_io` executes frames sequentially on the
 //! calling thread. Handlers whose work can exceed `heartbeat_timeout` should offload work to a
@@ -124,7 +124,7 @@ fn excise_deferred_request(deferred: &mut VecDeque<HostToWorker>, target_id: u64
     }
 }
 
-/// Run the `cordis-process/1` stdio loop over arbitrary `BufRead`/`Write` streams.
+/// Run the `corin-process/1` stdio loop over arbitrary `BufRead`/`Write` streams.
 pub fn run_stdio_worker_io<R: BufRead, W: Write, H: StdioWorkerHandler>(
     reader: &mut R,
     writer: &mut W,
@@ -445,7 +445,7 @@ pub fn run_stdio_worker_io<R: BufRead, W: Write, H: StdioWorkerHandler>(
     Ok(())
 }
 
-/// Run the `cordis-process/1` worker loop on `stdin`/`stdout`.
+/// Run the `corin-process/1` worker loop on `stdin`/`stdout`.
 pub fn run_stdio_worker<H: StdioWorkerHandler>(worker_version: &str, handler: H) -> io::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();

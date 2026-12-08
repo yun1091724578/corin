@@ -31,7 +31,7 @@
 | 逐跳归因与多会话 correlation_id 传播（iface-only） | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/src/trace_tests.rs` |
 | `Store::services_of` 仅列出存活 fiber 的可调用服务 | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/services_of.rs` |
 | 声明式可选依赖、挂载后硬封闭与在途调用排空 | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/three_planes_core.rs` / `crates/core/tests/runtime_cycles.rs` / `crates/core/tests/optional_inject.rs` / `crates/sdk/tests/three_planes_sdk.rs` |
-| 内核、T1 TraceSink 与 `#[cordis::service]` 统一保留结构化 ErrorPayload 错误码 | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/three_planes_core.rs` / `crates/sdk/tests/three_planes_sdk.rs` |
+| 内核、T1 TraceSink 与 `#[corin::service]` 统一保留结构化 ErrorPayload 错误码 | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/three_planes_core.rs` / `crates/sdk/tests/three_planes_sdk.rs` |
 | 跨载体调用控制面与协作取消传播（CallContext 与 Drop-to-Cancel） | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/three_planes_core.rs` / `crates/process/tests/t3_carrier_contract.rs` / `examples/modular-service-host/tests/carrier_equivalence.rs` |
 | T3 子进程载体生命周期、取消隔离、故障恢复与环境变量凭据清洗 | 通过 | 待验证 | 待验证 | 待验证 | `crates/process/tests/t3_carrier_contract.rs` |
 | T3 子进程载体协议版本协商、SHA-256 二进制固定与可选 IO JSON Schema 门禁 | 通过 | 待验证 | 待验证 | 待验证 | `crates/process/tests/t3_carrier_contract.rs` |

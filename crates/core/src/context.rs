@@ -973,7 +973,7 @@ impl Context {
 
     // ---------------------------------------------------------------- 服务
 
-    /// 读一个必需服务。未声明注入、未就绪、跨域都会给出与 cordis 一致的可读错误。
+    /// 读一个必需服务。未声明注入、未就绪、跨域都会给出与 corin 一致的可读错误。
     pub fn require(self: &Ctx, name: &str) -> std::result::Result<Dyn, ResolveError> {
         self.store.resolve(self, name)
     }
@@ -1003,7 +1003,7 @@ impl Context {
     /// 读一个 **T1 typed 服务**（M6，G6）：值形态是 [`crate::Iface<T>`]，
     /// 取回的是**同一份** `Arc<T>`（不加引用层）。
     ///
-    /// `#[cordis::service]` 生成的访问器（`<Trait>Service::of`）落在它上面；
+    /// `#[corin::service]` 生成的访问器（`<Trait>Service::of`）落在它上面；
     /// 手写插件也可以直接用：`ctx.iface::<dyn Greeter>("greeter@1")?`。
     /// 键的命名规则是 `<name>@<major>`（§6.6 路线 1）。
     pub fn iface<T: ?Sized + Send + Sync + 'static>(
@@ -1103,7 +1103,7 @@ impl Context {
     /// 4. 方法不存在 → 明确报错并**列出可用方法**（可执行的诊断）。
     ///
     /// 「有没有可调用面孔」的唯一判据是 [`crate::Dyn::adapter`]（M6）——于是
-    /// `ctx.provide_iface`（含 T3 载体）与 `#[cordis::service]` 的 typed 服务
+    /// `ctx.provide_iface`（含 T3 载体）与 `#[corin::service]` 的 typed 服务
     /// 走的是**同一条**调用路径。
     pub fn call_iface(
         self: &Ctx,
@@ -1753,7 +1753,7 @@ impl Context {
                         }
                         let code = task_sink
                             .failed_code()
-                            .unwrap_or_else(|| "cordis.stream.cancelled".into());
+                            .unwrap_or_else(|| "corin.stream.cancelled".into());
                         guard.settle_guard(crate::trace::Outcome::Err(code));
                         guard.settled = true;
                         return;
@@ -1770,7 +1770,7 @@ impl Context {
                             }
                             let code = task_sink
                                 .failed_code()
-                                .unwrap_or_else(|| "cordis.stream.cancelled".into());
+                                .unwrap_or_else(|| "corin.stream.cancelled".into());
                             guard.settle_guard(crate::trace::Outcome::Err(code));
                             guard.settled = true;
                         }
@@ -2042,7 +2042,7 @@ impl Context {
             return Err(format!(
                 "service \"{service}\" 不是可调用接口：它既不是 ctx.provide_iface() 注册的接口，\
                  也没有 JSON 面。提供方需要用其中之一把它暴露成可调用服务\
-                 （typed 服务由 `#[cordis::service]` 的 provide 自动挂上 JSON 面）"
+                 （typed 服务由 `#[corin::service]` 的 provide 自动挂上 JSON 面）"
             )
             .into());
         };

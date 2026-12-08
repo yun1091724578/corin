@@ -4,8 +4,8 @@
 
 use crate::router::VersionRouter;
 use crate::trace::{attribute_by_variant_sha256, window, AsyncJsonlSink, VariantAttribution};
-use cordis_core::{classify_error_code, scope_correlation, App, Config, Fiber, FiberState};
-use cordis_process::{
+use corin_core::{classify_error_code, scope_correlation, App, Config, Fiber, FiberState};
+use corin_process::{
     default_safe_env_allowlist, sha256_file_hex, JobLimits, MethodIoSchema, ProcessPlugin,
     ProcessServiceConfig, WorkerSpec,
 };
@@ -154,8 +154,8 @@ pub fn golden_eval_tasks() -> Vec<EvalTask> {
         },
         EvalTask {
             task_id: 5,
-            input: "upper:cordis".to_string(),
-            expected: "CORDIS".to_string(),
+            input: "upper:corin".to_string(),
+            expected: "CORIN".to_string(),
         },
         EvalTask {
             task_id: 6,
@@ -169,8 +169,8 @@ pub fn golden_eval_tasks() -> Vec<EvalTask> {
         },
         EvalTask {
             task_id: 8,
-            input: "trim_upper:  cordis  ".to_string(),
-            expected: "CORDIS".to_string(),
+            input: "trim_upper:  corin  ".to_string(),
+            expected: "CORIN".to_string(),
         },
     ]
 }
@@ -523,8 +523,7 @@ pub async fn run_closed_loop(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let run_dir =
-        std::env::temp_dir().join(format!("cordis-rsi-t3-{}-{nanos}", std::process::id()));
+    let run_dir = std::env::temp_dir().join(format!("corini-t3-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&run_dir).map_err(|e| format!("create_dir_all: {e}"))?;
     let trace_path = run_dir.join("trace.jsonl");
     let sink =

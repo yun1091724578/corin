@@ -1,6 +1,6 @@
-//! cordis 内核的最小 Rust 实现。
+//! corin 内核的最小 Rust 实现。
 //!
-//! 提炼出 cordis 的语义内核，并用 Rust 的表达力把 JS 时代绕过语言限制的部分
+//! 提炼出 corin 的语义内核，并用 Rust 的表达力把 JS 时代绕过语言限制的部分
 //! 收敛为确定性生命周期监督树与跨载体统一控制面（见 ADR 0015）。
 //!
 //! 角色分层：
@@ -147,7 +147,7 @@ impl App {
     /// 插件持有的 `Ctx` / `Store` 无法直接调用或清空授权钩子：
     ///
     /// ```compile_fail
-    /// use cordis_core::App;
+    /// use corin_core::App;
     /// let app = App::new();
     /// app.root.store.set_call_auth_hook(None);
     /// ```
@@ -161,7 +161,7 @@ impl App {
     ///
     /// ```compile_fail
     /// use std::sync::Arc;
-    /// use cordis_core::App;
+    /// use corin_core::App;
     /// let app = App::new();
     /// let _ = app.root.store.add_call_auth_hook(Arc::new(|_, _, _| Ok(())));
     /// ```
@@ -269,7 +269,7 @@ impl Default for App {
 /// 便捷构造一个函数式插件。
 ///
 /// ```rust
-/// use cordis_core::{plugin_fn, Ctx, Inject, Plugin};
+/// use corin_core::{plugin_fn, Ctx, Inject, Plugin};
 ///
 /// let hello = plugin_fn("hello", Inject::of(&["tools"]), |ctx: Ctx, _cfg| {
 ///     Box::pin(async move {

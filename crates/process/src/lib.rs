@@ -1,6 +1,6 @@
-//! `rust-cordis-process`: Out-of-process Tier-3 supervised subprocess carrier for Cordis.
+//! `corin-process`: Out-of-process Tier-3 supervised subprocess carrier for Corin.
 //!
-//! Built strictly on top of `rust-cordis-core` (zero core-layer hacks), providing:
+//! Built strictly on top of `corin-core` (zero core-layer hacks), providing:
 //! - Generic NDJSON stdio framing (`wire` / `transport`) with bounded line reads and priority
 //!   control-plane frames (`Ping`/`Cancel`/`Shutdown`);
 //! - Supervised child lifecycle (`WorkerSupervisor`) with cleared env + secret filtering,

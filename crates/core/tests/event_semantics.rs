@@ -18,7 +18,7 @@
 //! ```
 //! `parallel` 与 `emit` 的区别就在 `Promise.allSettled`——**它是并发的**。
 
-use cordis_core::{is_bailed, App, BoxFuture, Call, Ctx, Dyn, ExternValue, Filter, Mode, Ret};
+use corin_core::{is_bailed, App, BoxFuture, Call, Ctx, Dyn, ExternValue, Filter, Mode, Ret};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -36,7 +36,7 @@ fn reply(value: Ret) -> impl Fn(Call) -> BoxFuture<Ret> + Send + Sync + 'static 
 
 /// bail 值的判定必须与 `events.ts:6-8` 逐条一致。
 #[test]
-fn bail_values_match_cordis() {
+fn bail_values_match_corin() {
     // JS 的 null / undefined → 不短路
     assert!(
         !is_bailed(&None),

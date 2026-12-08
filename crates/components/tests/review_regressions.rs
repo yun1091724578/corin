@@ -1,7 +1,7 @@
-//! Regression tests for P2 findings in `cordis-components`.
+//! Regression tests for P2 findings in `corin-components`.
 
-use cordis_components::registry;
-use cordis_core::{App, Config, Dyn};
+use corin_components::registry;
+use corin_core::{App, Config, Dyn};
 
 #[tokio::test]
 async fn registry_get_and_names_return_empty_when_disposed() {

@@ -1,37 +1,39 @@
-# cordis-rs
+# corin
 
-Cordis 的 Rust 实现：确定性生命周期监督树（Fiber）+ 强类型跨载体服务契约（T1 / T3）+ 统一治理控制面。
+Rust 确定性插件运行时与跨载体服务框架：确定性生命周期监督树（Fiber）+ 强类型跨载体服务契约（T1 / T3）+ 统一治理控制面。
+
+> 心智模型受 [Cordis](https://github.com/shigma/cordis) 与 Erlang/OTP 启发，现以独立品牌 **Corin `1.0.0`** 面向 Rust 双载体（T1 进程内 / T3 独立进程故障域）演进。
 
 ## 使用者只需记住的 5 条核心规则（[ADR 0015](docs/adr/0015-mental-model-and-contract-convergence.md)）
 
 1. **插件由 Fiber 托管**：`apply` 建资源，`effect` 登记释放，卸载按 LIFO 逆序排空；`spawn_scoped` 不逃逸当前装载代次。正常关闭必须调用 `app.close().await`；意外 `drop(app)` 只承诺断环不泄漏、同步取消任务与非阻塞终止子进程，不执行任何 `effect` disposer（包括异步与 `Disposable::sync`）。
 2. **跨服务调用默认走 Client**：同一个强类型 `<Trait>Client::new(&ctx)` 在 T1 与 T3 上语义一致，并默认经过鉴权（`CallAuthHook` / `MethodAllowList`）、拦截（`CallInterceptor`）、追踪（`TraceSink`）与协作取消（`CallOptions`）。纯同进程高频大载荷内部协作请保持普通 Rust Trait 或显式使用 `<Trait>Service::local_direct(&ctx)`。
 3. **错误和取消都是契约**：失败携带结构化五元组 `ErrorPayload`；流的正常 `close`、消费端放弃与提供者失败是三个互斥终态；取消为协作式（`CancelToken` + Drop-to-Cancel），不强杀阻塞系统调用。
-4. **T3 隔离故障域，不等于安全沙箱**：T1 属于同进程可信组件；T3（`rust-cordis-process` + `serve_service`）复用同一份 `#[cordis::service]` 契约提供独立地址空间、环境变量过滤、OS 进程树回收与可选 IO Schema 门禁，但不提供 OS/Wasm 多租户安全沙箱。
+4. **T3 隔离故障域，不等于安全沙箱**：T1 属于同进程可信组件；T3（`corin-process` + `serve_service`）复用同一份 `#[corin::service]` 契约提供独立地址空间、环境变量过滤、OS 进程树回收与可选 IO Schema 门禁，但不提供 OS/Wasm 多租户安全沙箱。
 5. **直调、事件、Hook 均为显式旁路或高级能力**：`<Trait>Service::local_direct(&ctx)`、弱类型事件总线（`emit`/`parallel`/`serial`/`bail`/`waterfall`）与 `hook_*` 均不属于普通业务插件的默认工具。
 
 ## 30 行最短路径示例
 
 ```rust
-use cordis::core::App;
-use cordis::ErrorPayload;
+use corin::core::App;
+use corin::ErrorPayload;
 use std::sync::Arc;
 
-#[cordis::service(name = "greeter", version = 1, envelope = "object")]
+#[corin::service(name = "greeter", version = 1, envelope = "object")]
 pub trait Greeter {
     async fn greet(&self, who: String) -> Result<String, ErrorPayload>;
 }
 
 struct GreeterImpl;
 
-#[cordis::service_impl]
+#[corin::service_impl]
 impl Greeter for GreeterImpl {
     async fn greet(&self, who: String) -> Result<String, ErrorPayload> {
         Ok(format!("hello, {who}"))
     }
 }
 
-async fn run() -> cordis::core::Result<()> {
+async fn run() -> corin::core::Result<()> {
     let app = App::new();
     GreeterService::provide(&app.root, Arc::new(GreeterImpl))?;
 
@@ -44,11 +46,11 @@ async fn run() -> cordis::core::Result<()> {
 }
 ```
 
-> 若只需要内核运行时而不需要过程宏，可为 `rust-cordis-sdk` 设置 `default-features = false`。
+> 若只需要内核运行时而不需要过程宏，可为 `corin` 设置 `default-features = false`。
 
 ## 三层 API 分层
 
-- **一线 API（默认唯一路径）**：`App` / `Ctx` / `Fiber`、`Plugin` / `effect` / `spawn_scoped`、`#[cordis::service]` + `<Trait>Client`、`CallOptions` / `ErrorPayload` / `CancelToken`、`MethodAllowList` / `CallInterceptor` / `TraceSink`、`ProcessPlugin` / `WorkerSpec` / `serve_service`
+- **一线 API（默认唯一路径）**：`App` / `Ctx` / `Fiber`、`Plugin` / `effect` / `spawn_scoped`、`#[corin::service]` + `<Trait>Client`、`CallOptions` / `ErrorPayload` / `CancelToken`、`MethodAllowList` / `CallInterceptor` / `TraceSink`、`ProcessPlugin` / `WorkerSpec` / `serve_service`
 - **高级 API（显式理由）**：`<Trait>Service::local_direct`、`ExternService` / `serve_extern_service` / `Dyn` / `Iface`、`emit` / `parallel` / `serial` / `bail` / `waterfall`、`intercept` / `declare`、`volatile`
 - **宿主内部扩展点**：`hook_get` / `hook_set` / `hook_listener`
 
@@ -56,11 +58,11 @@ async fn run() -> cordis::core::Result<()> {
 
 本仓是**可信组件**的插件式服务运行时 / SDK，作为 **Agent 底座 + 单进程模块化服务宿主 + 自演进（RSI）部署与观测地板** 的共享内核；**不是**分布式网络微服务框架，也**不提供** OS 安全沙箱或无感状态迁移。支持契约与证据索引见 [`docs/support-contract.md`](docs/support-contract.md)。
 
-- **零 `unsafe` 共享内核（`rust-cordis-core`）**：服务组合、依赖树与声明式 `optional_inject`、生命周期与 `apply`/`drain`/`dispose` 三段停机预算、`Ctx::spawn_scoped`、正交控制面 `CallContext`（协作取消、`correlation_id`、Call Span 树、宿主绑定身份）、内置 `ErrorPayload`、通用 `MethodAllowList` / `CallInterceptor` / `TraceSink`。
+- **零 `unsafe` 共享内核（`corin-core`）**：服务组合、依赖树与声明式 `optional_inject`、生命周期与 `apply`/`drain`/`dispose` 三段停机预算、`Ctx::spawn_scoped`、正交控制面 `CallContext`（协作取消、`correlation_id`、Call Span 树、宿主绑定身份）、内置 `ErrorPayload`、通用 `MethodAllowList` / `CallInterceptor` / `TraceSink`。
 - **双载体主轴（T1 + T3）**：
   - **T1（进程内原生组合）**：零 FFI / 零 `unsafe`、原生 trait 与强类型 `<Trait>Client` 统一治理管线；
-  - **T3（`rust-cordis-process` 受监管子进程隔离）**：独立地址空间与故障域、NDJSON stdio 协议（支持流式信用背压、跨语言 worker）、可选 IO JSON Schema 校验、环境变量过滤、进程树回收、二进制 SHA-256 固定与显式 fail-closed `SandboxPolicy`。
-- **关于历史 T2（同进程 `cdylib` / C ABI）**：自 `0.4.0` 起已彻底移除 `rust-cordis-abi`、`rust-cordis-host` 与 `cordis-cli`，将 `ErrorPayload` 与 `MethodAllowList` 等通用治理收口至 `rust-cordis-core`（如需查阅历史 T2 实现，请参考 `v0.3.0` tag）。
+  - **T3（`corin-process` 受监管子进程隔离）**：独立地址空间与故障域、NDJSON stdio 协议（支持流式信用背压、跨语言 worker）、可选 IO JSON Schema 校验、环境变量过滤、进程树回收、二进制 SHA-256 固定与显式 fail-closed `SandboxPolicy`。
+- **关于历史 T2（同进程 `cdylib` / C ABI）**：自 `0.4.0` 起已彻底移除 `corin-abi`、`corin-host` 与 `corin-cli`，将 `ErrorPayload` 与 `MethodAllowList` 等通用治理收口至 `corin-core`（如需查阅历史 T2 实现，请参考 `v0.3.0` tag）。
 
 ## 快速开始与门禁
 
@@ -82,7 +84,7 @@ Windows GNU 工具链（非 ASCII 路径 / 本地离线缓存）请使用 `.\car
 
 ## 发布状态与文档索引
 
-**可发布 crate（`0.4.0`）**：`rust-cordis-core`、`rust-cordis-macros`、`rust-cordis-process`、`rust-cordis-sdk`（库名 `cordis`）。
+**可发布 crate（`0.4.0`）**：`corin-core`、`corin-macros`、`corin-process`、`corin`（库名 `corin`）。
 
 - 支持契约与证据索引：[`docs/support-contract.md`](docs/support-contract.md)
 - 平台实测矩阵快照：[`docs/platform-matrix.md`](docs/platform-matrix.md)

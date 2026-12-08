@@ -1,10 +1,10 @@
 //! 三平面底座回归测试（SDK & 过程宏层）：
-//! - 平面 1：`#[cordis::plugin(inject(...), optional_inject(...))]` 声明式可选依赖；
-//! - 平面 2：`#[cordis::service]` 通过 autoref 专化保留 `ErrorPayload`、`std::error::Error`、
-//!   `cordis::core::Error`，同时保持纯 `Display`（`String`）零破坏兼容。
+//! - 平面 1：`#[corin::plugin(inject(...), optional_inject(...))]` 声明式可选依赖；
+//! - 平面 2：`#[corin::service]` 通过 autoref 专化保留 `ErrorPayload`、`std::error::Error`、
+//!   `corin::core::Error`，同时保持纯 `Display`（`String`）零破坏兼容。
 
-use cordis::core::{App, Config, Ctx, Outcome, Plugin, TraceRecord, TraceSink};
-use cordis::ErrorPayload;
+use corin::core::{App, Config, Ctx, Outcome, Plugin, TraceRecord, TraceSink};
+use corin::ErrorPayload;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
@@ -19,11 +19,11 @@ impl std::fmt::Display for CustomDomainError {
 
 impl std::error::Error for CustomDomainError {}
 
-#[cordis::service(name = "errsvc", version = 1)]
+#[corin::service(name = "errsvc", version = 1)]
 pub trait ErrSvc {
     async fn fail_payload(&self) -> Result<String, ErrorPayload>;
     async fn fail_std(&self) -> Result<String, CustomDomainError>;
-    async fn fail_boxed(&self) -> Result<String, cordis::core::Error>;
+    async fn fail_boxed(&self) -> Result<String, corin::core::Error>;
     async fn fail_display(&self) -> Result<String, String>;
     async fn ok_echo(&self, v: String) -> Result<String, ErrorPayload>;
 }
@@ -31,7 +31,7 @@ pub trait ErrSvc {
 #[derive(Clone)]
 struct ErrSvcImpl;
 
-#[cordis::service_impl]
+#[corin::service_impl]
 impl ErrSvc for ErrSvcImpl {
     async fn fail_payload(&self) -> Result<String, ErrorPayload> {
         Err(ErrorPayload::new("provider 限流")
@@ -43,10 +43,10 @@ impl ErrSvc for ErrSvcImpl {
         Err(CustomDomainError("bad_state"))
     }
 
-    async fn fail_boxed(&self) -> Result<String, cordis::core::Error> {
+    async fn fail_boxed(&self) -> Result<String, corin::core::Error> {
         Err(
             Box::new(ErrorPayload::new("会话正忙").with_code("engine.session_busy"))
-                as cordis::core::Error,
+                as corin::core::Error,
         )
     }
 
@@ -59,7 +59,7 @@ impl ErrSvc for ErrSvcImpl {
     }
 }
 
-#[cordis::plugin(
+#[corin::plugin(
     version = "0.2.0",
     inject("errsvc@1"),
     optional_inject("tools@1", "memory@1"),
@@ -71,7 +71,7 @@ struct EngineLikePlugin {
 }
 
 impl EngineLikePlugin {
-    async fn apply(&self, ctx: Ctx, _config: Config) -> cordis::core::Result<()> {
+    async fn apply(&self, ctx: Ctx, _config: Config) -> corin::core::Result<()> {
         *self.seen_optional.lock().unwrap() = ctx.fiber().optional_inject_names();
         Ok(())
     }
@@ -100,7 +100,7 @@ async fn plugin_macro_emits_optional_inject_and_version_and_activates_without_op
     let app = App::new();
     ErrSvcService::provide(&app.root, Arc::new(ErrSvcImpl)).unwrap();
     let fiber = app.plugin(Arc::new(plugin), Config::Null).await.unwrap();
-    assert_eq!(fiber.state(), cordis::core::FiberState::Active);
+    assert_eq!(fiber.state(), corin::core::FiberState::Active);
     assert_eq!(
         *seen.lock().unwrap(),
         vec!["memory@1".to_string(), "tools@1".to_string()]
@@ -123,10 +123,10 @@ async fn service_macro_preserves_error_payload_std_error_boxed_error_and_display
         .unwrap_err();
     let payload = err
         .downcast_ref::<ErrorPayload>()
-        .expect("ErrorPayload 必须原样穿过 #[cordis::service] 适配器");
+        .expect("ErrorPayload 必须原样穿过 #[corin::service] 适配器");
     assert_eq!(payload.code, "provider.rate_limited");
     assert_eq!(
-        cordis::core::classify_error_code(err.as_ref(), "fallback"),
+        corin::core::classify_error_code(err.as_ref(), "fallback"),
         "provider.rate_limited"
     );
 
@@ -151,10 +151,10 @@ async fn service_macro_preserves_error_payload_std_error_boxed_error_and_display
         .await
         .unwrap_err();
     assert_eq!(
-        cordis::core::classify_error_code(err.as_ref(), "fallback"),
+        corin::core::classify_error_code(err.as_ref(), "fallback"),
         "engine.session_busy"
     );
-    let converted = cordis::core::to_error_payload(err.as_ref());
+    let converted = corin::core::to_error_payload(err.as_ref());
     assert_eq!(converted.code, "engine.session_busy");
 
     // 4. 普通 String（仅 Display，不实现 std::error::Error）继续零破坏工作
@@ -177,27 +177,27 @@ async fn service_macro_preserves_error_payload_std_error_boxed_error_and_display
     app.close().await;
 }
 
-type MyCallCtx = cordis::CallContext;
+type MyCallCtx = corin::CallContext;
 
-#[cordis::service(
+#[corin::service(
     name = "ctx_svc",
     version = 1,
     trace_native_calls = true,
     stream_window = 16
 )]
 pub trait CtxSvc {
-    async fn inspect(&self, ctx: cordis::CallContext, tag: String) -> Result<Config, ErrorPayload>;
+    async fn inspect(&self, ctx: corin::CallContext, tag: String) -> Result<Config, ErrorPayload>;
     async fn aliased(&self, prefix: String, #[ctx] c: MyCallCtx) -> Result<String, ErrorPayload>;
-    async fn wait_cancel(&self, ctx: cordis::CallContext) -> Result<String, ErrorPayload>;
+    async fn wait_cancel(&self, ctx: corin::CallContext) -> Result<String, ErrorPayload>;
     #[stream]
     async fn chunks(
         &self,
-        ctx: cordis::CallContext,
+        ctx: corin::CallContext,
         count: u32,
-        sink: cordis::core::StreamSink,
+        sink: corin::core::StreamSink,
     ) -> Result<(), ErrorPayload>;
     #[stream]
-    async fn single_chunk(&self, sink: cordis::core::StreamSink) -> Result<(), ErrorPayload>;
+    async fn single_chunk(&self, sink: corin::core::StreamSink) -> Result<(), ErrorPayload>;
 }
 
 #[derive(Clone)]
@@ -205,9 +205,9 @@ struct CtxSvcImpl {
     entered_wait: Arc<tokio::sync::Notify>,
 }
 
-#[cordis::service_impl]
+#[corin::service_impl]
 impl CtxSvc for CtxSvcImpl {
-    async fn inspect(&self, ctx: cordis::CallContext, tag: String) -> Result<Config, ErrorPayload> {
+    async fn inspect(&self, ctx: corin::CallContext, tag: String) -> Result<Config, ErrorPayload> {
         Ok(json!({
             "tag": tag,
             "meta": ctx.caller_meta().cloned(),
@@ -222,7 +222,7 @@ impl CtxSvc for CtxSvcImpl {
         Ok(format!("{prefix}:{cid}"))
     }
 
-    async fn wait_cancel(&self, ctx: cordis::CallContext) -> Result<String, ErrorPayload> {
+    async fn wait_cancel(&self, ctx: corin::CallContext) -> Result<String, ErrorPayload> {
         self.entered_wait.notify_one();
         ctx.cancel().cancelled().await;
         Err(ErrorPayload::new("aborted in handler").with_code("svc.cancelled"))
@@ -230,9 +230,9 @@ impl CtxSvc for CtxSvcImpl {
 
     async fn chunks(
         &self,
-        ctx: cordis::CallContext,
+        ctx: corin::CallContext,
         count: u32,
-        sink: cordis::core::StreamSink,
+        sink: corin::core::StreamSink,
     ) -> Result<(), ErrorPayload> {
         if count == 999 {
             return Err(ErrorPayload::new("bad chunk count").with_code("stream.bad_count"));
@@ -246,7 +246,7 @@ impl CtxSvc for CtxSvcImpl {
             }
             if !matches!(
                 sink.send(json!({ "idx": i })).await,
-                cordis::core::PushOutcome::Sent
+                corin::core::PushOutcome::Sent
             ) {
                 return Ok(());
             }
@@ -255,7 +255,7 @@ impl CtxSvc for CtxSvcImpl {
         Ok(())
     }
 
-    async fn single_chunk(&self, sink: cordis::core::StreamSink) -> Result<(), ErrorPayload> {
+    async fn single_chunk(&self, sink: corin::core::StreamSink) -> Result<(), ErrorPayload> {
         let _ = sink.send(json!({ "ok": true })).await;
         sink.close();
         Ok(())
@@ -283,9 +283,9 @@ async fn service_macro_supports_call_context_stream_trace_and_window() {
     // 1. CallContext 透传（caller_meta via intercept、correlation_id、caller().plugin、未取消）
     let caller_seen = Arc::new(Mutex::new(Config::Null));
     let caller_seen_slot = caller_seen.clone();
-    let caller_plugin = cordis::core::plugin_fn(
+    let caller_plugin = corin::core::plugin_fn(
         "ctx-caller",
-        cordis::core::Inject::of(&["ctx_svc@1"]),
+        corin::core::Inject::of(&["ctx_svc@1"]),
         move |ctx: Ctx, _cfg| {
             let slot = caller_seen_slot.clone();
             Box::pin(async move {
@@ -325,7 +325,7 @@ async fn service_macro_supports_call_context_stream_trace_and_window() {
     assert!(bad_arity.contains("参数信封长度不符"), "{bad_arity}");
 
     // 3. CallOptions::with_cancel 取消在飞值调用
-    let token = cordis::core::CancelToken::new();
+    let token = corin::core::CancelToken::new();
     let root_ctx = app.root.clone();
     let call_token = token.clone();
     let call_task = tokio::spawn(async move {
@@ -335,7 +335,7 @@ async fn service_macro_supports_call_context_stream_trace_and_window() {
                 1,
                 "wait_cancel",
                 json!([]),
-                cordis::CallOptions::new().with_cancel(call_token),
+                corin::CallOptions::new().with_cancel(call_token),
             )
             .await
     });
@@ -343,7 +343,7 @@ async fn service_macro_supports_call_context_stream_trace_and_window() {
     token.cancel();
     let cancel_err = call_task.await.unwrap().unwrap_err();
     assert_eq!(
-        cordis::core::classify_error_code(cancel_err.as_ref(), "fallback"),
+        corin::core::classify_error_code(cancel_err.as_ref(), "fallback"),
         "svc.cancelled"
     );
 
@@ -370,7 +370,7 @@ async fn service_macro_supports_call_context_stream_trace_and_window() {
         Err(err) => err,
     };
     assert_eq!(
-        cordis::core::classify_error_code(stream_err.as_ref(), "fallback"),
+        corin::core::classify_error_code(stream_err.as_ref(), "fallback"),
         "stream.bad_count"
     );
 
@@ -409,7 +409,7 @@ async fn service_macro_supports_call_context_stream_trace_and_window() {
     // 5. T1 typed 直调（CallContext::detached）
     let typed = CtxSvcService::local_direct(&app.root).unwrap();
     let typed_out = typed
-        .aliased("typed".to_string(), cordis::CallContext::detached(None))
+        .aliased("typed".to_string(), corin::CallContext::detached(None))
         .await
         .unwrap();
     assert_eq!(typed_out, "typed:none");
@@ -471,10 +471,10 @@ fn service_level_is_async_stream_gates_all_stream_calls_outside_tokio() {
         Err(err) => err,
     };
     let stream_err = err
-        .downcast_ref::<cordis::core::StreamError>()
+        .downcast_ref::<corin::core::StreamError>()
         .expect("应返回结构化 StreamError");
     assert_eq!(
         stream_err.kind,
-        cordis::core::StreamErrorKind::LifecycleUnavailable
+        corin::core::StreamErrorKind::LifecycleUnavailable
     );
 }

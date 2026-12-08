@@ -1,23 +1,23 @@
-//! cordis-sdk：插件作者用的**人体工学门面**（M6）。
+//! corin-sdk：插件作者用的**人体工学门面**（M6）。
 //!
 //! 三层在这里汇合，插件作者只需要**一条**依赖：
 //!
 //! | 路径 | 是什么 |
 //! |---|---|
-//! | `cordis::core` | 零 `unsafe` 内核（服务容器 / epoch 生命周期 / 统一治理控制面） |
+//! | `corin::core` | 零 `unsafe` 内核（服务容器 / epoch 生命周期 / 统一治理控制面） |
 //! | [`service`] / [`service_impl`] / [`events`] / [`plugin`] / [`config`] | 五个声明过程宏 |
 //! | [`typed`] | 宏展开所依赖的**运行时胶水**（参数信封、载荷编解码、typed `next`） |
 //!
 //! # 五分钟速览
 //!
-//! 下面这段是**真编译**的 doctest（`cargo test -p rust-cordis-sdk --doc`）。
-//! 跨服务调用默认走 `#[cordis::service(envelope = "object")]` 生成的 `<Trait>Client`：
-//! 片段里的类型都是模块级 item（`#[cordis::plugin]` 会生成 `mod …{ use super::… }`），
+//! 下面这段是**真编译**的 doctest（`cargo test -p corin --doc`）。
+//! 跨服务调用默认走 `#[corin::service(envelope = "object")]` 生成的 `<Trait>Client`：
+//! 片段里的类型都是模块级 item（`#[corin::plugin]` 会生成 `mod …{ use super::… }`），
 //! 所以用 `# fn main() {}` 阻止 rustdoc 把整段塞进 `fn main` 里。
 //!
 //! ```rust
 //! # fn main() {}
-//! #[cordis::service(name = "greeter", version = 1, envelope = "object")]
+//! #[corin::service(name = "greeter", version = 1, envelope = "object")]
 //! pub trait Greeter {
 //!     async fn greet(&self, who: String) -> Result<String, String>;
 //! }
@@ -25,20 +25,20 @@
 //! #[derive(Clone)]
 //! struct GreeterImpl;
 //!
-//! #[cordis::service_impl]
+//! #[corin::service_impl]
 //! impl Greeter for GreeterImpl {
 //!     async fn greet(&self, who: String) -> Result<String, String> {
 //!         Ok(format!("hello, {who}"))
 //!     }
 //! }
 //!
-//! #[cordis::plugin(inject("greeter@1"))]
+//! #[corin::plugin(inject("greeter@1"))]
 //! #[derive(Clone)]
 //! struct Consumer;
 //!
 //! impl Consumer {
-//!     async fn apply(&self, ctx: ::cordis::core::Ctx, _config: ::cordis::core::Config)
-//!         -> ::cordis::core::Result<()>
+//!     async fn apply(&self, ctx: ::corin::core::Ctx, _config: ::corin::core::Config)
+//!         -> ::corin::core::Result<()>
 //!     {
 //!         // 默认唯一主路径：经过鉴权、拦截、追踪与取消，T1 / T3 语义一致
 //!         let greeter = GreeterClient::new(&ctx);
@@ -63,11 +63,11 @@
 //!
 //! # 编译期护栏
 //!
-//! `#[cordis::plugin]` 要求作者写固有 `async fn apply`。漏写时必须**编译失败**，
+//! `#[corin::plugin]` 要求作者写固有 `async fn apply`。漏写时必须**编译失败**，
 //! 不能回退到生成的 `Plugin::apply`（那会变成每次挂载递归一层，最终栈溢出）：
 //!
 //! ```compile_fail
-//! #[cordis::plugin]
+//! #[corin::plugin]
 //! #[derive(Clone)]
 //! struct MissingApply;
 //! ```
@@ -75,34 +75,34 @@
 //! 非法 `envelope` 模式、多参数 `#[flatten]` 与未标注 `#[stream]` 的 `StreamSink` 同样在编译期拒绝：
 //!
 //! ```compile_fail
-//! #[cordis::service(envelope = "yaml")]
+//! #[corin::service(envelope = "yaml")]
 //! pub trait BadEnvelope {
 //!     async fn ping(&self) -> Result<(), String>;
 //! }
 //! ```
 //!
 //! ```compile_fail
-//! #[cordis::service(envelope = "object")]
+//! #[corin::service(envelope = "object")]
 //! pub trait BadFlatten {
 //!     async fn run(&self, #[flatten] a: u32, b: u32) -> Result<(), String>;
 //! }
 //! ```
 //!
 //! ```compile_fail
-//! #[cordis::service(envelope = "object")]
+//! #[corin::service(envelope = "object")]
 //! pub trait BadStream {
-//!     async fn events(&self, sink: ::cordis::core::StreamSink) -> Result<(), String>;
+//!     async fn events(&self, sink: ::corin::core::StreamSink) -> Result<(), String>;
 //! }
 //! ```
 
-pub use cordis_core as core;
-pub use cordis_core::{
+pub use corin_core as core;
+pub use corin_core::{
     lifecycle_policy_for, method_allow_list_for, set_lifecycle_policy_for,
     set_method_allow_list_for, CallContext, CallOptions, ErrorPayload, LifecyclePolicy,
     MethodAllowList,
 };
 #[cfg(feature = "macros")]
-pub use cordis_macros::{config, events, plugin, service, service_impl};
+pub use corin_macros::{config, events, plugin, service, service_impl};
 pub use serde;
 pub use serde_json;
 

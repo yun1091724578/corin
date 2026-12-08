@@ -28,11 +28,51 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "cordis-components"
-version = "0.4.0"
+name = "corin"
+version = "1.0.0"
 dependencies = [
- "rust-cordis-core",
- "rust-cordis-sdk",
+ "corin-core",
+ "corin-macros",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "corin-components"
+version = "1.0.0"
+dependencies = [
+ "corin",
+ "corin-core",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "corin-core"
+version = "1.0.0"
+dependencies = [
+ "loom",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "corin-macros"
+version = "1.0.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn",
+]
+
+[[package]]
+name = "corin-process"
+version = "1.0.0"
+dependencies = [
+ "corin-core",
+ "serde",
  "serde_json",
  "tokio",
 ]
@@ -66,11 +106,11 @@ dependencies = [
 
 [[package]]
 name = "harness-spike"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
- "cordis-components",
- "rust-cordis-core",
- "rust-cordis-sdk",
+ "corin",
+ "corin-components",
+ "corin-core",
  "serde_json",
  "tokio",
 ]
@@ -145,11 +185,11 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "modular-service-host"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
- "rust-cordis-core",
- "rust-cordis-process",
- "rust-cordis-sdk",
+ "corin",
+ "corin-core",
+ "corin-process",
  "serde",
  "serde_json",
  "tokio",
@@ -213,50 +253,10 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rsi-substrate"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
- "rust-cordis-core",
- "rust-cordis-process",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rust-cordis-core"
-version = "0.4.0"
-dependencies = [
- "loom",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rust-cordis-macros"
-version = "0.4.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "serde_json",
- "syn",
-]
-
-[[package]]
-name = "rust-cordis-process"
-version = "0.4.0"
-dependencies = [
- "rust-cordis-core",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rust-cordis-sdk"
-version = "0.4.0"
-dependencies = [
- "rust-cordis-core",
- "rust-cordis-macros",
+ "corin-core",
+ "corin-process",
  "serde",
  "serde_json",
  "tokio",
@@ -555,7 +555,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "xtask"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "serde_yaml",

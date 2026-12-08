@@ -1,6 +1,6 @@
 //! 五种事件调度。
 //!
-//! 与 cordis 逐一对齐：`emit` / `parallel` / `serial` / `bail` / `waterfall`。
+//! 与 corin 逐一对齐：`emit` / `parallel` / `serial` / `bail` / `waterfall`。
 //! hook 表是**全局单表**（对应 JS 里 `EventsService` 只挂在 root context 上），
 //! 隔离域的过滤在派发时按调用者传入的 `filter` 施加。
 

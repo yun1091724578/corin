@@ -1,12 +1,12 @@
 //! Non-agent single-process modular service host combining:
-//! - T1 `#[cordis::service]` (`kv@1`, `policy@1`, `gateway@1`)
+//! - T1 `#[corin::service]` (`kv@1`, `policy@1`, `gateway@1`)
 //! - `volatile_paths` hot config update (`policy@1` `max_value_bytes`)
-//! - T3 `rust-cordis-process` supervised worker (`compute@1` + `MethodIoSchema`)
+//! - T3 `corin-process` supervised worker (`compute@1` + `MethodIoSchema`)
 //! - Multi-hop `scope_correlation` + `TraceSink` attribution
 
-use cordis::{CallContext, ErrorPayload};
-use cordis_core::{scope_correlation, BoxFuture, CallOptions, Config, Ctx, Inject, Plugin, Result};
-use cordis_process::{
+use corin::{CallContext, ErrorPayload};
+use corin_core::{scope_correlation, BoxFuture, CallOptions, Config, Ctx, Inject, Plugin, Result};
+use corin_process::{
     default_safe_env_allowlist, MethodIoSchema, ProcessPlugin, ProcessServiceConfig,
     WireErrorCodes, WorkerSpec,
 };
@@ -22,7 +22,7 @@ pub mod carrier_equiv_contract;
 // 1. T1 `kv@1` service
 // ============================================================================
 
-#[cordis::service(name = "kv", version = 1, envelope = "object")]
+#[corin::service(name = "kv", version = 1, envelope = "object")]
 pub trait KvContract {
     async fn put(
         &self,
@@ -47,7 +47,7 @@ pub struct KvService {
     store: RwLock<HashMap<String, String>>,
 }
 
-#[cordis::service_impl]
+#[corin::service_impl]
 impl KvContract for KvService {
     async fn put(
         &self,
@@ -101,7 +101,7 @@ impl Plugin for KvPlugin {
 // 2. T1 `policy@1` service with `volatile_paths` hot-update
 // ============================================================================
 
-#[cordis::service(name = "policy", version = 1, envelope = "object")]
+#[corin::service(name = "policy", version = 1, envelope = "object")]
 pub trait PolicyContract {
     async fn check(
         &self,
@@ -121,7 +121,7 @@ impl PolicyService {
     }
 }
 
-#[cordis::service_impl]
+#[corin::service_impl]
 impl PolicyContract for PolicyService {
     async fn check(
         &self,
@@ -213,7 +213,7 @@ impl Plugin for PolicyPlugin {
 }
 
 // ============================================================================
-// 3. T3 `compute@1` contract & plugin factory (`rust-cordis-process` + `MethodIoSchema`)
+// 3. T3 `compute@1` contract & plugin factory (`corin-process` + `MethodIoSchema`)
 // ============================================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -222,7 +222,7 @@ pub struct ComputeReply {
     pub len: usize,
 }
 
-#[cordis::service(name = "compute", version = 1, envelope = "object")]
+#[corin::service(name = "compute", version = 1, envelope = "object")]
 pub trait ComputeContract {
     async fn transform(&self, text: String) -> std::result::Result<ComputeReply, ErrorPayload>;
     async fn crash(&self) -> std::result::Result<(), ErrorPayload>;
@@ -231,7 +231,7 @@ pub trait ComputeContract {
 #[derive(Default)]
 pub struct ComputeImpl;
 
-#[cordis::service_impl]
+#[corin::service_impl]
 impl ComputeContract for ComputeImpl {
     async fn transform(&self, text: String) -> std::result::Result<ComputeReply, ErrorPayload> {
         let transformed = text.to_ascii_uppercase();
@@ -290,7 +290,7 @@ pub struct GatewayReply {
     pub len: usize,
 }
 
-#[cordis::service(name = "gateway", version = 1, envelope = "object")]
+#[corin::service(name = "gateway", version = 1, envelope = "object")]
 pub trait GatewayContract {
     async fn handle(
         &self,
@@ -305,7 +305,7 @@ pub struct GatewayService {
     ctx: Ctx,
 }
 
-#[cordis::service_impl]
+#[corin::service_impl]
 impl GatewayContract for GatewayService {
     async fn handle(
         &self,

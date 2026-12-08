@@ -128,13 +128,13 @@ pub struct ExternValue(pub Config);
 /// # 为什么内核需要知道"服务可以有方法"
 /// 只有 `ExternValue` 的插件生态是不成立的：插件之间只能交换 JSON *值* 与事件，
 /// 而真实插件的能力形态是**服务方法**（`tools.register()`、`settings.configure()`）。
-/// cordis 文档里那句"其他插件通过 key 查找服务，而非导入具体实现"要落地，
+/// corin 文档里那句"其他插件通过 key 查找服务，而非导入具体实现"要落地，
 /// 就必须有一条"按方法名调用"的通道。
 ///
 /// # 为什么是 trait 而不是具体载体协议
 /// 内核不感知具体传输载体。它只知道三件事：这个服务叫什么、接口版本是多少、
 /// 能不能按方法名调用。跨进程路由、JSON 编解码与传输错误映射全部由外部载体层
-/// （例如 `rust-cordis-process`）实现，于是换载体（子进程/WASM）不动内核。
+/// （例如 `corin-process`）实现，于是换载体（子进程/WASM）不动内核。
 ///
 /// # 版本协商规则
 /// **请求版本 ≤ 提供版本即兼容**（接口只能追加方法，不能改已有方法的语义）。
@@ -166,7 +166,7 @@ pub trait ExternService: Send + Sync + 'static {
         self.is_async_stream()
     }
     /// 该服务是否由内核在 `call_iface` / `call_iface_stream` 结算时
-    /// 写入 [`crate::TraceRecord`]（默认 `false`；`#[cordis::service]` 与 `ProcessService` 默认覆写为 `true`）。
+    /// 写入 [`crate::TraceRecord`]（默认 `false`；`#[corin::service]` 与 `ProcessService` 默认覆写为 `true`）。
     fn trace_native_calls(&self) -> bool {
         false
     }
@@ -229,9 +229,9 @@ pub trait ExternService: Send + Sync + 'static {
     }
 }
 
-/// 由 `#[cordis::service]` 伴生类型实现的强类型服务契约绑定（一线 T3 启动入口）。
+/// 由 `#[corin::service]` 伴生类型实现的强类型服务契约绑定（一线 T3 启动入口）。
 ///
-/// 使用户可以直接把 `<Trait>Service` 与实现对象交给 `cordis_process::serve_service`，
+/// 使用户可以直接把 `<Trait>Service` 与实现对象交给 `corin_process::serve_service`，
 /// 无需接触高级层的 `ExternService` 或手动调用 `.adapter(...)`。
 pub trait ServiceContract<T: Send + Sync + 'static> {
     fn build_service(value: Arc<T>) -> Arc<dyn ExternService>;

@@ -1,5 +1,5 @@
 //! Portable, zero-dependency exhaustive DFS interleaving model checks for hand-written
-//! protocol abstractions of `cordis-core`'s concurrency primitives.
+//! protocol abstractions of `corin-core`'s concurrency primitives.
 //!
 //! IMPORTANT: This file tests hand-written state-machine abstractions (`CancelModel`,
 //! `FiberLoadDisposeModel`, `StoreUnregModel`), NOT the production implementations in
@@ -10,7 +10,7 @@
 //! Complements `tests/loom_lifecycle.rs` (which runs `loom::model` on Linux / macOS / Windows MSVC)
 //! by running on all platforms including `windows-gnu`.
 
-use cordis_core::FiberState;
+use corin_core::FiberState;
 
 /// Exhaustively explores all interleavings of `n` actors, where each actor executes
 /// a sequence of atomic steps until completion (or blocked). Detects deadlocks and

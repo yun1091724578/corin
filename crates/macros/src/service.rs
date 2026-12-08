@@ -1,4 +1,4 @@
-//! `#[cordis::service]` / `#[cordis::service_impl]`（M6，D2）。
+//! `#[corin::service]` / `#[corin::service_impl]`（M6，D2）。
 //!
 //! # 脱糖与控制面透传
 //! 1. `async fn` 不是 `dyn` 兼容的 ⇒ 脱糖成 `fn m<'a>(&'a self, …) -> ServiceFuture<'a, …>`
@@ -7,8 +7,8 @@
 //! 3. `Dyn::new(Arc<dyn T>)` 会得到 `Arc<Arc<dyn T>>` ⇒ 值形态是 `Iface<dyn T>`（内核侧，M6）；
 //! 4. 支持按值声明 `CallContext`（或 `#[ctx]` 标注别名）、`#[stream]` + `StreamSink`（或 `#[sink]`
 //!    标注别名），以及 `trace_native_calls = true` / `stream_window = N`。
-//!    - 控制参数按**精确语法路径**识别（`CallContext` / `cordis::CallContext` / `cordis::core::CallContext`
-//!      等；`StreamSink` / `cordis::core::StreamSink` 等，不含 `cordis::StreamSink`），类型别名必须加
+//!    - 控制参数按**精确语法路径**识别（`CallContext` / `corin::CallContext` / `corin::core::CallContext`
+//!      等；`StreamSink` / `corin::core::StreamSink` 等，不含 `corin::StreamSink`），类型别名必须加
 //!      `#[ctx]` / `#[sink]`；用户自定义 JSON 参数应避免使用裸名 `CallContext` / `StreamSink`；
 //!    - `ExternService::is_async_stream()` 是**服务级**布尔值：trait 中只要存在至少一个生效的
 //!      `#[stream]` 方法，整个适配器都返回 `true`，同一服务上的普通方法经 `call_iface_stream`
@@ -38,7 +38,7 @@ pub fn service(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream>
 }
 
 pub fn service_impl(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    attr::expect_empty(args, "cordis::service_impl")?;
+    attr::expect_empty(args, "corin::service_impl")?;
     expand_impl(syn::parse2(item)?)
 }
 
@@ -168,10 +168,10 @@ fn is_call_context_type(ty: &Type) -> bool {
         &[
             &["CallContext"],
             &["core", "CallContext"],
-            &["cordis", "CallContext"],
-            &["cordis", "core", "CallContext"],
-            &["cordis_core", "CallContext"],
-            &["rust_cordis_core", "CallContext"],
+            &["corin", "CallContext"],
+            &["corin", "core", "CallContext"],
+            &["corin_core", "CallContext"],
+            &["corin_core", "CallContext"],
         ],
     )
 }
@@ -182,9 +182,9 @@ fn is_stream_sink_type(ty: &Type) -> bool {
         &[
             &["StreamSink"],
             &["core", "StreamSink"],
-            &["cordis", "core", "StreamSink"],
-            &["cordis_core", "StreamSink"],
-            &["rust_cordis_core", "StreamSink"],
+            &["corin", "core", "StreamSink"],
+            &["corin_core", "StreamSink"],
+            &["corin_core", "StreamSink"],
         ],
     )
 }
@@ -490,7 +490,7 @@ impl Method {
         });
         quote! {
             fn #ident<'async_trait>(&'async_trait self, #(#rendered_params),*)
-                -> ::cordis::core::ServiceFuture<'async_trait, #output>
+                -> ::corin::core::ServiceFuture<'async_trait, #output>
         }
     }
 }
@@ -498,7 +498,7 @@ impl Method {
 fn convert_service_error_expr(companion: &Ident) -> TokenStream {
     quote! {
         {
-            use ::cordis::typed::service::{
+            use ::corin::typed::service::{
                 ErrorAdapter, IntoServiceDisplayError, IntoServiceErrorPayload,
                 IntoServiceStdError,
             };
@@ -530,14 +530,14 @@ fn build_open_and_takes(
         (
             quote!(),
             vec![
-                quote!(let a0: #arg_type = ::cordis::typed::service::open_flatten::<#arg_type>(#companion::NAME, method.as_str(), args, #arg_name)?;),
+                quote!(let a0: #arg_type = ::corin::typed::service::open_flatten::<#arg_type>(#companion::NAME, method.as_str(), args, #arg_name)?;),
             ],
         )
     } else if envelope == EnvelopeMode::Object {
         let open = if arity == 0 {
-            quote!(let _ = ::cordis::typed::service::open_object(#companion::NAME, method.as_str(), args)?;)
+            quote!(let _ = ::corin::typed::service::open_object(#companion::NAME, method.as_str(), args)?;)
         } else {
-            quote!(let mut envelope = ::cordis::typed::service::open_object(#companion::NAME, method.as_str(), args)?;)
+            quote!(let mut envelope = ::corin::typed::service::open_object(#companion::NAME, method.as_str(), args)?;)
         };
         let takes = json_args
             .iter()
@@ -554,9 +554,9 @@ fn build_open_and_takes(
     } else {
         let open = if arity == 0 {
             // 零参数方法不开游标：免得生成一个没用的绑定（也会招来 unused 警告）。
-            quote!(::cordis::typed::service::open(#companion::NAME, method.as_str(), args, 0)?;)
+            quote!(::corin::typed::service::open(#companion::NAME, method.as_str(), args, 0)?;)
         } else {
-            quote!(let mut envelope = ::cordis::typed::service::open(#companion::NAME, method.as_str(), args, #arity)?;)
+            quote!(let mut envelope = ::corin::typed::service::open(#companion::NAME, method.as_str(), args, #arity)?;)
         };
         let takes = json_args
             .iter()
@@ -690,7 +690,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             quote! {
                 #(#cfgs)*
                 #method_name => {
-                    ::core::result::Result::Err(::cordis::typed::service::stream_only_method(
+                    ::core::result::Result::Err(::corin::typed::service::stream_only_method(
                         #companion::NAME,
                         method.as_str(),
                     ))
@@ -707,7 +707,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                     let value = inner.#call(#(#call_args),*)
                         .await
                         .map_err(|err| #err_convert)?;
-                    ::cordis::typed::service::reply(#companion::NAME, method.as_str(), value)
+                    ::corin::typed::service::reply(#companion::NAME, method.as_str(), value)
                 }
             }
         }
@@ -801,14 +801,14 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
 
             fn call_stream(
                 &self,
-                call_ctx: ::cordis::core::CallContext,
+                call_ctx: ::corin::core::CallContext,
                 method: ::std::string::String,
-                args: ::cordis::core::Config,
-                sink: ::cordis::core::StreamSink,
-            ) -> ::cordis::core::BoxFuture<::cordis::core::Result<()>> {
+                args: ::corin::core::Config,
+                sink: ::corin::core::StreamSink,
+            ) -> ::corin::core::BoxFuture<::corin::core::Result<()>> {
                 match method.as_str() {
                     #(#stream_arms)*
-                    _ => ::cordis::typed::service::deliver_single_value_stream(
+                    _ => ::corin::typed::service::deliver_single_value_stream(
                         self.call(call_ctx, method, args),
                         sink,
                     ),
@@ -854,7 +854,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                 let raw_arg = ident.to_string();
                 let arg_name = raw_arg.strip_prefix("r#").unwrap_or(&raw_arg);
                 quote! {
-                    let __payload = ::cordis::typed::service::encode_arg(
+                    let __payload = ::corin::typed::service::encode_arg(
                         #companion::NAME,
                         #method_name,
                         #arg_name,
@@ -869,7 +869,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                     quote! {
                         __map.insert(
                             #arg_name.to_string(),
-                            ::cordis::typed::service::encode_arg(
+                            ::corin::typed::service::encode_arg(
                                 #companion::NAME,
                                 #method_name,
                                 #arg_name,
@@ -879,9 +879,9 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                     }
                 });
                 quote! {
-                    let mut __map = ::cordis::serde_json::Map::new();
+                    let mut __map = ::corin::serde_json::Map::new();
                     #(#inserts)*
-                    let __payload = ::cordis::core::Config::Object(__map);
+                    let __payload = ::corin::core::Config::Object(__map);
                 }
             } else {
                 let pushes = json_args.iter().map(|p| {
@@ -889,7 +889,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                     let raw_arg = ident.to_string();
                     let arg_name = raw_arg.strip_prefix("r#").unwrap_or(&raw_arg);
                     quote! {
-                        ::cordis::typed::service::encode_arg(
+                        ::corin::typed::service::encode_arg(
                             #companion::NAME,
                             #method_name,
                             #arg_name,
@@ -898,7 +898,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                     }
                 });
                 quote! {
-                    let __payload = ::cordis::core::Config::Array(::std::vec![#(#pushes),*]);
+                    let __payload = ::corin::core::Config::Array(::std::vec![#(#pushes),*]);
                 }
             };
             if method.is_stream {
@@ -907,7 +907,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                     pub fn #m_ident(
                         &self,
                         #(#sig_params),*
-                    ) -> ::cordis::core::Result<::cordis::core::AsyncStream> {
+                    ) -> ::corin::core::Result<::corin::core::AsyncStream> {
                         self.#m_with_ident(#(#fwd_args,)* self.options.clone())
                     }
 
@@ -915,8 +915,8 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                     pub fn #m_with_ident(
                         &self,
                         #(#sig_params,)*
-                        opts: ::cordis::core::CallOptions,
-                    ) -> ::cordis::core::Result<::cordis::core::AsyncStream> {
+                        opts: ::corin::core::CallOptions,
+                    ) -> ::corin::core::Result<::corin::core::AsyncStream> {
                         #encode_payload
                         self.ctx.call_iface_stream_with(
                             #companion::KEY,
@@ -934,7 +934,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                     pub async fn #m_ident(
                         &self,
                         #(#sig_params),*
-                    ) -> ::cordis::core::Result<#ok_ty> {
+                    ) -> ::corin::core::Result<#ok_ty> {
                         self.#m_with_ident(#(#fwd_args,)* self.options.clone()).await
                     }
 
@@ -942,8 +942,8 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                     pub async fn #m_with_ident(
                         &self,
                         #(#sig_params,)*
-                        opts: ::cordis::core::CallOptions,
-                    ) -> ::cordis::core::Result<#ok_ty> {
+                        opts: ::corin::core::CallOptions,
+                    ) -> ::corin::core::Result<#ok_ty> {
                         #encode_payload
                         let __raw = self.ctx.call_iface_with(
                             #companion::KEY,
@@ -952,7 +952,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                             __payload,
                             opts,
                         ).await?;
-                        ::cordis::typed::service::decode_reply::<#ok_ty>(
+                        ::corin::typed::service::decode_reply::<#ok_ty>(
                             #companion::NAME,
                             #method_name,
                             __raw,
@@ -969,7 +969,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             #(#emitted)*
         }
 
-        /// 由 `#[cordis::service]` 生成的伴生类型：服务的键、访问器与注册入口。
+        /// 由 `#[corin::service]` 生成的伴生类型：服务的键、访问器与注册入口。
         ///
         /// 名字是 trait 名 + `Service`；与既有类型撞名时改 trait 名即可。
         #vis struct #companion;
@@ -986,8 +986,8 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             ///
             /// 默认跨载体治理调用请使用对应 `*Client::new(&ctx)`；仅在同进程内部高频直调等显式旁路场景使用本方法。
             pub fn local_direct(
-                ctx: &::cordis::core::Ctx,
-            ) -> ::core::result::Result<::std::sync::Arc<dyn #trait_ident>, ::cordis::core::ResolveError> {
+                ctx: &::corin::core::Ctx,
+            ) -> ::core::result::Result<::std::sync::Arc<dyn #trait_ident>, ::corin::core::ResolveError> {
                 ctx.iface::<dyn #trait_ident>(Self::KEY)
             }
 
@@ -997,31 +997,31 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                 note = "use `<Trait>Client::new(&ctx)` for governed cross-carrier calls, or `local_direct(&ctx)` for an explicit T1 bypass"
             )]
             pub fn of(
-                ctx: &::cordis::core::Ctx,
-            ) -> ::core::result::Result<::std::sync::Arc<dyn #trait_ident>, ::cordis::core::ResolveError> {
+                ctx: &::corin::core::Ctx,
+            ) -> ::core::result::Result<::std::sync::Arc<dyn #trait_ident>, ::corin::core::ResolveError> {
                 Self::local_direct(ctx)
             }
 
             /// 把一个实现注册成这个服务：typed 面与 JSON 面指向**同一份实现**
             /// （一个 key 在实现域内只能有一个实现）。
             pub fn provide<T: #trait_ident + 'static>(
-                ctx: &::cordis::core::Ctx,
+                ctx: &::corin::core::Ctx,
                 value: ::std::sync::Arc<T>,
-            ) -> ::cordis::core::Result<::cordis::core::Disposable> {
+            ) -> ::corin::core::Result<::corin::core::Disposable> {
                 Self::provide_with_variant(ctx, value, #default_variant_expr)
             }
 
             /// 带显式 `variant_sha256` 指纹注册服务（覆盖宏属性缺省值）。
             pub fn provide_with_variant<T: #trait_ident + 'static>(
-                ctx: &::cordis::core::Ctx,
+                ctx: &::corin::core::Ctx,
                 value: ::std::sync::Arc<T>,
                 variant_sha256: ::core::option::Option<::std::sync::Arc<str>>,
-            ) -> ::cordis::core::Result<::cordis::core::Disposable> {
+            ) -> ::corin::core::Result<::corin::core::Disposable> {
                 let typed: ::std::sync::Arc<dyn #trait_ident> = value;
                 let json = Self::adapter_with_variant(typed.clone(), variant_sha256);
                 ctx.provide(
                     Self::KEY,
-                    ::cordis::core::Dyn::new(::cordis::core::Iface::<dyn #trait_ident>(typed))
+                    ::corin::core::Dyn::new(::corin::core::Iface::<dyn #trait_ident>(typed))
                         .with_adapter(json),
                 )
             }
@@ -1029,7 +1029,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             /// JSON 面适配器（`<Trait>Client`、T3 载体与 `Ctx::call_iface` 走它）。
             pub fn adapter(
                 inner: ::std::sync::Arc<dyn #trait_ident>,
-            ) -> ::std::sync::Arc<dyn ::cordis::core::ExternService> {
+            ) -> ::std::sync::Arc<dyn ::corin::core::ExternService> {
                 Self::adapter_with_variant(inner, #default_variant_expr)
             }
 
@@ -1037,7 +1037,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             pub fn adapter_with_variant(
                 inner: ::std::sync::Arc<dyn #trait_ident>,
                 variant_sha256: ::core::option::Option<::std::sync::Arc<str>>,
-            ) -> ::std::sync::Arc<dyn ::cordis::core::ExternService> {
+            ) -> ::std::sync::Arc<dyn ::corin::core::ExternService> {
                 ::std::sync::Arc::new(#adapter {
                     inner,
                     variant_sha256,
@@ -1045,35 +1045,35 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             }
         }
 
-        impl<T: #trait_ident + 'static> ::cordis::core::ServiceContract<T> for #companion {
+        impl<T: #trait_ident + 'static> ::corin::core::ServiceContract<T> for #companion {
             fn build_service(
                 value: ::std::sync::Arc<T>,
-            ) -> ::std::sync::Arc<dyn ::cordis::core::ExternService> {
+            ) -> ::std::sync::Arc<dyn ::corin::core::ExternService> {
                 let typed: ::std::sync::Arc<dyn #trait_ident> = value;
                 Self::adapter(typed)
             }
         }
 
-        /// 由 `#[cordis::service]` 生成的强类型客户端（跨 T1/T3 统一走 `call_iface_with` / `call_iface_stream_with`）。
+        /// 由 `#[corin::service]` 生成的强类型客户端（跨 T1/T3 统一走 `call_iface_with` / `call_iface_stream_with`）。
         #[derive(Clone)]
         #vis struct #client {
-            ctx: ::cordis::core::Ctx,
-            options: ::cordis::core::CallOptions,
+            ctx: ::corin::core::Ctx,
+            options: ::corin::core::CallOptions,
         }
 
         impl #client {
-            pub fn new(ctx: &::cordis::core::Ctx) -> Self {
+            pub fn new(ctx: &::corin::core::Ctx) -> Self {
                 Self {
                     ctx: ctx.clone(),
-                    options: ::cordis::core::CallOptions::new(),
+                    options: ::corin::core::CallOptions::new(),
                 }
             }
 
-            pub fn from_ctx(ctx: &::cordis::core::Ctx) -> Self {
+            pub fn from_ctx(ctx: &::corin::core::Ctx) -> Self {
                 Self::new(ctx)
             }
 
-            pub fn with_options(mut self, options: ::cordis::core::CallOptions) -> Self {
+            pub fn with_options(mut self, options: ::corin::core::CallOptions) -> Self {
                 self.options = options;
                 self
             }
@@ -1081,7 +1081,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             #(#client_methods)*
         }
 
-        /// typed 服务的 JSON 面（由 `#[cordis::service]` 生成）。
+        /// typed 服务的 JSON 面（由 `#[corin::service]` 生成）。
         ///
         /// 与 typed 面持有**同一个** `Arc`：两条通道打到同一份实现。
         /// 支持按值声明 `CallContext`（或 `#[ctx]` 标注别名）、`#[stream]` + `StreamSink`
@@ -1091,7 +1091,7 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             variant_sha256: ::core::option::Option<::std::sync::Arc<str>>,
         }
 
-        impl ::cordis::core::ExternService for #adapter {
+        impl ::corin::core::ExternService for #adapter {
             fn service(&self) -> &str {
                 #companion::NAME
             }
@@ -1119,16 +1119,16 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
 
             fn call(
                 &self,
-                call_ctx: ::cordis::core::CallContext,
+                call_ctx: ::corin::core::CallContext,
                 method: ::std::string::String,
-                args: ::cordis::core::Config,
-            ) -> ::cordis::core::BoxFuture<::cordis::core::Result<::cordis::core::Config>> {
+                args: ::corin::core::Config,
+            ) -> ::corin::core::BoxFuture<::corin::core::Result<::corin::core::Config>> {
                 let inner = self.inner.clone();
                 ::std::boxed::Box::pin(async move {
                     let _ = &call_ctx;
                     match method.as_str() {
                         #(#arms)*
-                        other => ::core::result::Result::Err(::cordis::typed::service::unknown_method(
+                        other => ::core::result::Result::Err(::corin::typed::service::unknown_method(
                             #companion::NAME,
                             other,
                             &[#(#method_entries),*],
@@ -1156,7 +1156,7 @@ fn extract_result_ok_type(output: &Type) -> TokenStream {
             }
         }
     }
-    quote!(::cordis::core::Config)
+    quote!(::corin::core::Config)
 }
 
 // ------------------------------------------------------------------ impl 侧
@@ -1177,7 +1177,7 @@ fn expand_impl(item: ItemImpl) -> syn::Result<TokenStream> {
     if !item.generics.params.is_empty() || item.generics.where_clause.is_some() {
         return Err(syn::Error::new_spanned(
             &item.generics,
-            "服务 impl 不能带泛型参数或 where 子句（与 `#[cordis::service]` 的 trait 侧同一限制）",
+            "服务 impl 不能带泛型参数或 where 子句（与 `#[corin::service]` 的 trait 侧同一限制）",
         ));
     }
     let item_attrs = &item.attrs;

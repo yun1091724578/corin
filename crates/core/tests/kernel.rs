@@ -1,9 +1,9 @@
 //! 内核语义验证。
 //!
-//! 每条测试对应 cordis 的一个**行为契约**（不是实现细节），跨语言必须成立。
+//! 每条测试对应 corin 的一个**行为契约**（不是实现细节），跨语言必须成立。
 //! 注释里给出对应的 JS 测试文件，便于对照。
 
-use cordis_core::{App, Config, Ctx, Dyn, Inject, Mode, Result};
+use corin_core::{App, Config, Ctx, Dyn, Inject, Mode, Result};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +11,7 @@ fn json(value: &str) -> Config {
     serde_json::from_str(value).unwrap()
 }
 
-fn noop_apply() -> impl Fn(Ctx, Config) -> cordis_core::BoxFuture<Result<()>> + Send + Sync + 'static
+fn noop_apply() -> impl Fn(Ctx, Config) -> corin_core::BoxFuture<Result<()>> + Send + Sync + 'static
 {
     |_ctx, _cfg| Box::pin(async { Ok(()) })
 }
@@ -22,14 +22,14 @@ fn noop_apply() -> impl Fn(Ctx, Config) -> cordis_core::BoxFuture<Result<()>> + 
 async fn service_provider_and_consumer() {
     let app = App::new();
 
-    let provider = cordis_core::plugin_fn("provider", Inject::default(), |ctx: Ctx, _cfg| {
+    let provider = corin_core::plugin_fn("provider", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ctx.provide("greeting", Dyn::new("hello".to_string()))?;
             Ok(())
         })
     });
     let consumer =
-        cordis_core::plugin_fn("consumer", Inject::of(&["greeting"]), |ctx: Ctx, _cfg| {
+        corin_core::plugin_fn("consumer", Inject::of(&["greeting"]), |ctx: Ctx, _cfg| {
             Box::pin(async move {
                 let value = ctx.require_as::<String>("greeting").unwrap();
                 assert_eq!(&*value, "hello");
@@ -40,7 +40,7 @@ async fn service_provider_and_consumer() {
     // 先挂消费者：它必须停在 PENDING，且读服务会给出"未就绪"的错误。
     let consumer_fiber = app.root.plugin(consumer, Config::Null);
     consumer_fiber.settle().await;
-    assert_eq!(consumer_fiber.state(), cordis_core::FiberState::Pending);
+    assert_eq!(consumer_fiber.state(), corin_core::FiberState::Pending);
     assert!(app.root.require("greeting").is_err());
 
     // 再挂提供者：消费者应当被自动拉起。
@@ -48,8 +48,8 @@ async fn service_provider_and_consumer() {
     provider_fiber.settle().await;
     consumer_fiber.settle().await;
 
-    assert_eq!(provider_fiber.state(), cordis_core::FiberState::Active);
-    assert_eq!(consumer_fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(provider_fiber.state(), corin_core::FiberState::Active);
+    assert_eq!(consumer_fiber.state(), corin_core::FiberState::Active);
 }
 
 /// 提供者卸载 → 消费者自动卸载；提供者回来 → 消费者自动重载。
@@ -59,7 +59,7 @@ async fn provider_teardown_unloads_consumers() {
     let app = App::new();
     let activations = Arc::new(AtomicUsize::new(0));
 
-    let provider = cordis_core::plugin_fn("provider", Inject::default(), |ctx: Ctx, _cfg| {
+    let provider = corin_core::plugin_fn("provider", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ctx.provide("svc", Dyn::new(1u32))?;
             Ok(())
@@ -68,7 +68,7 @@ async fn provider_teardown_unloads_consumers() {
 
     let counter = activations.clone();
     let consumer =
-        cordis_core::plugin_fn("consumer", Inject::of(&["svc"]), move |_ctx: Ctx, _cfg| {
+        corin_core::plugin_fn("consumer", Inject::of(&["svc"]), move |_ctx: Ctx, _cfg| {
             let counter = counter.clone();
             Box::pin(async move {
                 counter.fetch_add(1, Ordering::SeqCst);
@@ -81,19 +81,19 @@ async fn provider_teardown_unloads_consumers() {
     let consumer_fiber = app.root.plugin(consumer.clone(), Config::Null);
     consumer_fiber.settle().await;
     assert_eq!(activations.load(Ordering::SeqCst), 1);
-    assert_eq!(consumer_fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(consumer_fiber.state(), corin_core::FiberState::Active);
 
     // 停用提供者 → 消费者必须跟着卸载（不是被删掉，而是回到 PENDING）。
     provider_fiber.dispose().await;
     consumer_fiber.settle().await;
-    assert_eq!(consumer_fiber.state(), cordis_core::FiberState::Pending);
+    assert_eq!(consumer_fiber.state(), corin_core::FiberState::Pending);
 
     // 提供者回来 → 消费者重新激活。
     let provider_again = app.root.plugin(provider, Config::Null);
     provider_again.settle().await;
     consumer_fiber.settle().await;
     assert_eq!(activations.load(Ordering::SeqCst), 2);
-    assert_eq!(consumer_fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(consumer_fiber.state(), corin_core::FiberState::Active);
 }
 
 /// effect 必须**逆序**释放，且父 fiber 卸载会递归卸载子 fiber。
@@ -105,17 +105,15 @@ async fn effects_release_in_reverse_order_and_parent_dispose_is_recursive() {
 
     let log_first = order.clone();
     let log_second = order.clone();
-    let parent = cordis_core::plugin_fn("parent", Inject::default(), move |ctx: Ctx, _cfg| {
+    let parent = corin_core::plugin_fn("parent", Inject::default(), move |ctx: Ctx, _cfg| {
         let log_first = log_first.clone();
         let log_second = log_second.clone();
         Box::pin(async move {
             ctx.effect(move |_| {
-                cordis_core::Disposable::sync(move || {
-                    log_first.lock().unwrap().push("first".into())
-                })
+                corin_core::Disposable::sync(move || log_first.lock().unwrap().push("first".into()))
             });
             ctx.effect(move |_| {
-                cordis_core::Disposable::sync(move || {
+                corin_core::Disposable::sync(move || {
                     log_second.lock().unwrap().push("second".into())
                 })
             });
@@ -124,13 +122,11 @@ async fn effects_release_in_reverse_order_and_parent_dispose_is_recursive() {
     });
 
     let log_child = order.clone();
-    let child = cordis_core::plugin_fn("child", Inject::default(), move |ctx: Ctx, _cfg| {
+    let child = corin_core::plugin_fn("child", Inject::default(), move |ctx: Ctx, _cfg| {
         let log_child = log_child.clone();
         Box::pin(async move {
             ctx.effect(move |_| {
-                cordis_core::Disposable::sync(move || {
-                    log_child.lock().unwrap().push("child".into())
-                })
+                corin_core::Disposable::sync(move || log_child.lock().unwrap().push("child".into()))
             });
             Ok(())
         })
@@ -141,7 +137,7 @@ async fn effects_release_in_reverse_order_and_parent_dispose_is_recursive() {
     // 子插件挂在**父 fiber 的上下文**上，因此生命周期由父级 effect 拥有。
     let child_fiber = parent_fiber.ctx().plugin(child, Config::Null);
     child_fiber.settle().await;
-    assert_eq!(child_fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(child_fiber.state(), corin_core::FiberState::Active);
 
     // 卸载父级：子 fiber 必须递归卸载，父级自身的 effect 必须逆序释放。
     parent_fiber.dispose().await;
@@ -158,18 +154,18 @@ async fn disposing_the_root_unloads_children_and_effects() {
 
     let root_cleanup = cleaned.clone();
     app.root.effect(move |_| {
-        cordis_core::Disposable::sync(move || {
+        corin_core::Disposable::sync(move || {
             root_cleanup.fetch_add(1, Ordering::SeqCst);
         })
     });
 
     let child_cleanup = cleaned.clone();
-    let child = cordis_core::plugin_fn("root-child", Inject::default(), move |ctx: Ctx, _cfg| {
+    let child = corin_core::plugin_fn("root-child", Inject::default(), move |ctx: Ctx, _cfg| {
         let child_cleanup = child_cleanup.clone();
         Box::pin(async move {
             ctx.provide("root-child-svc", Dyn::new(1u32))?;
             ctx.effect(move |_| {
-                cordis_core::Disposable::sync(move || {
+                corin_core::Disposable::sync(move || {
                     child_cleanup.fetch_add(1, Ordering::SeqCst);
                 })
             });
@@ -178,14 +174,14 @@ async fn disposing_the_root_unloads_children_and_effects() {
     });
     let child_fiber = app.root.plugin(child, Config::Null);
     child_fiber.settle().await;
-    assert_eq!(child_fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(child_fiber.state(), corin_core::FiberState::Active);
     assert!(app.root.require("root-child-svc").is_ok());
 
     // 根 fiber 的 `running` 是 None（它从不 load），但 dispose 仍必须走 unload。
     app.root_fiber().dispose().await;
 
     assert!(child_fiber.is_disposed(), "根处置必须递归处置子插件");
-    assert_eq!(child_fiber.state(), cordis_core::FiberState::Disposed);
+    assert_eq!(child_fiber.state(), corin_core::FiberState::Disposed);
     assert_eq!(
         cleaned.load(Ordering::SeqCst),
         2,
@@ -207,7 +203,7 @@ async fn app_close_disposes_the_tree_and_clears_root_hooks() {
 
     let root_cleanup = cleaned.clone();
     root.effect(move |_| {
-        cordis_core::Disposable::sync(move || {
+        corin_core::Disposable::sync(move || {
             root_cleanup.fetch_add(1, Ordering::SeqCst);
         })
     });
@@ -215,7 +211,7 @@ async fn app_close_disposes_the_tree_and_clears_root_hooks() {
     assert_eq!(store.hook_count("app-close/probe"), 1, "根级 hook 已注册");
 
     let child_cleanup = cleaned.clone();
-    let child = cordis_core::plugin_fn(
+    let child = corin_core::plugin_fn(
         "app-close-child",
         Inject::default(),
         move |ctx: Ctx, _cfg| {
@@ -223,7 +219,7 @@ async fn app_close_disposes_the_tree_and_clears_root_hooks() {
             Box::pin(async move {
                 ctx.provide("app-close-svc", Dyn::new(1u32))?;
                 ctx.effect(move |_| {
-                    cordis_core::Disposable::sync(move || {
+                    corin_core::Disposable::sync(move || {
                         child_cleanup.fetch_add(1, Ordering::SeqCst);
                     })
                 });
@@ -261,13 +257,13 @@ async fn app_close_disposes_the_tree_and_clears_root_hooks() {
 async fn disposed_fiber_reports_terminal_state() {
     let app = App::new();
     let fiber = app.root.plugin(
-        cordis_core::plugin_fn("terminal", Inject::default(), noop_apply()),
+        corin_core::plugin_fn("terminal", Inject::default(), noop_apply()),
         Config::Null,
     );
     fiber.settle().await;
     fiber.dispose().await;
     assert!(fiber.is_disposed());
-    assert_eq!(fiber.state(), cordis_core::FiberState::Disposed);
+    assert_eq!(fiber.state(), corin_core::FiberState::Disposed);
 }
 
 /// 加载期在**派生 isolate ctx** 上 provide，激活时必须按实际注册的 realm 通知
@@ -275,31 +271,30 @@ async fn disposed_fiber_reports_terminal_state() {
 #[tokio::test]
 async fn derived_isolate_provide_notifies_same_realm_consumer() {
     let app = App::new();
-    let provider = cordis_core::plugin_fn("iso-provider", Inject::default(), |ctx: Ctx, _cfg| {
+    let provider = corin_core::plugin_fn("iso-provider", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             let iso = ctx.isolate("svc", Some(7));
             iso.provide("svc", Dyn::new(42u32))?;
             Ok(())
         })
     });
-    let consumer =
-        cordis_core::plugin_fn("iso-consumer", Inject::of(&["svc"]), |ctx: Ctx, _cfg| {
-            Box::pin(async move {
-                let value = ctx.require_as::<u32>("svc")?;
-                assert_eq!(*value, 42);
-                Ok(())
-            })
-        });
+    let consumer = corin_core::plugin_fn("iso-consumer", Inject::of(&["svc"]), |ctx: Ctx, _cfg| {
+        Box::pin(async move {
+            let value = ctx.require_as::<u32>("svc")?;
+            assert_eq!(*value, 42);
+            Ok(())
+        })
+    });
 
     let iso = app.root.isolate("svc", Some(7));
     let consumer_fiber = iso.plugin(consumer, Config::Null);
     consumer_fiber.settle().await;
-    assert_eq!(consumer_fiber.state(), cordis_core::FiberState::Pending);
+    assert_eq!(consumer_fiber.state(), corin_core::FiberState::Pending);
 
     let provider_fiber = app.root.plugin(provider, Config::Null);
     provider_fiber.settle().await;
     consumer_fiber.settle().await;
-    assert_eq!(consumer_fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(consumer_fiber.state(), corin_core::FiberState::Active);
 }
 
 /// 父 fiber 挂一个提供服务的子 fiber，父卸载时子 provide disposer 不得与父
@@ -307,13 +302,13 @@ async fn derived_isolate_provide_notifies_same_realm_consumer() {
 #[tokio::test]
 async fn parent_with_provider_child_disposes_without_deadlock() {
     let app = App::new();
-    let child = cordis_core::plugin_fn("child-provider", Inject::default(), |ctx: Ctx, _cfg| {
+    let child = corin_core::plugin_fn("child-provider", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ctx.provide("svc", Dyn::new(1u32))?;
             Ok(())
         })
     });
-    let parent = cordis_core::plugin_fn(
+    let parent = corin_core::plugin_fn(
         "parent-with-child",
         Inject::default(),
         move |ctx: Ctx, _cfg| {
@@ -328,7 +323,7 @@ async fn parent_with_provider_child_disposes_without_deadlock() {
 
     let parent_fiber = app.root.plugin(parent, Config::Null);
     parent_fiber.settle().await;
-    assert_eq!(parent_fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(parent_fiber.state(), corin_core::FiberState::Active);
 
     let result =
         tokio::time::timeout(std::time::Duration::from_secs(2), parent_fiber.dispose()).await;
@@ -340,7 +335,7 @@ async fn parent_with_provider_child_disposes_without_deadlock() {
 #[tokio::test]
 async fn plugin_runtime_is_shared_across_instances() {
     let app = App::new();
-    let plugin = cordis_core::plugin_fn("multi", Inject::default(), noop_apply());
+    let plugin = corin_core::plugin_fn("multi", Inject::default(), noop_apply());
 
     let first = app.root.plugin(plugin.clone(), Config::Null);
     first.settle().await;
@@ -367,7 +362,7 @@ async fn isolate_realms_are_independent() {
     let seen = Arc::new(Mutex::new(Vec::<String>::new()));
 
     let make_provider = |value: &'static str| {
-        cordis_core::plugin_fn("provider", Inject::default(), move |ctx: Ctx, _cfg| {
+        corin_core::plugin_fn("provider", Inject::default(), move |ctx: Ctx, _cfg| {
             Box::pin(async move {
                 ctx.provide("slot", Dyn::new(value.to_string()))?;
                 Ok(())
@@ -384,7 +379,7 @@ async fn isolate_realms_are_independent() {
     fiber_b.settle().await;
 
     let observed = seen.clone();
-    let reader = cordis_core::plugin_fn("reader", Inject::of(&["slot"]), move |ctx: Ctx, _cfg| {
+    let reader = corin_core::plugin_fn("reader", Inject::of(&["slot"]), move |ctx: Ctx, _cfg| {
         let observed = observed.clone();
         Box::pin(async move {
             let value = ctx.require_as::<String>("slot").unwrap();
@@ -411,14 +406,14 @@ async fn failed_load_is_cleaned_up_and_reports_validation_error() {
     let effects = Arc::new(AtomicUsize::new(0));
 
     let counter = effects.clone();
-    let plugin = cordis_core::plugin_fn_validated(
+    let plugin = corin_core::plugin_fn_validated(
         "bad-config",
         Inject::default(),
         |raw| {
             if raw.get("port").is_some() {
                 Ok(raw)
             } else {
-                Err(cordis_core::ValidationError {
+                Err(corin_core::ValidationError {
                     issues: vec!["port: required (at port)".to_string()],
                 })
             }
@@ -428,7 +423,7 @@ async fn failed_load_is_cleaned_up_and_reports_validation_error() {
             Box::pin(async move {
                 ctx.effect(move |_| {
                     let counter = counter.clone();
-                    cordis_core::Disposable::sync(move || {
+                    corin_core::Disposable::sync(move || {
                         counter.fetch_add(1, Ordering::SeqCst);
                     })
                 });
@@ -441,7 +436,7 @@ async fn failed_load_is_cleaned_up_and_reports_validation_error() {
     let fiber = app.root.plugin(plugin, json(r#"{"port": 8080}"#));
     fiber.settle().await;
 
-    assert_eq!(fiber.state(), cordis_core::FiberState::Failed);
+    assert_eq!(fiber.state(), corin_core::FiberState::Failed);
     assert_eq!(
         effects.load(Ordering::SeqCst),
         1,
@@ -450,14 +445,14 @@ async fn failed_load_is_cleaned_up_and_reports_validation_error() {
     assert!(fiber.error().unwrap().contains("boom"));
 
     // 配置校验的失败路径：缺字段 → 直接 FAILED，且不会跑 apply。
-    let plugin2 = cordis_core::plugin_fn_validated(
+    let plugin2 = corin_core::plugin_fn_validated(
         "bad-config-2",
         Inject::default(),
         |raw| {
             if raw.get("port").is_some() {
                 Ok(raw)
             } else {
-                Err(cordis_core::ValidationError {
+                Err(corin_core::ValidationError {
                     issues: vec!["port: required (at port)".to_string()],
                 })
             }
@@ -466,7 +461,7 @@ async fn failed_load_is_cleaned_up_and_reports_validation_error() {
     );
     let fiber2 = app.root.plugin(plugin2, Config::Null);
     fiber2.settle().await;
-    assert_eq!(fiber2.state(), cordis_core::FiberState::Failed);
+    assert_eq!(fiber2.state(), corin_core::FiberState::Failed);
     assert_eq!(
         fiber2.error().unwrap(),
         "invalid config:\n  - port: required (at port)"
@@ -479,14 +474,14 @@ async fn failed_load_is_cleaned_up_and_reports_validation_error() {
 async fn update_recovers_from_failure() {
     let app = App::new();
 
-    let plugin = cordis_core::plugin_fn_validated(
+    let plugin = corin_core::plugin_fn_validated(
         "recoverable",
         Inject::default(),
         |raw| {
             if raw.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
                 Ok(raw)
             } else {
-                Err(cordis_core::ValidationError {
+                Err(corin_core::ValidationError {
                     issues: vec!["ok: required".into()],
                 })
             }
@@ -503,10 +498,10 @@ async fn update_recovers_from_failure() {
 
     let fiber = app.root.plugin(plugin, json(r#"{"ok": false}"#));
     fiber.settle().await;
-    assert_eq!(fiber.state(), cordis_core::FiberState::Failed);
+    assert_eq!(fiber.state(), corin_core::FiberState::Failed);
 
     fiber.update(json(r#"{"ok": true}"#)).await.unwrap();
-    assert_eq!(fiber.state(), cordis_core::FiberState::Active);
+    assert_eq!(fiber.state(), corin_core::FiberState::Active);
     assert!(app.root.get_as::<bool>("recovered").is_some());
 }
 
@@ -518,7 +513,7 @@ async fn event_dispatch_modes() {
     let ctx = app.root.clone();
 
     // on 注册的监听器由 fiber 拥有：用一个插件来注册，方便验证卸载即摘除。
-    let plugin = cordis_core::plugin_fn("listeners", Inject::default(), |ctx: Ctx, _cfg| {
+    let plugin = corin_core::plugin_fn("listeners", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ctx.on("seen", |_call| Box::pin(async { None }));
             ctx.on("seen", |_call| Box::pin(async { None }));
@@ -590,10 +585,10 @@ async fn late_binding_inject_is_optional() {
         });
     optional.settle().await;
     assert_eq!(runs.load(Ordering::SeqCst), 0, "缺依赖时不该运行");
-    assert_eq!(optional.state(), cordis_core::FiberState::Pending);
+    assert_eq!(optional.state(), corin_core::FiberState::Pending);
 
     // 补上提供者 → 自动激活。
-    let provider = cordis_core::plugin_fn("capability", Inject::default(), |ctx: Ctx, _cfg| {
+    let provider = corin_core::plugin_fn("capability", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ctx.provide("optional-capability", Dyn::new(1u8))?;
             Ok(())
@@ -607,7 +602,7 @@ async fn late_binding_inject_is_optional() {
     // 提供者消失 → 自动回到 PENDING。
     provider_fiber.dispose().await;
     optional.settle().await;
-    assert_eq!(optional.state(), cordis_core::FiberState::Pending);
+    assert_eq!(optional.state(), corin_core::FiberState::Pending);
 }
 
 /// `internal/plugin` 的观察者能在**依赖解析之前**追加 `inject`。
@@ -627,14 +622,14 @@ async fn plugin_observer_can_augment_inject_before_resolution() {
         fiber.add_inject("late-service").unwrap();
     });
 
-    let plugin = cordis_core::plugin_fn("augmented", Inject::default(), noop_apply());
+    let plugin = corin_core::plugin_fn("augmented", Inject::default(), noop_apply());
     let fiber = app.root.plugin(plugin, Config::Null);
     fiber.settle().await;
 
     assert_eq!(fired.load(Ordering::SeqCst), 1);
     assert_eq!(
         fiber.state(),
-        cordis_core::FiberState::Pending,
+        corin_core::FiberState::Pending,
         "补进来的依赖还没就绪"
     );
     assert!(fiber.declares_inject("late-service"));
@@ -646,7 +641,7 @@ async fn plugin_observer_can_augment_inject_before_resolution() {
 /// 拿同版本能调、拿更高版本会被明确拒绝、调不存在的方法会列出可用方法。
 #[tokio::test]
 async fn iface_version_negotiation_and_method_dispatch() {
-    use cordis_core::{ExternService, ExternValue, IfaceRef, IfaceVersionMismatch};
+    use corin_core::{ExternService, ExternValue, IfaceRef, IfaceVersionMismatch};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -664,10 +659,10 @@ async fn iface_version_negotiation_and_method_dispatch() {
         }
         fn call(
             &self,
-            _call_ctx: cordis_core::CallContext,
+            _call_ctx: corin_core::CallContext,
             method: String,
             args: Config,
-        ) -> cordis_core::BoxFuture<Result<Config>> {
+        ) -> corin_core::BoxFuture<Result<Config>> {
             Box::pin(async move {
                 let who = args.get("who").and_then(|v| v.as_str()).unwrap_or("world");
                 Ok(match method.as_str() {
@@ -680,7 +675,7 @@ async fn iface_version_negotiation_and_method_dispatch() {
     }
 
     let app = App::new();
-    let provider = cordis_core::plugin_fn("provider", Inject::default(), |ctx: Ctx, _cfg| {
+    let provider = corin_core::plugin_fn("provider", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             // 提供方声明自己是 v2
             ctx.provide_iface("greeter", Arc::new(Greeter))?;
@@ -693,12 +688,12 @@ async fn iface_version_negotiation_and_method_dispatch() {
     // 1) 请求方用 v1（更旧）→ 兼容，正常调用。
     let older = app
         .root
-        .call_iface("greeter", 1, "hello", json!({ "who": "cordis" }))
+        .call_iface("greeter", 1, "hello", json!({ "who": "corin" }))
         .await
         .unwrap();
     assert_eq!(
         older.get("text").and_then(|v| v.as_str()),
-        Some("hello cordis")
+        Some("hello corin")
     );
 
     // 2) 请求方用 v3（更新）→ 明确拒绝，且错误里能区分出"版本不匹配"这一类。
@@ -729,7 +724,7 @@ async fn iface_version_negotiation_and_method_dispatch() {
     );
 
     // 4) 纯数据服务被当成接口调用 → 给出"该怎么改"的提示。
-    let data = cordis_core::plugin_fn("data", Inject::default(), |ctx: Ctx, _cfg| {
+    let data = corin_core::plugin_fn("data", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ctx.provide("plain", Dyn::new(ExternValue(json!({ "k": 1 }))))?;
             Ok(())
@@ -756,7 +751,7 @@ async fn iface_version_negotiation_and_method_dispatch() {
 #[tokio::test]
 async fn fiberless_definition_site_reads_global_store() {
     let app = App::new();
-    let plugin = cordis_core::plugin_fn("provider", Inject::default(), |ctx: Ctx, _cfg| {
+    let plugin = corin_core::plugin_fn("provider", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ctx.provide("exposed", Dyn::new("value".to_string()))?;
             Ok(())
@@ -773,7 +768,7 @@ async fn fiberless_definition_site_reads_global_store() {
     );
 
     // 而从一个**别的插件**里读同一个名字，就必须先声明 inject。
-    let nosy = cordis_core::plugin_fn("nosy", Inject::default(), |_ctx: Ctx, _cfg| {
+    let nosy = corin_core::plugin_fn("nosy", Inject::default(), |_ctx: Ctx, _cfg| {
         Box::pin(async { Ok(()) })
     });
     let nosy_fiber = app.root.plugin(nosy, Config::Null);
@@ -781,13 +776,13 @@ async fn fiberless_definition_site_reads_global_store() {
     let nosy_ctx = nosy_fiber.ctx();
     assert!(
         nosy_ctx.require("exposed").is_err(),
-        "插件没声明 inject 就不能读该服务（这正是 cordis 的依赖声明强制）"
+        "插件没声明 inject 就不能读该服务（这正是 corin 的依赖声明强制）"
     );
 }
 
 /// 事件派发模式常量与「bail 值」判定。
 #[test]
-fn mode_names_match_cordis() {
+fn mode_names_match_corin() {
     assert_eq!(Mode::Emit.as_str(), "emit");
     assert_eq!(Mode::Parallel.as_str(), "parallel");
     assert_eq!(Mode::Serial.as_str(), "serial");
@@ -795,7 +790,7 @@ fn mode_names_match_cordis() {
     assert_eq!(Mode::Waterfall.as_str(), "waterfall");
     // `Option::None` 对应 JS 的 null/undefined；`Some(false)` 也**不是** bail 值
     // （JS 的 `value !== false`）。完整规格见 `tests/event_semantics.rs`。
-    assert!(!cordis_core::is_bailed(&None));
-    assert!(!cordis_core::is_bailed(&Some(Dyn::new(false))));
-    assert!(cordis_core::is_bailed(&Some(Dyn::new(()))));
+    assert!(!corin_core::is_bailed(&None));
+    assert!(!corin_core::is_bailed(&Some(Dyn::new(false))));
+    assert!(corin_core::is_bailed(&Some(Dyn::new(()))));
 }

@@ -3,12 +3,50 @@
 version = 4
 
 [[package]]
-name = "cordis-consumer-service"
+name = "corin"
+version = "1.0.0"
+dependencies = [
+ "corin-core",
+ "corin-macros",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "corin-consumer-service"
 version = "0.1.0"
 dependencies = [
- "rust-cordis-core",
- "rust-cordis-process",
- "rust-cordis-sdk",
+ "corin",
+ "corin-core",
+ "corin-process",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "corin-core"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "corin-macros"
+version = "1.0.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn",
+]
+
+[[package]]
+name = "corin-process"
+version = "1.0.0"
+dependencies = [
+ "corin-core",
+ "serde",
  "serde_json",
  "tokio",
 ]
@@ -47,44 +85,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
-]
-
-[[package]]
-name = "rust-cordis-core"
-version = "0.4.0"
-dependencies = [
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rust-cordis-macros"
-version = "0.4.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "serde_json",
- "syn",
-]
-
-[[package]]
-name = "rust-cordis-process"
-version = "0.4.0"
-dependencies = [
- "rust-cordis-core",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rust-cordis-sdk"
-version = "0.4.0"
-dependencies = [
- "rust-cordis-core",
- "rust-cordis-macros",
- "serde",
- "serde_json",
 ]
 
 [[package]]

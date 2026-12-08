@@ -3,10 +3,10 @@
 - **状态**：已接受（2026-12-04；2026-12-08 随 `0.4.0` 移除 T2 载体同步收口）
 - **日期**：2026-12-04（修订 2026-12-08）
 - **依据**：[ADR 0001](0001-second-carrier.md)、[ADR 0005](0005-trust-model-and-plugin-source-boundary.md)、[ADR 0009](0009-rsi-deployment-substrate.md)、[ADR 0013](0013-declarative-capabilities-unified-errors-and-call-cancellation.md)
-- **决定摘要**：围绕“Agent 底座 + 模块化服务宿主 + RSI 部署观测地板”的真实下游负载，对 `rust-cordis` 底座落地四个正交平面：
-  1. **平面一（内核自有 Call Span 树与统一调用管线）**：将 `call_id` / `parent_call_id` 作用域内置于 `rust-cordis-core`（`current_call_id`、`enter_call_span`、`scope_call_span`），`ScopedTaskFuture`（`Ctx::spawn_scoped`）自动继承父 Span 与 `correlation_id`；`call_iface_with` 与 `call_iface_stream_with` 收口到共享预检与统一 `CallSettlementGuard` 归因管线。
+- **决定摘要**：围绕“Agent 底座 + 模块化服务宿主 + RSI 部署观测地板”的真实下游负载，对 `corin` 底座落地四个正交平面：
+  1. **平面一（内核自有 Call Span 树与统一调用管线）**：将 `call_id` / `parent_call_id` 作用域内置于 `corin-core`（`current_call_id`、`enter_call_span`、`scope_call_span`），`ScopedTaskFuture`（`Ctx::spawn_scoped`）自动继承父 Span 与 `correlation_id`；`call_iface_with` 与 `call_iface_stream_with` 收口到共享预检与统一 `CallSettlementGuard` 归因管线。
   2. **平面二（宿主可装配 Fail-Closed `CallInterceptor` 链）**：在 `App` 上提供 `add_call_interceptor`（返回可逆 `Disposable`），支持顺序参数改写（`AllowWithArgs`）、结构化拒绝（`Deny(ErrorPayload)`）、同步/异步 panic 自动 fail-closed（`interceptor_panic`）与逆序 `after_call` / `after_call_detail`，与 `CallAuthHook` / `MethodAllowList` 平滑共存。
-  3. **平面三（T3 载体全对等流式与 Span 透传）**：`cordis-process/1` 线协议以 `"stream"` capability 支持 `ReqStream`、`StreamCredit`、`StreamChunk`、`StreamEnd` 及 `call_id`/`parent_call_id` 透传；`ProcessService` 覆写 `call_stream` / `is_async_stream` / `stream_window`，实现与 T1 对等的信用背压流式执行，对未声明 `"stream"` 的旧 worker 自动降级为单元素值流。
+  3. **平面三（T3 载体全对等流式与 Span 透传）**：`corin-process/1` 线协议以 `"stream"` capability 支持 `ReqStream`、`StreamCredit`、`StreamChunk`、`StreamEnd` 及 `call_id`/`parent_call_id` 透传；`ProcessService` 覆写 `call_stream` / `is_async_stream` / `stream_window`，实现与 T1 对等的信用背压流式执行，对未声明 `"stream"` 的旧 worker 自动降级为单元素值流。
   4. **平面四（显式 Fail-Closed 执行边界与 `ProcessLauncher`）**：为 `WorkerSpec` 提供 `SandboxPolicy`（`SandboxEnforcement::{Advisory, Strict}`）与可插拔 `ProcessLauncher`，在进程边界实现零依赖 OS 收窄（Windows Job UI 限制、Linux `PR_SET_NO_NEW_PRIVS`），在 `Strict` 模式下对当前平台未实现的能力启动前 fail-closed 拒绝。
 
 ---
@@ -29,7 +29,7 @@
 
 ### 1.3 平面三：T3 载体流式对等与 Span 透传
 
-- 通过 `WorkerHello.capabilities` 协商 `"stream"` 能力，保持 `cordis-process/1` 线协议向后兼容；
+- 通过 `WorkerHello.capabilities` 协商 `"stream"` 能力，保持 `corin-process/1` 线协议向后兼容；
 - 宿主仅在 `StreamCredit { id, credits }` 到达时由 worker 推进下一批 `StreamChunk`，彻底隔离慢消费者反压。
 
 ### 1.4 平面四：显式 Fail-Closed 执行边界与 `ProcessLauncher`
@@ -41,4 +41,4 @@
 ## 2. 不承诺
 
 - `CallInterceptor` 与 `MethodAllowList` 面向控制面拦截、鉴权与审计，不替代进程/OS 级权限隔离；
-- 本 ADR 不宣称仅靠 `rust-cordis-process` 默认配置即可隔离任意不可信恶意代码（需叠加 [ADR 0005](0005-trust-model-and-plugin-source-boundary.md) 准入与外层 OS/容器/Wasm 沙箱策略）。
+- 本 ADR 不宣称仅靠 `corin-process` 默认配置即可隔离任意不可信恶意代码（需叠加 [ADR 0005](0005-trust-model-and-plugin-source-boundary.md) 准入与外层 OS/容器/Wasm 沙箱策略）。

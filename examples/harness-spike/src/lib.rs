@@ -9,19 +9,19 @@
 //! - **`cargo test -p harness-spike`**：本模块 + `tests/e2e.rs`。作用域隔离、typed 服务与事件、
 //!   replay 适配器的确定性、原地换适配器的 epoch —— 全部走进程内路径（内存版 `sessions`）。
 //!
-//! # 三个服务（都是 `#[cordis::service]`，键 = `<name>@<major>`）
+//! # 三个服务（都是 `#[corin::service]`，键 = `<name>@<major>`）
 //! | 键 | 是什么 | 谁提供 |
 //! |---|---|---|
 //! | `tools@1` | 工具目录（名字的真相） | `tools_plugin()`（T1） |
 //! | `llm@1` | LLM 适配器 | **registry 槽位**（⇒ 可原地换） |
 //! | `sessions@1` | append-only 会话日志（`seq` 连续） | `memory_sessions_plugin()`（T1） |
-//! | `agent@1` | agent 循环本身 | `AgentLoop`（T1，`#[cordis::plugin]`） |
+//! | `agent@1` | agent 循环本身 | `AgentLoop`（T1，`#[corin::plugin]`） |
 //!
 //! **执行的真相在钩子上**：工具的实现是 `tools/invoke`（bail）上的监听器，
 //! 目录只负责"名字与可见性"（`names(owners)` 按作用域链过滤）。
 //! 于是**同名工具互不可见**是内核的作用域轴给的，而不是目录里手写的 if 判断。
 //!
-//! # 事件（`#[cordis::events]`，名字逐字）
+//! # 事件（`#[corin::events]`，名字逐字）
 //! - `agent/pre-step`（emit）：每轮开始，只有观察；
 //! - `tools/before-invoke`（waterfall）：**调用前**的拦截链，链尾把载荷原样交回；
 //!   拦截器监听器可在 `next` 回来后改写调用载荷与结果；
@@ -35,13 +35,13 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
 
-use cordis::core::{
+use corin::core::{
     plugin_fn, with_provision, App, BoxFuture, Config, Context, Ctx, Dyn, Error, ExternValue,
     Fiber, FiberState, Iface, IfaceRef, Inject, Plugin, Ret, ScopeAnchor,
 };
-use cordis::typed::events::decode_ret;
-use cordis::{config, events, plugin, service, service_impl};
-use cordis_components::registry::{self, RegistryHandle};
+use corin::typed::events::decode_ret;
+use corin::{config, events, plugin, service, service_impl};
+use corin_components::registry::{self, RegistryHandle};
 use serde_json::{json, Value};
 
 // ============================================================ 领域词汇
@@ -50,8 +50,8 @@ use serde_json::{json, Value};
 ///
 /// 拦截器改写 `input`（或压一个 `stages` 标记），执行者填 `output`——
 /// 于是"调用前改写"与"结果改写"在同一个对象上就能观察（A9）。
-#[derive(Clone, Debug, PartialEq, ::cordis::serde::Serialize, ::cordis::serde::Deserialize)]
-#[serde(crate = "::cordis::serde")]
+#[derive(Clone, Debug, PartialEq, ::corin::serde::Serialize, ::corin::serde::Deserialize)]
+#[serde(crate = "::corin::serde")]
 pub struct Invoke {
     pub agent: String,
     pub tool: String,
@@ -79,16 +79,16 @@ impl Invoke {
 }
 
 /// 每轮开始的载荷。
-#[derive(Clone, Debug, PartialEq, ::cordis::serde::Serialize, ::cordis::serde::Deserialize)]
-#[serde(crate = "::cordis::serde")]
+#[derive(Clone, Debug, PartialEq, ::corin::serde::Serialize, ::corin::serde::Deserialize)]
+#[serde(crate = "::corin::serde")]
 pub struct Step {
     pub agent: String,
     pub round: u32,
 }
 
 /// LLM 适配器给出的一个计划步（"智能"的全部内容就是这个序列）。
-#[derive(Clone, Debug, PartialEq, ::cordis::serde::Serialize, ::cordis::serde::Deserialize)]
-#[serde(crate = "::cordis::serde")]
+#[derive(Clone, Debug, PartialEq, ::corin::serde::Serialize, ::corin::serde::Deserialize)]
+#[serde(crate = "::corin::serde")]
 pub struct Plan {
     pub tool: String,
     pub input: Value,
@@ -110,8 +110,8 @@ pub enum HarnessEvents {
 }
 
 /// 一次会长的结果（`Agent::run` 的返回值）。
-#[derive(Clone, Debug, PartialEq, ::cordis::serde::Serialize, ::cordis::serde::Deserialize)]
-#[serde(crate = "::cordis::serde")]
+#[derive(Clone, Debug, PartialEq, ::corin::serde::Serialize, ::corin::serde::Deserialize)]
+#[serde(crate = "::corin::serde")]
 pub struct Report {
     pub agent: String,
     /// 这次用的是哪个适配器（A7：原地换过之后必须变）。
@@ -353,7 +353,7 @@ impl Tools for ToolsImpl {
         target
             .0
             .call(
-                cordis_core::CallContext::detached(None),
+                corin_core::CallContext::detached(None),
                 "call".to_string(),
                 input,
             )
@@ -558,14 +558,14 @@ pub fn tool_plugin(agent: &str, tool: &str) -> Arc<dyn Plugin> {
                 // 若登记返回后本 fiber 已并发进入卸载态，`try_effect` 失败时必须立即回滚目录条目。
                 let effect_res = ctx
                     .fiber_opt()
-                    .ok_or_else(|| -> cordis::core::Error { "tool fiber is disposed".into() })
+                    .ok_or_else(|| -> corin::core::Error { "tool fiber is disposed".into() })
                     .and_then(|fiber| {
                         let unregister_tools = tools.clone();
                         let unregister_name = tool.clone();
                         fiber.try_effect(move |_| {
                             let unregister_tools = unregister_tools.clone();
                             let unregister_name = unregister_name.clone();
-                            cordis::core::Disposable::new(move || {
+                            corin::core::Disposable::new(move || {
                                 Box::pin(async move {
                                     let _ =
                                         unregister_tools.unregister(owner, unregister_name).await;
@@ -646,14 +646,14 @@ pub async fn call_tool_with(ctx: &Ctx, tool: &str, input: Value) -> Option<Invok
 
 // ============================================================ agent 循环
 
-/// `#[cordis::config]`：字段级体检优先（serde 的默认报错不带字段名）。
+/// `#[corin::config]`：字段级体检优先（serde 的默认报错不带字段名）。
 #[config]
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentConfig {
     pub agent: String,
 }
 
-/// agent 循环：`#[cordis::plugin]` 声明 inject / provision / config，
+/// agent 循环：`#[corin::plugin]` 声明 inject / provision / config，
 /// `apply` 是普通 `async fn`（宏在调用前克隆一份 —— 状态放 `Arc`/`Weak`）。
 #[plugin(
     name = "agent-loop",
@@ -665,7 +665,7 @@ pub struct AgentConfig {
 pub struct AgentLoop;
 
 impl AgentLoop {
-    async fn apply(&self, ctx: Ctx, config: Config) -> cordis::core::Result<()> {
+    async fn apply(&self, ctx: Ctx, config: Config) -> corin::core::Result<()> {
         let cfg = AgentConfig::parse(config)?;
         let driver = Arc::new(AgentDriver {
             agent: cfg.agent,

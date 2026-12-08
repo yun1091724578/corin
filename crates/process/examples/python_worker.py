@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal zero-dependency Python 3 stdio worker speaking `cordis-process/1`."""
+"""Minimal zero-dependency Python 3 stdio worker speaking `corin-process/1`."""
 
 import json
 import os
@@ -15,7 +15,7 @@ def main():
     send(
         {
             "type": "hello",
-            "proto": "cordis-process/1",
+            "proto": "corin-process/1",
             "worker_version": "0.1.0-py",
             "pid": os.getpid(),
             "capabilities": ["echo", "add"],

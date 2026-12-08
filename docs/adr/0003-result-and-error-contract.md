@@ -1,6 +1,6 @@
 # ADR 0003：调用结果与结构化错误契约
 
-- **状态**：已冻结（核心词汇与结构化 `ErrorPayload` 契约已由 `rust-cordis-core` 与 `rust-cordis-process` 实施）
+- **状态**：已冻结（核心词汇与结构化 `ErrorPayload` 契约已由 `corin-core` 与 `corin-process` 实施）
 - **日期**：2026-10-31（2026-12-08 移除已废弃的 T2/ABI 引用）
 - **依据**：`crates/core/src/dyn_value.rs`（`ExternService`）、`crates/core/src/error.rs`（`ErrorPayload`）、`crates/sdk/src/typed/service.rs`、`crates/process/`、`docs/support-contract.md`
 
@@ -46,7 +46,7 @@
 
 ---
 
-## 3. 结构化错误载荷（`cordis_core::ErrorPayload`）
+## 3. 结构化错误载荷（`corin_core::ErrorPayload`）
 
 统一线格式为 JSON 对象，`error` 是必选人类可读消息，其余为开放字符串/JSON 兄弟字段：
 
@@ -62,7 +62,7 @@
 ```
 
 - 缺省字段统一按 `"unknown"` 处理，未知字段忽略，未知码原样保留；
-- `ErrorPayload` 直接内置于零 `unsafe` 的 `rust-cordis-core`，实现 `Display + std::error::Error`，在 T1、T3、`TraceSink`、`CallInterceptor` 与 `#[cordis::service]` 之间保持单一 `TypeId` 无损透传。
+- `ErrorPayload` 直接内置于零 `unsafe` 的 `corin-core`，实现 `Display + std::error::Error`，在 T1、T3、`TraceSink`、`CallInterceptor` 与 `#[corin::service]` 之间保持单一 `TypeId` 无损透传。
 
 ---
 

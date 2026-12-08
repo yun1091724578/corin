@@ -37,10 +37,10 @@ cargo xtask <命令>
                    → 用**产物**（不是仓库源码 path）构建一个隔离消费者 → 跑通 T1/T3
                    公开服务契约与关闭断言；失败保留目录并打印路径。反后门判据：消费者清单
                    里不得出现仓库源码 path（文本 + cargo metadata 双向核对）。默认 --locked
-                   --offline，--online 才联网；--keep 或 CORDIS_PACKAGE_KEEP=1 保留目录；
-                   CORDIS_PACKAGE_CONSUMER_DIR 指定临时根目录（不进入 ci）
+                   --offline，--online 才联网；--keep 或 CORIN_PACKAGE_KEEP=1 保留目录；
+                   CORIN_PACKAGE_CONSUMER_DIR 指定临时根目录（不进入 ci）
   soak [cycles]    运行被忽略的内核与 T3 跨进程 soak（默认核心 1000 轮、T3 上限 500 轮；不进入 ci）
-                   位置参数或 CORDIS_SOAK_CYCLES 指定轮次（CORDIS_T3_SOAK_CYCLES 可单独覆写 T3 轮次）；
+                   位置参数或 CORIN_SOAK_CYCLES 指定轮次（CORIN_T3_SOAK_CYCLES 可单独覆写 T3 轮次）；
                    运行前对两个目标做 `--ignored --list` 注册检查
   doctor           打印本机构建环境诊断
 ";
@@ -353,13 +353,13 @@ struct IgnoredTarget {
 }
 
 const CORE_SOAK_TARGET: IgnoredTarget = IgnoredTarget {
-    package: "rust-cordis-core",
+    package: "corin-core",
     target: "weak_audit",
     test: "repeated_core_soak_cycles_leave_no_residue",
 };
 
 const T3_SOAK_TARGET: IgnoredTarget = IgnoredTarget {
-    package: "rust-cordis-process",
+    package: "corin-process",
     target: "t3_carrier_contract",
     test: "repeated_t3_soak_cycles_leave_no_residue",
 };
@@ -446,7 +446,7 @@ fn soak_command(args: Vec<String>) -> i32 {
                 return 2;
             }
         },
-        None => match positive_cycles("CORDIS_SOAK_CYCLES", 1000) {
+        None => match positive_cycles("CORIN_SOAK_CYCLES", 1000) {
             Ok(cycles) => cycles,
             Err(message) => {
                 eprintln!("{message}\n\n{USAGE}");
@@ -454,7 +454,7 @@ fn soak_command(args: Vec<String>) -> i32 {
             }
         },
     };
-    let t3_cycles = match positive_cycles("CORDIS_T3_SOAK_CYCLES", cycles.min(500)) {
+    let t3_cycles = match positive_cycles("CORIN_T3_SOAK_CYCLES", cycles.min(500)) {
         Ok(cycles) => cycles,
         Err(message) => {
             eprintln!("{message}\n\n{USAGE}");
@@ -469,13 +469,13 @@ fn soak_command(args: Vec<String>) -> i32 {
     }
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     println!(
-        "+ {cargo} test -p rust-cordis-core --test weak_audit --locked -- --ignored --nocapture (CORDIS_SOAK_CYCLES={cycles})"
+        "+ {cargo} test -p corin-core --test weak_audit --locked -- --ignored --nocapture (CORIN_SOAK_CYCLES={cycles})"
     );
     let core_code = match Command::new(&cargo)
         .args([
             "test",
             "-p",
-            "rust-cordis-core",
+            "corin-core",
             "--test",
             "weak_audit",
             "--locked",
@@ -483,7 +483,7 @@ fn soak_command(args: Vec<String>) -> i32 {
             "--ignored",
             "--nocapture",
         ])
-        .env("CORDIS_SOAK_CYCLES", cycles.to_string())
+        .env("CORIN_SOAK_CYCLES", cycles.to_string())
         .current_dir(workspace_root())
         .status()
     {
@@ -497,13 +497,13 @@ fn soak_command(args: Vec<String>) -> i32 {
         return core_code;
     }
     println!(
-        "+ {cargo} test -p rust-cordis-process --test t3_carrier_contract --locked -- --ignored --nocapture (CORDIS_T3_SOAK_CYCLES={t3_cycles})"
+        "+ {cargo} test -p corin-process --test t3_carrier_contract --locked -- --ignored --nocapture (CORIN_T3_SOAK_CYCLES={t3_cycles})"
     );
     match Command::new(&cargo)
         .args([
             "test",
             "-p",
-            "rust-cordis-process",
+            "corin-process",
             "--test",
             "t3_carrier_contract",
             "--locked",
@@ -511,7 +511,7 @@ fn soak_command(args: Vec<String>) -> i32 {
             "--ignored",
             "--nocapture",
         ])
-        .env("CORDIS_T3_SOAK_CYCLES", t3_cycles.to_string())
+        .env("CORIN_T3_SOAK_CYCLES", t3_cycles.to_string())
         .current_dir(workspace_root())
         .status()
     {
@@ -591,7 +591,7 @@ fn doctor() {
     if !root.to_string_lossy().is_ascii() {
         println!();
         println!("提示: 当前 workspace 路径含非 ASCII 字符。Windows GNU 链接器可能无法处理；");
-        println!("      请设置 CARGO_TARGET_DIR 到纯 ASCII 路径，例如 C:\\cordis-rs-target。");
+        println!("      请设置 CARGO_TARGET_DIR 到纯 ASCII 路径，例如 C:\\corin-target。");
     }
 }
 

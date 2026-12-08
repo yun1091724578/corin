@@ -1,6 +1,6 @@
 //! JSONL trace sinks (sync + bounded async) and attribution helpers for RSI.
 
-use cordis_core::{Outcome, TraceRecord, TraceSink};
+use corin_core::{Outcome, TraceRecord, TraceSink};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -107,7 +107,7 @@ impl AsyncJsonlSink {
         let mut file = File::create(&path)?;
         let (tx, rx) = mpsc::sync_channel::<AsyncMsg>(capacity.max(1));
         let worker = std::thread::Builder::new()
-            .name("cordis-trace-writer".to_string())
+            .name("corin-trace-writer".to_string())
             .spawn(move || {
                 while let Ok(msg) = rx.recv() {
                     match msg {

@@ -1,4 +1,4 @@
-//! Minimal zero-extra-dep Rust stdio worker speaking `cordis-process/1` for T3 contract tests.
+//! Minimal zero-extra-dep Rust stdio worker speaking `corin-process/1` for T3 contract tests.
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -27,9 +27,9 @@ fn main() {
     let stream_credits = Arc::new(Mutex::new(HashMap::<u64, Arc<(Mutex<u32>, Condvar)>>::new()));
 
     let proto = if bad_proto {
-        "cordis-process/999"
+        "corin-process/999"
     } else {
-        "cordis-process/1"
+        "corin-process/1"
     };
     let mut caps = vec![
         "echo",
@@ -161,8 +161,8 @@ fn main() {
                             );
                         }
                         "env_probe" => {
-                            let has_secret = std::env::var_os("CORDIS_TEST_SECRET_KEY").is_some();
-                            let allowed = std::env::var("CORDIS_TEST_ALLOWED").ok();
+                            let has_secret = std::env::var_os("CORIN_TEST_SECRET_KEY").is_some();
+                            let allowed = std::env::var("CORIN_TEST_ALLOWED").ok();
                             write_frame(
                                 &out_clone,
                                 &json!({

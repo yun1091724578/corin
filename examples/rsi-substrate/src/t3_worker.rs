@@ -1,4 +1,4 @@
-//! Shared T3 subprocess worker runtime (`cordis-process/1`) for the Phase 4 RSI closed loop.
+//! Shared T3 subprocess worker runtime (`corin-process/1`) for the Phase 4 RSI closed loop.
 
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -86,7 +86,7 @@ pub fn run_worker(variant: WorkerVariant) {
         &out,
         &json!({
             "type": "hello",
-            "proto": "cordis-process/1",
+            "proto": "corin-process/1",
             "worker_version": env!("CARGO_PKG_VERSION"),
             "pid": std::process::id(),
             "capabilities": ["solve"]

@@ -1,6 +1,6 @@
 //! 平台统一结构化错误载荷、分类与转换（ADR 0003 / ADR 0009 / ADR 0013）。
 //!
-//! [`ErrorPayload`] 直接内置于零 `unsafe` 的 `rust-cordis-core`，线格式为 JSON 对象，
+//! [`ErrorPayload`] 直接内置于零 `unsafe` 的 `corin-core`，线格式为 JSON 对象，
 //! `error` 是人类可读消息，其余为开放字符串/JSON 兄弟字段。
 
 use serde_json::{json, Value};
@@ -113,7 +113,7 @@ impl std::error::Error for ErrorPayload {}
 ///
 /// 识别顺序：
 /// 1. [`ErrorPayload`]（`code` 非空且不为 `"unknown"` 时原样透传；否则继续沿链查找或回落 `fallback`）；
-/// 2. [`crate::StreamError`]（`cordis.stream.*`）；
+/// 2. [`crate::StreamError`]（`corin.stream.*`）；
 /// 3. [`crate::MethodUnauthorized`]（`"host_unauthorized"`）；
 /// 4. [`crate::ResolveError`]（`"resolve_failed"`）；
 /// 5. [`crate::IfaceVersionMismatch`]（`"iface_version_mismatch"`）；

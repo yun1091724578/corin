@@ -5,7 +5,7 @@
 
 ## 背景
 
-在完成底座正确性修复以及 `#[cordis::service(envelope = "object")]`、强类型 `<Trait>Client`、`tokio-worker` 之后，内核机制本身已稳定，但对外文档与示例曾存在三处分裂：
+在完成底座正确性修复以及 `#[corin::service(envelope = "object")]`、强类型 `<Trait>Client`、`tokio-worker` 之后，内核机制本身已稳定，但对外文档与示例曾存在三处分裂：
 
 1. `<Trait>Service::of(&ctx)` 与 `<Trait>Client::new(&ctx)` 并列出现，最顺手的 `of` 反而静默绕开鉴权、拦截、追踪与 T3 载体透明性；
 2. `crates/core` 文档曾把“五种弱类型事件调度”与核心生命周期并列为一线原语；
@@ -28,7 +28,7 @@
 3. **错误和取消都是契约**
    跨边界失败统一携带结构化五元组 `ErrorPayload`（`code` / `category` / `certainty` / `retry` / `detail`）；流式调用的正常 `close`、消费端放弃与提供者失败是三个互斥终态；取消为协作式（`CancelToken` + Drop-to-Cancel），不强杀阻塞系统调用。
 4. **T3 隔离故障域，不等于安全沙箱**
-   T1 属于同进程可信组件；T3（`rust-cordis-process` + `serve_service`）复用同一份 `#[cordis::service]` 契约提供独立地址空间、环境变量过滤、OS 进程树回收与可选 IO Schema 门禁，但**不提供** OS/Wasm 多租户安全沙箱。
+   T1 属于同进程可信组件；T3（`corin-process` + `serve_service`）复用同一份 `#[corin::service]` 契约提供独立地址空间、环境变量过滤、OS 进程树回收与可选 IO Schema 门禁，但**不提供** OS/Wasm 多租户安全沙箱。
 5. **直调、事件、Hook 均为显式旁路或高级能力**
    `<Trait>Service::local_direct(&ctx)`（替代已弃用的 `of`）、弱类型事件总线（`emit`/`parallel`/`serial`/`bail`/`waterfall`）、`intercept`/`declare`、`volatile`、`hook_*` 均不属于普通业务插件的默认工具。
 
@@ -38,7 +38,7 @@
 
 | 层级 | 包含原语 | 适用场景 |
 |---|---|---|
-| **一线 API（默认唯一路径）** | `App` / `Ctx` / `Fiber`、`Plugin` / `effect` / `spawn_scoped`、`#[cordis::service]` + `<Trait>Client`、`CallOptions` / `ErrorPayload` / `CancelToken`、`MethodAllowList` / `CallInterceptor` / `TraceSink`、`ProcessPlugin` / `WorkerSpec` / `serve_service` | 90% 业务插件与 T1/T3 服务装配 |
+| **一线 API（默认唯一路径）** | `App` / `Ctx` / `Fiber`、`Plugin` / `effect` / `spawn_scoped`、`#[corin::service]` + `<Trait>Client`、`CallOptions` / `ErrorPayload` / `CancelToken`、`MethodAllowList` / `CallInterceptor` / `TraceSink`、`ProcessPlugin` / `WorkerSpec` / `serve_service` | 90% 业务插件与 T1/T3 服务装配 |
 | **高级 API（显式理由）** | `<Trait>Service::local_direct`、`ExternService` / `serve_extern_service` / `Dyn` / `Iface`、`emit`/`parallel`/`serial`/`bail`/`waterfall`、`intercept`/`declare`、`volatile` | 同进程显式直调旁路、多会话广播、热配置推送 |
 | **宿主内部扩展点** | `hook_get`/`hook_set`/`hook_listener` | 宿主基础设施扩展 |
 
