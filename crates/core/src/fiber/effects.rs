@@ -475,7 +475,7 @@ impl Fiber {
         let mut cur = self.state.load(Ordering::SeqCst);
         let prev = loop {
             let prev_state = FiberState::from_u8(cur & super::STATE_MASK);
-            if prev_state == FiberState::Disposed || prev_state == next {
+            if prev_state == next {
                 return;
             }
             let disposing = (cur & super::DISPOSING_BIT) != 0 || self.is_disposed();
