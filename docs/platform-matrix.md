@@ -41,7 +41,7 @@
 | 宿主鉴权钩子仅由宿主控制面安装，插件句柄无法覆盖或清空 | 通过 | 通过 | 通过 | 通过 | `crates/core/tests/call_auth.rs` |
 | 强类型 Client 最短路径默认经完整治理管线且 T1 与 T3 载体语义等价（已验证核心矩阵） | 通过 | 通过 | 通过 | 通过 | `crates/sdk/tests/mental_model_contract.rs` / `examples/modular-service-host/tests/carrier_equivalence.rs` |
 | 内核锁毒化不传播：持锁线程 panic 后同一把锁继续服务 | 通过 | 通过 | 通过 | 通过 | `crates/core/tests/lock_discipline.rs` |
-| 调试构建检测跨锁类的加锁顺序反转 | 通过 | 通过 | 通过 | 通过 | `crates/core/tests/lock_discipline.rs` |
+| 调试构建与 `lock-audit` 特性检测跨锁类反转与同锁类无序嵌套 | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/lock_discipline.rs` |
 | 内核进入外部代码前未持有内核锁（调试构建自动断言） | 通过 | 通过 | 通过 | 通过 | `crates/core/src/sync.rs` |
 | 宿主鉴权钩子的替换与撤销并发执行不死锁 | 通过 | 通过 | 通过 | 通过 | `crates/core/tests/lock_discipline.rs` |
 | RSI 控制面血缘审计持久化可重放 | 通过 | 通过 | 通过 | 通过 | `crates/rsi/tests/control_plane.rs` |

@@ -11,6 +11,10 @@ description = "Corin 零 unsafe 内核：服务容器 + epoch 驱动的 fiber �
 [lib]
 name = "corin_core"
 
+[features]
+default = []
+lock-audit = []
+
 [dependencies]
 tokio = { workspace = true }
 serde_json = { workspace = true }

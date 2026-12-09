@@ -21,19 +21,11 @@ impl Store {
         if name == crate::event::INTERNAL_UPDATE && !global {
             return ctx.fiber().push_hook(name, handler, prepend);
         }
-        if self.has_listener_hooks.load(Ordering::Acquire) {
-            let listener_hooks: Vec<ListenerHook> = self
-                .listener_hooks
-                .lock()
-                .iter()
-                .map(|(_, hook)| hook.clone())
-                .collect();
-            for hook in listener_hooks {
-                crate::sync::enter_foreign();
-                if let Some(taken) = hook(ctx, name, &handler, prepend, global) {
-                    return taken;
-                }
-            }
+        if let Some(taken) = self
+            .listener_hooks
+            .find_map(|hook| hook(ctx, name, &handler, prepend, global))
+        {
+            return taken;
         }
         let store = Arc::clone(self);
         let ctx2 = ctx.clone();
@@ -105,16 +97,13 @@ impl Store {
         let old_interceptors = std::mem::take(&mut *self.call_interceptors.lock());
         self.has_call_interceptors.store(false, Ordering::Release);
         let old_ext = std::mem::take(&mut *self.extensions.lock());
-        let old_plugin_obs = std::mem::take(&mut *self.plugin_observers.lock());
-        let old_async_plugin_obs = std::mem::take(&mut *self.async_plugin_dispose_observers.lock());
-        let old_commit_obs = std::mem::take(&mut *self.commit_observers.lock());
-        let old_async_commit_obs = std::mem::take(&mut *self.async_commit_observers.lock());
-        let old_listener_hooks = std::mem::take(&mut *self.listener_hooks.lock());
-        self.has_listener_hooks.store(false, Ordering::Release);
-        let old_get_hooks = std::mem::take(&mut *self.get_hooks.lock());
-        self.has_get_hooks.store(false, Ordering::Release);
-        let old_set_hooks = std::mem::take(&mut *self.set_hooks.lock());
-        self.has_set_hooks.store(false, Ordering::Release);
+        let old_plugin_obs = self.plugin_observers.take_all();
+        let old_async_plugin_obs = self.async_plugin_dispose_observers.take_all();
+        let old_commit_obs = self.commit_observers.take_all();
+        let old_async_commit_obs = self.async_commit_observers.take_all();
+        let old_listener_hooks = self.listener_hooks.take_all();
+        let old_get_hooks = self.get_hooks.take_all();
+        let old_set_hooks = self.set_hooks.take_all();
         let old_collectors = std::mem::take(&mut *self.cleanup_collectors.lock());
         let old_bg = std::mem::take(&mut *self.background_cleanups.lock());
 
@@ -156,29 +145,10 @@ impl Store {
         let hook: ListenerHook = Arc::new(hook);
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
-            {
-                let mut list = store.listener_hooks.lock();
-                list.push((sn, hook));
-                store.has_listener_hooks.store(true, Ordering::Release);
-            }
+            store.listener_hooks.push(sn, hook);
             let store2 = store.clone();
             crate::Disposable::sync(move || {
-                let removed = {
-                    let mut list = store2.listener_hooks.lock();
-                    let mut out = Vec::new();
-                    let mut i = 0;
-                    while i < list.len() {
-                        if list[i].0 == sn {
-                            out.push(list.remove(i));
-                        } else {
-                            i += 1;
-                        }
-                    }
-                    store2
-                        .has_listener_hooks
-                        .store(!list.is_empty(), Ordering::Release);
-                    out
-                };
+                let removed = store2.listener_hooks.remove_by_sn(sn);
                 drop(removed);
             })
         })
@@ -192,29 +162,10 @@ impl Store {
         let hook: GetHook = Arc::new(hook);
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
-            {
-                let mut list = store.get_hooks.lock();
-                list.push((sn, hook));
-                store.has_get_hooks.store(true, Ordering::Release);
-            }
+            store.get_hooks.push(sn, hook);
             let store2 = store.clone();
             crate::Disposable::sync(move || {
-                let removed = {
-                    let mut list = store2.get_hooks.lock();
-                    let mut out = Vec::new();
-                    let mut i = 0;
-                    while i < list.len() {
-                        if list[i].0 == sn {
-                            out.push(list.remove(i));
-                        } else {
-                            i += 1;
-                        }
-                    }
-                    store2
-                        .has_get_hooks
-                        .store(!list.is_empty(), Ordering::Release);
-                    out
-                };
+                let removed = store2.get_hooks.remove_by_sn(sn);
                 drop(removed);
             })
         })
@@ -228,29 +179,10 @@ impl Store {
         let hook: SetHook = Arc::new(hook);
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
-            {
-                let mut list = store.set_hooks.lock();
-                list.push((sn, hook));
-                store.has_set_hooks.store(true, Ordering::Release);
-            }
+            store.set_hooks.push(sn, hook);
             let store2 = store.clone();
             crate::Disposable::sync(move || {
-                let removed = {
-                    let mut list = store2.set_hooks.lock();
-                    let mut out = Vec::new();
-                    let mut i = 0;
-                    while i < list.len() {
-                        if list[i].0 == sn {
-                            out.push(list.remove(i));
-                        } else {
-                            i += 1;
-                        }
-                    }
-                    store2
-                        .has_set_hooks
-                        .store(!list.is_empty(), Ordering::Release);
-                    out
-                };
+                let removed = store2.set_hooks.remove_by_sn(sn);
                 drop(removed);
             })
         })

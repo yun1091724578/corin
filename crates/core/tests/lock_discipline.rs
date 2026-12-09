@@ -42,7 +42,7 @@ fn condvar_wait_round_trips_kernel_guards() {
     waker.join().unwrap();
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "lock-audit"))]
 #[test]
 fn lock_order_inversion_is_reported_before_it_can_deadlock() {
     let a = Mutex::new(());
@@ -73,9 +73,9 @@ fn lock_order_inversion_is_reported_before_it_can_deadlock() {
     let _ = b.lock();
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "lock-audit"))]
 #[test]
-fn consistent_nesting_and_same_class_reentry_are_not_reported() {
+fn consistent_nesting_and_ranked_same_class_nesting_are_checked() {
     let outer = Mutex::new(());
     let inner = Mutex::new(());
     for _ in 0..3 {
@@ -83,8 +83,26 @@ fn consistent_nesting_and_same_class_reentry_are_not_reported() {
         let _i = inner.lock();
     }
     let siblings: Vec<Mutex<u8>> = (0..2).map(Mutex::new).collect();
-    let _first = siblings[0].lock();
-    let _second = siblings[1].lock();
+    {
+        let _first = siblings[0].lock_ranked(1);
+        let _second = siblings[1].lock_ranked(2);
+    }
+    let unranked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _first = siblings[0].lock();
+        let _second = siblings[1].lock();
+    }));
+    assert!(
+        unranked.is_err(),
+        "unranked same-class nesting must be rejected"
+    );
+    let inverted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _first = siblings[1].lock_ranked(2);
+        let _second = siblings[0].lock_ranked(1);
+    }));
+    assert!(
+        inverted.is_err(),
+        "non-monotonic ranked same-class nesting must be rejected"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

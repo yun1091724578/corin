@@ -9,13 +9,14 @@
 //! 1. **毒化不传播**：[`Mutex`] 与 [`RwLock`] 在持锁线程 panic 后仍返回守卫。
 //!    这一选择成立的前提是内核不变量：**内核从不在持有内核锁时调用插件回调**，
 //!    因此持锁区间内只有内核自身的短临界区，panic 不会留下“半写入”的插件状态。
-//! 2. **锁序反转可检测**：在 `debug_assertions` 构建中，每把锁按其构造位置归入一个
+//! 2. **锁序反转与同锁类嵌套可检测**：在 `debug_assertions` 构建或启用 `lock-audit`
+//!    特性时（支持 `--release --features lock-audit` 优化态审计），每把锁按其构造位置归入一个
 //!    “锁类”，运行期记录“持有 A 时获取 B”的有向边；一旦新边与既有路径构成环
-//!    （典型 ABBA），立即 panic 并给出两端构造位置与完整路径。全部测试因此自动成为
-//!    死锁探针。发布构建不携带任何检测状态，`lock` 与 `std` 版本零额外开销。
-//!
-//! 同一锁类内部的嵌套（例如父、子 fiber 的同一字段）无法仅凭锁类排序，
-//! 不在检测范围内；需要这类嵌套的代码应通过结构保证固定方向（例如总是先父后子）。
+//!    （典型 ABBA），立即 panic 并给出两端构造位置与完整路径。默认发布构建不携带任何检测状态，
+//!    `lock` 与 `std` 版本零额外开销。
+//! 3. **同锁类嵌套默认禁止、显式单调秩校验**：普通 [`Mutex::lock`] 若在当前线程已持有同锁类
+//!    时再次获取，会直接报错（防自锁与隐式同类 ABBA）；确需父子/多实例嵌套时必须显式使用
+//!    [`Mutex::lock_ranked`]，检测器强制校验 `inner_rank > outer_rank` 严格单调递增。
 
 use std::fmt;
 use std::ops::{Deref, DerefMut};
@@ -26,7 +27,7 @@ use std::sync::{PoisonError, TryLockError};
 /// 语义与 `std::sync::Mutex` 相同，区别只有两点：[`Mutex::lock`] 直接返回守卫
 /// （持锁线程曾 panic 也不例外），以及调试构建下的锁序反转检测。
 pub struct Mutex<T: ?Sized> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "lock-audit"))]
     class: order::Class,
     inner: std::sync::Mutex<T>,
 }
@@ -34,7 +35,7 @@ pub struct Mutex<T: ?Sized> {
 /// [`Mutex::lock`] 返回的守卫；离开作用域即释放锁。
 pub struct MutexGuard<'a, T: ?Sized + 'a> {
     guard: std::sync::MutexGuard<'a, T>,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "lock-audit"))]
     _held: order::Held,
 }
 
@@ -43,7 +44,7 @@ impl<T> Mutex<T> {
     #[track_caller]
     pub fn new(value: T) -> Self {
         Self {
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "lock-audit"))]
             class: order::Class::at(std::panic::Location::caller()),
             inner: std::sync::Mutex::new(value),
         }
@@ -52,7 +53,7 @@ impl<T> Mutex<T> {
     /// 供 `static` 使用的常量构造；每个实例自成一个锁类。
     pub const fn const_new(value: T) -> Self {
         Self {
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "lock-audit"))]
             class: order::Class::unsited(),
             inner: std::sync::Mutex::new(value),
         }
@@ -69,14 +70,31 @@ impl<T> Mutex<T> {
 impl<T: ?Sized> Mutex<T> {
     /// 获取锁并返回守卫；从不因毒化失败。
     ///
-    /// 调试构建中，若本次获取与已观测到的加锁顺序构成环，会在阻塞之前 panic。
+    /// 在调试构建或 `lock-audit` 特性下，若本次获取构成跨锁类环或无序同锁类嵌套，会在阻塞之前 panic。
     pub fn lock(&self) -> MutexGuard<'_, T> {
-        #[cfg(debug_assertions)]
-        let held = self.class.acquire();
+        #[cfg(any(debug_assertions, feature = "lock-audit"))]
+        let held = self.class.acquire(None);
         let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         MutexGuard {
             guard,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "lock-audit"))]
+            _held: held,
+        }
+    }
+
+    /// 以显式单调秩获取锁，用于合法的同锁类嵌套（如按层级或单调 ID 从外向内加锁）。
+    ///
+    /// 在调试构建或 `lock-audit` 特性下，强制要求同锁类嵌套满足 `inner_rank > outer_rank`，
+    /// 否则立即 panic（捕获自锁与逆序嵌套）。默认发布构建与 [`Mutex::lock`] 完全等价。
+    pub fn lock_ranked(&self, rank: u64) -> MutexGuard<'_, T> {
+        #[cfg(any(debug_assertions, feature = "lock-audit"))]
+        let held = self.class.acquire(Some(rank));
+        #[cfg(not(any(debug_assertions, feature = "lock-audit")))]
+        let _ = rank;
+        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        MutexGuard {
+            guard,
+            #[cfg(any(debug_assertions, feature = "lock-audit"))]
             _held: held,
         }
     }
@@ -92,7 +110,7 @@ impl<T: ?Sized> Mutex<T> {
         };
         Some(MutexGuard {
             guard,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "lock-audit"))]
             _held: self.class.hold(),
         })
     }
@@ -160,7 +178,7 @@ impl Condvar {
     pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
         let MutexGuard {
             guard,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "lock-audit"))]
             _held,
         } = guard;
         let guard = self
@@ -169,7 +187,7 @@ impl Condvar {
             .unwrap_or_else(PoisonError::into_inner);
         MutexGuard {
             guard,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "lock-audit"))]
             _held,
         }
     }
@@ -182,7 +200,7 @@ impl Condvar {
     ) -> (MutexGuard<'a, T>, std::sync::WaitTimeoutResult) {
         let MutexGuard {
             guard,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "lock-audit"))]
             _held,
         } = guard;
         let (guard, result) = self
@@ -192,7 +210,7 @@ impl Condvar {
         (
             MutexGuard {
                 guard,
-                #[cfg(debug_assertions)]
+                #[cfg(any(debug_assertions, feature = "lock-audit"))]
                 _held,
             },
             result,
@@ -220,7 +238,7 @@ impl fmt::Debug for Condvar {
 ///
 /// 锁序检测对读、写一视同仁：读锁同样可能参与死锁环（写者饥饿时）。
 pub struct RwLock<T: ?Sized> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "lock-audit"))]
     class: order::Class,
     inner: std::sync::RwLock<T>,
 }
@@ -228,14 +246,14 @@ pub struct RwLock<T: ?Sized> {
 /// [`RwLock::read`] 返回的共享守卫。
 pub struct RwLockReadGuard<'a, T: ?Sized + 'a> {
     guard: std::sync::RwLockReadGuard<'a, T>,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "lock-audit"))]
     _held: order::Held,
 }
 
 /// [`RwLock::write`] 返回的独占守卫。
 pub struct RwLockWriteGuard<'a, T: ?Sized + 'a> {
     guard: std::sync::RwLockWriteGuard<'a, T>,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "lock-audit"))]
     _held: order::Held,
 }
 
@@ -244,7 +262,7 @@ impl<T> RwLock<T> {
     #[track_caller]
     pub fn new(value: T) -> Self {
         Self {
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "lock-audit"))]
             class: order::Class::at(std::panic::Location::caller()),
             inner: std::sync::RwLock::new(value),
         }
@@ -253,7 +271,7 @@ impl<T> RwLock<T> {
     /// 供 `static` 使用的常量构造；每个实例自成一个锁类。
     pub const fn const_new(value: T) -> Self {
         Self {
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "lock-audit"))]
             class: order::Class::unsited(),
             inner: std::sync::RwLock::new(value),
         }
@@ -270,24 +288,24 @@ impl<T> RwLock<T> {
 impl<T: ?Sized> RwLock<T> {
     /// 获取共享读锁；从不因毒化失败。
     pub fn read(&self) -> RwLockReadGuard<'_, T> {
-        #[cfg(debug_assertions)]
-        let held = self.class.acquire();
+        #[cfg(any(debug_assertions, feature = "lock-audit"))]
+        let held = self.class.acquire(None);
         let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
         RwLockReadGuard {
             guard,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "lock-audit"))]
             _held: held,
         }
     }
 
     /// 获取独占写锁；从不因毒化失败。
     pub fn write(&self) -> RwLockWriteGuard<'_, T> {
-        #[cfg(debug_assertions)]
-        let held = self.class.acquire();
+        #[cfg(any(debug_assertions, feature = "lock-audit"))]
+        let held = self.class.acquire(None);
         let guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         RwLockWriteGuard {
             guard,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "lock-audit"))]
             _held: held,
         }
     }
@@ -351,14 +369,102 @@ pub(crate) fn catch_foreign<R>(f: impl FnOnce() -> R) -> std::thread::Result<R> 
 }
 
 /// 标记“即将同步调用外部代码，且其 panic 按原样传播”的边界；
-/// 调试构建中断言当前线程未持有内核锁。
+/// 调试构建或 `lock-audit` 特性下断言当前线程未持有内核锁。
 #[track_caller]
 pub(crate) fn enter_foreign() {
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "lock-audit"))]
     order::assert_no_kernel_locks(std::panic::Location::caller());
 }
 
-#[cfg(debug_assertions)]
+/// 托管外部回调列表的内核原语（ADR 0016）：
+///
+/// 通过类型封装把“先快照释放锁、再经 [`enter_foreign`] 调用外部代码”变成唯一合法路径，
+/// 避免调用方直接操作裸 `Mutex<Vec<(u64, Fn)>>` 时遗漏边界断言或持锁调用。
+pub(crate) struct ForeignList<T> {
+    has_any: std::sync::atomic::AtomicBool,
+    items: Mutex<Vec<(u64, T)>>,
+}
+
+impl<T> ForeignList<T> {
+    #[track_caller]
+    pub(crate) fn new() -> Self {
+        Self {
+            has_any: std::sync::atomic::AtomicBool::new(false),
+            items: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn push(&self, sn: u64, item: T) {
+        let mut guard = self.items.lock();
+        guard.push((sn, item));
+        self.has_any
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn remove_by_sn(&self, sn: u64) -> Vec<(u64, T)> {
+        let mut guard = self.items.lock();
+        let mut removed = Vec::new();
+        let mut i = 0;
+        while i < guard.len() {
+            if guard[i].0 == sn {
+                removed.push(guard.remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        self.has_any
+            .store(!guard.is_empty(), std::sync::atomic::Ordering::Release);
+        removed
+    }
+
+    pub(crate) fn take_all(&self) -> Vec<(u64, T)> {
+        let mut guard = self.items.lock();
+        let old = std::mem::take(&mut *guard);
+        self.has_any
+            .store(false, std::sync::atomic::Ordering::Release);
+        old
+    }
+}
+
+impl<T: Clone> ForeignList<T> {
+    #[track_caller]
+    pub(crate) fn snapshot(&self) -> Vec<T> {
+        if !self.has_any.load(std::sync::atomic::Ordering::Acquire) {
+            return Vec::new();
+        }
+        let items: Vec<T> = self
+            .items
+            .lock()
+            .iter()
+            .map(|(_, item)| item.clone())
+            .collect();
+        if !items.is_empty() {
+            enter_foreign();
+        }
+        items
+    }
+
+    #[track_caller]
+    pub(crate) fn for_each(&self, mut f: impl FnMut(&T)) {
+        for item in self.snapshot() {
+            enter_foreign();
+            f(&item);
+        }
+    }
+
+    #[track_caller]
+    pub(crate) fn find_map<R>(&self, mut f: impl FnMut(&T) -> Option<R>) -> Option<R> {
+        for item in self.snapshot() {
+            enter_foreign();
+            if let Some(res) = f(&item) {
+                return Some(res);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(any(debug_assertions, feature = "lock-audit"))]
 mod order {
     use std::cell::RefCell;
     use std::collections::{HashMap, HashSet, VecDeque};
@@ -373,6 +479,7 @@ mod order {
 
     pub(super) struct Held {
         id: usize,
+        rank: Option<u64>,
     }
 
     #[derive(Default)]
@@ -384,7 +491,7 @@ mod order {
     }
 
     thread_local! {
-        static HELD: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+        static HELD: RefCell<Vec<(usize, Option<u64>)>> = const { RefCell::new(Vec::new()) };
         static SEEN: RefCell<HashSet<(usize, usize)>> = RefCell::new(HashSet::new());
     }
 
@@ -487,25 +594,37 @@ mod order {
             }
         }
 
-        pub(super) fn acquire(&self) -> Held {
+        pub(super) fn acquire(&self, rank: Option<u64>) -> Held {
             let id = self.id();
-            let held: Vec<usize> = HELD.try_with(|h| h.borrow().clone()).unwrap_or_default();
-            for outer in held {
+            let held: Vec<(usize, Option<u64>)> =
+                HELD.try_with(|h| h.borrow().clone()).unwrap_or_default();
+            for (outer, outer_rank) in held {
                 if outer != id {
                     record_edge(outer, id);
+                } else {
+                    let valid = matches!((outer_rank, rank), (Some(o), Some(i)) if i > o);
+                    if !valid {
+                        let desc = {
+                            let g = graph().lock().unwrap_or_else(PoisonError::into_inner);
+                            g.describe(id)
+                        };
+                        report(format!(
+                            "corin 同锁类非法嵌套（潜在自锁或同类 ABBA）：锁类 {desc} 外层秩 {outer_rank:?}，内层秩 {rank:?}（必须通过 lock_ranked 保证 inner_rank > outer_rank）"
+                        ));
+                    }
                 }
             }
-            self.push(id)
+            self.push(id, rank)
         }
 
         pub(super) fn hold(&self) -> Held {
             let id = self.id();
-            self.push(id)
+            self.push(id, None)
         }
 
-        fn push(&self, id: usize) -> Held {
-            let _ = HELD.try_with(|h| h.borrow_mut().push(id));
-            Held { id }
+        fn push(&self, id: usize, rank: Option<u64>) -> Held {
+            let _ = HELD.try_with(|h| h.borrow_mut().push((id, rank)));
+            Held { id, rank }
         }
     }
 
@@ -552,15 +671,16 @@ mod order {
     }
 
     pub(super) fn assert_no_kernel_locks(site: &'static Location<'static>) {
-        let held: Vec<usize> = HELD.try_with(|h| h.borrow().clone()).unwrap_or_default();
+        let held: Vec<(usize, Option<u64>)> =
+            HELD.try_with(|h| h.borrow().clone()).unwrap_or_default();
         if held.is_empty() {
             return;
         }
         let offending = {
             let g = graph().lock().unwrap_or_else(PoisonError::into_inner);
             held.iter()
-                .filter(|id| g.is_kernel(**id))
-                .map(|id| g.describe(*id))
+                .filter(|(id, _)| g.is_kernel(*id))
+                .map(|(id, _)| g.describe(*id))
                 .collect::<Vec<_>>()
         };
         if !offending.is_empty() {
@@ -576,10 +696,10 @@ mod order {
 
     impl Drop for Held {
         fn drop(&mut self) {
-            let id = self.id;
+            let entry = (self.id, self.rank);
             let _ = HELD.try_with(|h| {
                 let mut h = h.borrow_mut();
-                if let Some(pos) = h.iter().rposition(|x| *x == id) {
+                if let Some(pos) = h.iter().rposition(|x| *x == entry) {
                     h.remove(pos);
                 }
             });
@@ -600,7 +720,7 @@ mod tests {
         enter_foreign();
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "lock-audit"))]
     #[test]
     fn entering_foreign_code_while_holding_a_kernel_lock_is_reported() {
         let state = Mutex::new(());

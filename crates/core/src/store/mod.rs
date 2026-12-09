@@ -2,7 +2,7 @@ use crate::context::{CallerIdentity, MethodUnauthorized};
 use crate::dyn_value::{BoxFuture, Config, Disposable};
 use crate::event::{self, Handler, Hook};
 use crate::fiber::Fiber;
-use crate::sync::Mutex;
+use crate::sync::{ForeignList, Mutex};
 use crate::trace::{TraceRecord, TraceSink};
 use crate::{Context, Ctx};
 use std::collections::HashMap;
@@ -30,16 +30,13 @@ pub struct Store {
     pub(crate) dependency_lock: Mutex<()>,
     pub(super) hooks: Mutex<HashMap<Box<str>, Vec<Arc<Hook>>>>,
     pub(super) root_fiber: Mutex<Option<Weak<Fiber>>>,
-    pub(super) plugin_observers: Mutex<Vec<(u64, PluginObserver)>>,
-    pub(super) async_plugin_dispose_observers: Mutex<Vec<(u64, AsyncPluginObserver)>>,
-    pub(super) commit_observers: Mutex<Vec<(u64, CommitObserver)>>,
-    pub(super) async_commit_observers: Mutex<Vec<(u64, AsyncCommitObserver)>>,
-    pub(super) has_listener_hooks: AtomicBool,
-    pub(super) listener_hooks: Mutex<Vec<(u64, ListenerHook)>>,
-    pub(super) has_get_hooks: AtomicBool,
-    pub(super) get_hooks: Mutex<Vec<(u64, GetHook)>>,
-    pub(super) has_set_hooks: AtomicBool,
-    pub(super) set_hooks: Mutex<Vec<(u64, SetHook)>>,
+    pub(super) plugin_observers: ForeignList<PluginObserver>,
+    pub(super) async_plugin_dispose_observers: ForeignList<AsyncPluginObserver>,
+    pub(super) commit_observers: ForeignList<CommitObserver>,
+    pub(super) async_commit_observers: ForeignList<AsyncCommitObserver>,
+    pub(super) listener_hooks: ForeignList<ListenerHook>,
+    pub(super) get_hooks: ForeignList<GetHook>,
+    pub(super) set_hooks: ForeignList<SetHook>,
     pub(super) named_realms: Mutex<NamedRealms>,
     pub(super) next_realm: AtomicU32,
     pub(super) hook_sn: AtomicU64,
@@ -76,16 +73,13 @@ impl Store {
             dependency_lock: Mutex::new(()),
             hooks: Mutex::new(HashMap::new()),
             root_fiber: Mutex::new(None),
-            plugin_observers: Mutex::new(Vec::new()),
-            async_plugin_dispose_observers: Mutex::new(Vec::new()),
-            commit_observers: Mutex::new(Vec::new()),
-            async_commit_observers: Mutex::new(Vec::new()),
-            has_listener_hooks: AtomicBool::new(false),
-            listener_hooks: Mutex::new(Vec::new()),
-            has_get_hooks: AtomicBool::new(false),
-            get_hooks: Mutex::new(Vec::new()),
-            has_set_hooks: AtomicBool::new(false),
-            set_hooks: Mutex::new(Vec::new()),
+            plugin_observers: ForeignList::new(),
+            async_plugin_dispose_observers: ForeignList::new(),
+            commit_observers: ForeignList::new(),
+            async_commit_observers: ForeignList::new(),
+            listener_hooks: ForeignList::new(),
+            get_hooks: ForeignList::new(),
+            set_hooks: ForeignList::new(),
             named_realms: Mutex::new(HashMap::new()),
             next_realm: AtomicU32::new(1),
             hook_sn: AtomicU64::new(1),
@@ -519,10 +513,10 @@ impl Store {
         let observer: PluginObserver = Arc::new(observer);
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
-            store.plugin_observers.lock().push((sn, observer));
+            store.plugin_observers.push(sn, observer);
             let store2 = store.clone();
             crate::Disposable::sync(move || {
-                let removed = remove_by_sn(&store2.plugin_observers, sn);
+                let removed = store2.plugin_observers.remove_by_sn(sn);
                 drop(removed);
             })
         })
@@ -536,10 +530,10 @@ impl Store {
         let observer: CommitObserver = Arc::new(observer);
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
-            store.commit_observers.lock().push((sn, observer));
+            store.commit_observers.push(sn, observer);
             let store2 = store.clone();
             crate::Disposable::sync(move || {
-                let removed = remove_by_sn(&store2.commit_observers, sn);
+                let removed = store2.commit_observers.remove_by_sn(sn);
                 drop(removed);
             })
         })
@@ -553,10 +547,10 @@ impl Store {
         let observer: AsyncCommitObserver = Arc::new(observer);
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
-            store.async_commit_observers.lock().push((sn, observer));
+            store.async_commit_observers.push(sn, observer);
             let store2 = store.clone();
             crate::Disposable::sync(move || {
-                let removed = remove_by_sn(&store2.async_commit_observers, sn);
+                let removed = store2.async_commit_observers.remove_by_sn(sn);
                 drop(removed);
             })
         })
@@ -570,39 +564,21 @@ impl Store {
         let observer: AsyncPluginObserver = Arc::new(observer);
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
-            store
-                .async_plugin_dispose_observers
-                .lock()
-                .push((sn, observer));
+            store.async_plugin_dispose_observers.push(sn, observer);
             let store2 = store.clone();
             crate::Disposable::sync(move || {
-                let removed = remove_by_sn(&store2.async_plugin_dispose_observers, sn);
+                let removed = store2.async_plugin_dispose_observers.remove_by_sn(sn);
                 drop(removed);
             })
         })
     }
 
     pub(crate) fn fire_plugin(&self, fiber: &Arc<Fiber>) {
-        let observers: Vec<_> = self
-            .plugin_observers
-            .lock()
-            .iter()
-            .map(|(_, f)| f.clone())
-            .collect();
-        for observer in observers {
-            crate::sync::enter_foreign();
-            observer(fiber);
-        }
+        self.plugin_observers.for_each(|observer| observer(fiber));
     }
 
     pub(crate) async fn fire_plugin_dispose_async(&self, fiber: &Arc<Fiber>) {
-        let observers: Vec<_> = self
-            .async_plugin_dispose_observers
-            .lock()
-            .iter()
-            .map(|(_, f)| f.clone())
-            .collect();
-        for observer in observers {
+        for observer in self.async_plugin_dispose_observers.snapshot() {
             let fut = match crate::sync::catch_foreign(|| observer(fiber.clone())) {
                 Ok(fut) => fut,
                 Err(payload) => {
@@ -629,16 +605,8 @@ impl Store {
     }
 
     pub(crate) fn fire_commit(&self, fiber: &Arc<Fiber>, config: &Config, no_save: bool) {
-        let observers: Vec<_> = self
-            .commit_observers
-            .lock()
-            .iter()
-            .map(|(_, f)| f.clone())
-            .collect();
-        for observer in observers {
-            crate::sync::enter_foreign();
-            observer(fiber, config, no_save);
-        }
+        self.commit_observers
+            .for_each(|observer| observer(fiber, config, no_save));
     }
 
     pub(crate) async fn fire_commit_async(
@@ -647,13 +615,7 @@ impl Store {
         config: &Config,
         no_save: bool,
     ) {
-        let observers: Vec<_> = self
-            .async_commit_observers
-            .lock()
-            .iter()
-            .map(|(_, f)| f.clone())
-            .collect();
-        for observer in observers {
+        for observer in self.async_commit_observers.snapshot() {
             crate::sync::enter_foreign();
             observer(fiber.clone(), config.clone(), no_save).await;
         }
@@ -690,18 +652,4 @@ impl Store {
         realms.insert(name.into(), realm);
         realm
     }
-}
-
-pub(super) fn remove_by_sn<T>(list: &Mutex<Vec<(u64, T)>>, sn: u64) -> Vec<(u64, T)> {
-    let mut guard = list.lock();
-    let mut removed = Vec::new();
-    let mut i = 0;
-    while i < guard.len() {
-        if guard[i].0 == sn {
-            removed.push(guard.remove(i));
-        } else {
-            i += 1;
-        }
-    }
-    removed
 }

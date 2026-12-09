@@ -2,12 +2,10 @@ use crate::dyn_value::{BoxFuture, Disposable, Dyn, Result};
 use crate::event::{self, Args, Filter, Mode};
 use crate::fiber::Fiber;
 use crate::Ctx;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use super::types::{
-    Check, GetHook, Impl, Level, Plugin, ProvisionReport, RealmId, ResolveError, Runtime,
-    ServiceInfo, SetHook,
+    Check, Impl, Level, Plugin, ProvisionReport, RealmId, ResolveError, Runtime, ServiceInfo,
 };
 use super::Store;
 
@@ -42,19 +40,8 @@ impl Store {
                     .ok_or_else(|| ResolveError::NoInject(name.into()));
             }
         };
-        if self.has_get_hooks.load(Ordering::Acquire) {
-            let get_hooks: Vec<GetHook> = self
-                .get_hooks
-                .lock()
-                .iter()
-                .map(|(_, h)| h.clone())
-                .collect();
-            for hook in get_hooks {
-                crate::sync::enter_foreign();
-                if let Some(value) = hook(ctx, name) {
-                    return Ok((value, None));
-                }
-            }
+        if let Some(value) = self.get_hooks.find_map(|hook| hook(ctx, name)) {
+            return Ok((value, None));
         }
         if initial_fiber.declares_optional_inject(name) && !initial_fiber.declares_inject(name) {
             return self
@@ -310,19 +297,8 @@ impl Store {
     }
 
     pub fn set(self: &Arc<Self>, ctx: &Ctx, name: &str, value: Dyn) -> Result<()> {
-        if self.has_set_hooks.load(Ordering::Acquire) {
-            let set_hooks: Vec<SetHook> = self
-                .set_hooks
-                .lock()
-                .iter()
-                .map(|(_, h)| h.clone())
-                .collect();
-            for hook in set_hooks {
-                crate::sync::enter_foreign();
-                if let Some(result) = hook(ctx, name, &value) {
-                    return result;
-                }
-            }
+        if let Some(result) = self.set_hooks.find_map(|hook| hook(ctx, name, &value)) {
+            return result;
         }
         let Some(caller_fiber) = ctx.fiber_opt() else {
             return Err(format!("cannot set property \"{name}\" on inactive context").into());
