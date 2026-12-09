@@ -11,6 +11,9 @@
 
 ## 版本摘要
 
+- **`1.2.0`**（tag `v1.2.0`）：
+  - **公开契约面 rustdoc 与 SDK 可编译 doctest**：全面恢复 `corin-core`、`corin-macros`、`corin-process`、`corin` 一线公开 API 契约文档（`ErrorPayload`、`MethodAllowList`、`AsyncStream`/`StreamSink`、`CancelToken`、`CallInterceptor`、`TraceSink`、`App`、`Ctx`、`FiberState`、`Plugin`、`SandboxPolicy`、`WorkerSpec`、`ProcessServiceConfig` 及全部过程宏），并在 `corin` SDK 根目录提供可编译运行的 `GreeterClient` 最短路径 doctest。
+  - **文档与 doctest 硬门禁**：`cargo xtask ci` 新增 `rustdoc` 门禁（`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` + `cargo test --doc --workspace --locked`），确保 docs.rs 零断链、零警告且示例代码永不漂移。
 - **`1.1.0`**（tag `v1.1.0`，见 [ADR 0016](adr/0016-sync-discipline.md)）：
   - **同步原语纪律与发布态审计**：新增 `corin_core::sync::{Mutex, RwLock, Condvar}`——毒化不传播，调试构建与 `lock-audit` 特性（`corin-core/lock-audit`、`corin/lock-audit`）下按锁类检测跨锁类反转与同锁类无序嵌套（显式单调秩嵌套使用 `Mutex::lock_ranked`）；内核进入外部代码前自动断言未持有内核锁（`Store` 回调封装于 `ForeignList`）；内核、`corin-components` 与 `corin-process` 宿主侧全部迁移，`cargo xtask arch` 禁止直接使用 `std::sync` 锁。
   - **状态机与锁序修复**：修复 `Store` 鉴权钩子 ABBA 锁序反转（主钩子与叠加钩子归一把锁，`authorize_call` 原子快照）；收紧 `FiberState::Disposed` 为严格吸收态并通过单字 `DISPOSING_BIT` 消除 `dispose`/`set_state` TOCTOU。

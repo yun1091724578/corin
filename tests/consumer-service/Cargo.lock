@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "corin"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "corin-core",
  "corin-macros",
@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "corin-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "serde_json",
  "tokio",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "corin-macros"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "corin-process"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "corin-core",
  "serde",
