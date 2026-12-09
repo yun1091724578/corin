@@ -5,8 +5,6 @@ edition = "2021"
 rust-version = "1.85"
 publish = false
 
-# Standalone consumer workspace: only public path dependencies, never the
-# repository's internal test helpers.
 [workspace]
 
 [dependencies]

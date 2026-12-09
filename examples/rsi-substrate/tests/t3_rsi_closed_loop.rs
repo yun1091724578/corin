@@ -8,7 +8,6 @@ fn is_sha256_hex(s: &str) -> bool {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t3_rsi_closed_loop_gate_canary_rollback_and_promote() {
-    // Use Cargo-injected `CARGO_BIN_EXE_*` paths so integration tests never invoke nested `cargo build`.
     let artifacts = CandidateArtifacts {
         v1: PathBuf::from(env!("CARGO_BIN_EXE_t3-worker-v1")),
         bad_contract: PathBuf::from(env!("CARGO_BIN_EXE_t3-worker-bad-contract")),
@@ -39,13 +38,11 @@ async fn t3_rsi_closed_loop_gate_canary_rollback_and_promote() {
         "all 5 variants must have distinct SHA-256"
     );
 
-    // 1. Candidate 1: rejected at MethodIoSchema staging gate
     let d0 = &report.decisions[0];
     assert_eq!(d0.decision, DecisionKind::RejectAtGate);
     assert!(d0.staging_eval.schema_errors > 0, "{d0:?}");
     assert!(d0.canary_attribution.is_empty(), "{d0:?}");
 
-    // 2. Candidate 2: passed staging, rolled back during canary via variant_sha256 error attribution
     let d1 = &report.decisions[1];
     assert_eq!(d1.decision, DecisionKind::Rollback);
     assert_eq!(d1.staging_eval.passed, 8);
@@ -54,7 +51,6 @@ async fn t3_rsi_closed_loop_gate_canary_rollback_and_promote() {
     assert!(reg_stats.err_calls > 0, "{reg_stats:?}");
     assert_eq!(v1_canary_stats.err_calls, 0, "{v1_canary_stats:?}");
 
-    // 3. Candidate 3: passed staging & canary error_rate == 0.0, caught by Shadow Semantic Diff
     let d2 = &report.decisions[2];
     assert_eq!(d2.decision, DecisionKind::Rollback);
     assert_eq!(d2.staging_eval.passed, 8);
@@ -66,7 +62,6 @@ async fn t3_rsi_closed_loop_gate_canary_rollback_and_promote() {
         "expected shadow diff to catch silent semantic regressions: {silent_shadow:?}"
     );
 
-    // 4. Candidate 4: passed staging (8/8 > 7/8), pre-warmed canary (p95_us < 50ms), clean shadow diff -> promoted
     let d3 = &report.decisions[3];
     assert_eq!(d3.decision, DecisionKind::Promote);
     assert_eq!(d3.staging_eval.passed, 8);
@@ -81,7 +76,6 @@ async fn t3_rsi_closed_loop_gate_canary_rollback_and_promote() {
     assert_eq!(v3_shadow.semantic_regressions, 0, "{v3_shadow:?}");
     assert!(v3_shadow.valid_improvements > 0, "{v3_shadow:?}");
 
-    // 5. Post-promote: 100% traffic on v3-improved with 0 errors
     assert_eq!(report.active_version, "v3-improved");
     assert_eq!(report.active_sha256, d3.variant_sha256);
     assert_eq!(report.post_promote_attribution.len(), 1);

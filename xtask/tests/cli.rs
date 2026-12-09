@@ -1,8 +1,3 @@
-//! `cargo xtask docs [path]` 的退出码契约。
-//!
-//! 单测覆盖检查逻辑；这里只钉住“违规必须变成非零退出”，
-//! 否则 `cargo xtask docs && ...` 会在契约破坏时继续往下跑。
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -10,7 +5,6 @@ fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_xtask"))
 }
 
-/// 独立校验备份文件用：不依赖 xtask 的私有实现。
 fn sha256_hex(bytes: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
@@ -385,8 +379,6 @@ fn package_check_help_lists_the_new_command() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("package-check"), "stdout={stdout}");
-    // 三个旋钮必须在用法里看得见，否则"失败保留目录"就没人知道。
-    // `--reuse-dir` 是调试口，同样写进用法（否则"改坏产物必红"的证据没人能复现）。
     for needle in [
         "--keep",
         "--online",
@@ -399,7 +391,6 @@ fn package_check_help_lists_the_new_command() {
 
 #[test]
 fn package_check_rejects_bad_arguments_before_packaging() {
-    // 参数错误必须是 usage 错误（2）：此时一行 cargo 命令都还没跑。
     for args in [
         vec!["package-check", "--bogus"],
         vec!["package-check", "positional"],
@@ -423,7 +414,6 @@ fn package_check_rejects_bad_arguments_before_packaging() {
 
 #[test]
 fn package_check_refuses_a_root_inside_the_repo_or_a_non_ascii_root() {
-    // 两个前置判据在拉起 cargo 之前就要拦住：目录必须 ASCII 且在仓库之外。
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask 位于仓库根目录下")
@@ -476,13 +466,12 @@ fn package_check_refuses_a_non_ascii_root() {
 
 #[test]
 fn package_check_refuses_to_wipe_a_foreign_directory() {
-    // `--dir` 打错一个字符就是递归删除：非空且没有归属标记的目录必须拒绝清空。
     let dir = std::env::temp_dir().join(format!(
         "corin-package-check-foreign-{}",
         std::process::id()
     ));
     if !dir.to_string_lossy().is_ascii() {
-        return; // 非 ASCII 临时目录会先被 ASCII 判据拦下，这个用例无从验证。
+        return;
     }
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -511,7 +500,6 @@ fn package_check_refuses_to_wipe_a_foreign_directory() {
 
 #[test]
 fn package_check_rejects_a_dir_with_a_parent_component() {
-    // `..` 在 canonicalize 之前无法判定落点，必须在拉起任何 cargo 之前就拒。
     let sneaky = std::env::temp_dir()
         .join("corin-package-check-sneaky")
         .join("..")
@@ -541,8 +529,6 @@ fn package_check_rejects_a_dir_with_a_parent_component() {
 
 #[test]
 fn package_check_rejects_a_drive_root() {
-    // 驱动器根没有父目录，而 `remove_owned_dir` 允许删"空目录"：一旦放过就是整盘
-    // `remove_dir_all`。这个形状永远不是临时目录，必须在解析阶段拒（连目录都不碰）。
     let drive_root = if cfg!(windows) { "C:\\" } else { "/" };
     let output = Command::new(bin())
         .args(["package-check", "--dir", drive_root])
@@ -561,8 +547,6 @@ fn package_check_rejects_a_drive_root() {
 #[test]
 #[cfg(windows)]
 fn package_check_refuses_a_case_variant_of_the_repo_path() {
-    // 盘符/目录大小写不同仍是同一个目录：canonicalize 之后必须认出它在仓库里。
-    // 否则消费者会继承仓库的 .cargo/config.toml，cleanup 还会递归删仓库内目录。
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask 位于仓库根目录下")
@@ -588,7 +572,6 @@ fn package_check_refuses_a_case_variant_of_the_repo_path() {
 
 #[test]
 fn package_check_reuse_dir_requires_an_existing_marked_root() {
-    // `--reuse-dir` 只复用带自己标记的目录：既不能凭空造，也不能指向别人的目录。
     let missing = std::env::temp_dir().join(format!(
         "corin-package-reuse-missing-{}",
         std::process::id()
@@ -637,7 +620,6 @@ fn package_check_reuse_dir_requires_an_existing_marked_root() {
     let _ = std::fs::remove_dir_all(&foreign);
 }
 
-/// 解包目录里 core 的策略源码文件（`unpacked/corin-core-<版本>/src/policy.rs`）。
 fn unpacked_core_policy_source(root: &Path) -> PathBuf {
     let unpacked = root.join("unpacked");
     let dir = std::fs::read_dir(&unpacked)
@@ -778,7 +760,6 @@ fn docs_consistency_and_reference_index_pass() {
         support_contract.display()
     );
 
-    // 守卫现行文档不再出现已删除 ADR/文档的悬空引用。
     let deleted_refs = [
         "ADR 0002",
         "ADR 0004",

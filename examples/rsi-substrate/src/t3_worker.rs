@@ -1,5 +1,3 @@
-//! Shared T3 subprocess worker runtime (`corin-process/1`) for the Phase 4 RSI closed loop.
-
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::sync::Mutex;
@@ -68,8 +66,6 @@ fn eval_task(variant: WorkerVariant, input: &str) -> Result<String, String> {
     }
     if let Some(rest) = input.strip_prefix("trim_upper:") {
         return match variant {
-            // Baseline v1 intentionally forgets `.trim()` so staging eval scores 7/8
-            // and leaves room for v3-improved to demonstrate genuine quality improvement.
             WorkerVariant::V1Baseline => Ok(rest.to_ascii_uppercase()),
             WorkerVariant::BadContract
             | WorkerVariant::RegressedCanary
@@ -147,8 +143,6 @@ pub fn run_worker(variant: WorkerVariant) {
                     std::thread::sleep(Duration::from_millis(delay_ms));
                 }
 
-                // Regressed canary passes golden staging (`task_id < 100`),
-                // but fails on live canary edge traffic (`task_id >= 100 && input.contains("edge")`).
                 if variant == WorkerVariant::RegressedCanary
                     && task_id >= 100
                     && input.contains("edge")
@@ -173,7 +167,6 @@ pub fn run_worker(variant: WorkerVariant) {
                 match eval_task(variant, input) {
                     Ok(answer) => {
                         let ok_payload = match variant {
-                            // Omit required `confidence` field to trigger ProcessService's MethodIoSchema gate.
                             WorkerVariant::BadContract => json!({
                                 "answer": answer,
                                 "variant": variant.label(),
@@ -189,8 +182,6 @@ pub fn run_worker(variant: WorkerVariant) {
                                 "variant": variant.label(),
                             }),
                             WorkerVariant::SilentRegression => {
-                                // Passes staging (`task_id < 100`), but on live edge inputs
-                                // returns a schema-valid `Ok` response with a silently wrong answer.
                                 let delivered = if task_id >= 100 && input.contains("edge") {
                                     "CORRUPTED_OUTPUT".to_string()
                                 } else {

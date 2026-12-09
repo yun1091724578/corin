@@ -1,5 +1,3 @@
-//! WP2b：按 fiber 枚举可调用服务（契约锁的数据面）。
-
 use corin_core::{
     plugin_fn, App, BoxFuture, CallContext, Config, Ctx, Disposable, Dyn, ExternService, Inject,
     Result, ServiceInfo, UID_DISPOSED,
@@ -22,7 +20,6 @@ impl ExternService for Greeter {
     }
 
     fn methods(&self) -> Vec<String> {
-        // 故意乱序并带重复：导出面必须是稳定的名字集合。
         vec![
             "shout".to_string(),
             "hello".to_string(),
@@ -50,7 +47,6 @@ fn provider(
     plugin_fn(name, Inject::default(), move |ctx: Ctx, _config: Config| {
         Box::pin(async move {
             ctx.provide_iface(key, Arc::new(Greeter { version }))?;
-            // 第二条注册通道：显式 JSON 面（typed 服务的 `with_adapter` 形态）。
             ctx.provide(
                 adapter_key,
                 Dyn::new(json!(null)).with_adapter(Arc::new(Greeter { version: 9 })),
@@ -143,8 +139,6 @@ async fn services_of_is_empty_while_a_disposed_fiber_still_has_registered_impls(
             let gate = blocking_gate.clone();
             Box::pin(async move {
                 ctx.provide_iface("blocking@1", Arc::new(Greeter { version: 1 }))?;
-                // 后注册的 effect 先卸载：它把提供者 disposer 挡在恢复栈上，
-                // 于是 uid 已是 UID_DISPOSED、impl 条目却还在表里。
                 ctx.effect(move |_| {
                     Disposable::new(move || {
                         Box::pin(async move {

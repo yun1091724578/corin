@@ -1,12 +1,3 @@
-//! `#[corin::config]`（M6）：typed 配置。
-//!
-//! 生成 serde 派生 + 两个方法：
-//! - `parse(raw) -> Result<Self, ValidationError>`：失败是内核的 `invalid config:` 形状，
-//!   于是配置错误在**挂载期**被报出来（配合 `#[corin::plugin(config(Type))]`）；
-//! - `to_config(&self) -> Result<Config, ValidationError>`：序列化回 JSON（volatile 快照、日志、测试往返都用得上）。
-//!
-//! serde 的路径经 `::corin::serde` 走（sdk 门面再导出），所以用户 crate 只需要一条依赖。
-
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::ItemStruct;
@@ -40,8 +31,6 @@ pub fn config(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             .collect(),
         _ => Vec::new(),
     };
-    // 逐字段体检（只在 serde 已经失败之后跑）：`from_value` 的错误里没有字段名（没有路径
-    // 信息），而"哪个字段错了"是配置诊断最要紧的一半。第一个解不出来的字段进 issues。
     let field_probes = named.iter().map(|(keys, ty)| {
         let checks = keys.iter().map(|key| {
             quote! {
@@ -73,11 +62,6 @@ pub fn config(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         #item
 
         impl #ident {
-            /// 从 `Config`（JSON）解析。失败给 `ValidationError`——与 JS 的
-            /// `invalid config:\n  - …` 同一形状，因此能在挂载期被报出来。
-            ///
-            /// 诊断优先给**字段级**的那一条（serde 自己的消息里没有字段名）；
-            /// 字段级扫描说不出话来时（比如"缺字段"）才用 serde 的原话。
             pub fn parse(
                 raw: ::corin::core::Config,
             ) -> ::core::result::Result<Self, ::corin::core::ValidationError> {
@@ -94,7 +78,6 @@ pub fn config(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 }
             }
 
-            /// 序列化回 `Config`。
             pub fn to_config(
                 &self,
             ) -> ::core::result::Result<::corin::core::Config, ::corin::core::ValidationError> {
@@ -216,8 +199,6 @@ fn apply_rename_all(name: &str, rule: Option<&str>) -> String {
     }
 }
 
-/// 跳过无法直接 `serde_json::from_value::<#ty>` 探测的字段（如 `#[serde(skip)]`、
-/// `#[serde(skip_deserializing)]`、`#[serde(with = "...")]`、`#[serde(deserialize_with = "...")]`）。
 fn should_skip_probe(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
         if !attr.path().is_ident("serde") {

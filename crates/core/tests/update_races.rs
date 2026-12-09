@@ -1,9 +1,3 @@
-//! 并发 `update_with` 的收敛规格。
-//!
-//! 上游参照：cordiverse/corin#194 与 PR #202。核心断言只有一条：
-//! 旧 update 的 handler 不能把新 update 已提交的状态覆盖回去。旧 handler 可以在
-//! 新 update 期间继续跑（inertia），但所有 chain 静默后必须对**最新**配置 replay。
-
 use corin_core::{App, Call, Config, Ctx, Dyn, Inject, Plugin, UpdateOutcome};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -20,8 +14,6 @@ fn value_of(config: &Config) -> i64 {
         .unwrap_or_default()
 }
 
-/// 插件在 apply 时把当前值写进 `current`；`internal/update` 的 handler
-/// 对 `value == 1` 先等 `release`，用来制造“旧 handler 晚到”的窗口。
 fn gated_plugin(
     current: Arc<AtomicI64>,
     applies: Arc<AtomicUsize>,
@@ -87,7 +79,6 @@ fn spawn_update(
     })
 }
 
-/// 旧 handler 在新 update 完成后才写状态：quiescence replay 必须把状态修回最新值。
 #[tokio::test]
 async fn superseded_handler_cannot_overwrite_latest_state() {
     let app = App::new();
@@ -131,7 +122,6 @@ async fn superseded_handler_cannot_overwrite_latest_state() {
     assert_eq!(value_of(&fiber.config()), 2);
 }
 
-/// 旧 handler 晚到后否决：它不能把新 update 已 adopt 的 resolved/volatile 回滚掉。
 #[tokio::test]
 async fn superseded_veto_does_not_rollback_newer_config() {
     let app = App::new();
@@ -170,7 +160,6 @@ async fn superseded_veto_does_not_rollback_newer_config() {
     assert_eq!(value_of(&fiber.config()), 2);
 }
 
-/// 一串并发 update 最终必须落在最后一个值上。
 #[tokio::test]
 async fn burst_of_updates_settles_on_the_last_value() {
     let app = App::new();
@@ -195,7 +184,6 @@ async fn burst_of_updates_settles_on_the_last_value() {
     for value in 1..=5 {
         pending.push(spawn_update(&fiber, value));
     }
-    // 至少等第一个 handler 真的进入；其余 update 可以自由并发。
     started.notified().await;
     release.notify_one();
 
@@ -216,7 +204,6 @@ async fn burst_of_updates_settles_on_the_last_value() {
     assert_eq!(value_of(&fiber.config()), 5);
 }
 
-/// `when_updates_settled` 在无并发时也必须立即返回，不能引入新的等待。
 #[tokio::test]
 async fn settled_helper_returns_without_updates() {
     let app = App::new();

@@ -1,5 +1,3 @@
-//! Regression tests for P2 findings in `corin-components`.
-
 use corin_components::registry;
 use corin_core::{App, Config, Dyn};
 
@@ -18,8 +16,6 @@ async fn registry_get_and_names_return_empty_when_disposed() {
     assert_eq!(handle.names(), vec!["alpha".to_string()]);
     assert!(handle.get("alpha").is_some());
 
-    // Dispose the registry fiber; even if another strong Ctx temporarily existed,
-    // once inactive `names()` and `get()` must not report active slots.
     fib.dispose().await;
     assert!(handle.names().is_empty());
     assert!(handle.get("alpha").is_none());

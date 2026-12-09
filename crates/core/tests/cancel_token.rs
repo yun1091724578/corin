@@ -1,11 +1,3 @@
-//! M2c：取消令牌（内核侧接缝）——`CancelToken` 经 `Call.cancel` 到达**原生** handler。
-//!
-//! 契约（D3）：
-//! - 带令牌的派发（`Store::dispatch_cancellable`）：每个 handler 的 `Call.cancel`
-//!   是 `Some(token)`，handler 可以 `token.cancelled().await` 挂住；
-//! - 不带令牌的派发：`Call.cancel` 是 `None`（对照面——把"没取消"与"取消不了"分开）；
-//! - `cancel()` 幂等；`cancelled()` 在已取消时立即返回。
-
 use corin_core::{App, CancelToken, Dyn, ExternValue, Mode, Ret};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -17,7 +9,6 @@ async fn cancel_token_is_visible_to_native_handlers_via_call() {
     let app = App::new();
     let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
-    // ① 对照面：普通派发 ⇒ `Call.cancel` 必须是 None。
     {
         let seen = seen.clone();
         app.root.on("plain", move |call| {
@@ -31,7 +22,6 @@ async fn cancel_token_is_visible_to_native_handlers_via_call() {
         });
     }
 
-    // ② 带令牌的派发：handler 先报"开跑"，再 await 取消。
     let (started_tx, started_rx) = oneshot::channel::<()>();
     let started_tx = Arc::new(Mutex::new(Some(started_tx)));
     {
@@ -82,9 +72,8 @@ async fn cancel_token_is_visible_to_native_handlers_via_call() {
     assert!(!token.is_cancelled(), "取消之前令牌必须是未取消的");
 
     token.cancel();
-    token.cancel(); // 幂等：第二次是无害空操作
+    token.cancel();
     assert!(token.is_cancelled());
-    // 已取消之后 `cancelled()` 立即就绪（不给调用方留一个永远挂住的 await）。
     tokio::time::timeout(Duration::from_secs(1), token.cancelled())
         .await
         .expect("已取消的令牌必须立即唤醒等待者");
@@ -122,7 +111,6 @@ async fn cancel_token_child_link_all_and_pruning_semantics() {
         .await
         .expect("already_cancelled must resolve immediately");
 
-    // Child cancels with parent; cancelling child does not cancel parent.
     let parent = CancelToken::new();
     let c1 = parent.child();
     let c2 = parent.child();
@@ -138,7 +126,6 @@ async fn cancel_token_child_link_all_and_pruning_semantics() {
         "child created from cancelled parent must be immediately cancelled"
     );
 
-    // link_all combines multiple parents into one token without leaking dropped children.
     let p_a = CancelToken::new();
     let p_b = CancelToken::new();
     let p_c = CancelToken::new();
@@ -177,7 +164,6 @@ async fn generation_cancel_token_and_effect_handle_detach_and_app_drop() {
     let root_fiber = app.root_fiber();
     let baseline = root_fiber.effect_count();
 
-    // 1. EffectHandle::detach removes effect synchronously without running disposer.
     let ran = Arc::new(AtomicBool::new(false));
     for _ in 0..64 {
         let ran_in = ran.clone();
@@ -197,7 +183,6 @@ async fn generation_cancel_token_and_effect_handle_detach_and_app_drop() {
         "detach must not invoke disposer"
     );
 
-    // 2. Fiber::generation_cancel_token cancels on restart and refreshes for next generation.
     let tokens: Arc<Mutex<Vec<CancelToken>>> = Arc::new(Mutex::new(Vec::new()));
     let tokens_in = tokens.clone();
     let plugin = plugin_fn("gen-probe", Inject::default(), move |ctx: Ctx, _cfg| {
@@ -234,7 +219,6 @@ async fn generation_cancel_token_and_effect_handle_detach_and_app_drop() {
         "disposed fiber must return already-cancelled token"
     );
 
-    // 3. Dropping App without close() cancels root generation token and scoped native tasks.
     let task_cancelled = Arc::new(AtomicUsize::new(0));
     let (entered_tx, entered_rx) = oneshot::channel::<()>();
     let (done_tx, done_rx) = oneshot::channel::<()>();
@@ -259,7 +243,6 @@ async fn generation_cancel_token_and_effect_handle_detach_and_app_drop() {
             .expect("spawn_scoped");
         entered_rx.await.unwrap();
         tok
-        // ephemeral_app drops here without close().await
     };
     assert!(
         root_gen.is_cancelled(),

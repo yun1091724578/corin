@@ -1,18 +1,4 @@
 #![cfg(not(all(windows, target_env = "gnu")))]
-//! `loom` concurrency model checks for hand-written protocol abstractions of
-//! `corin-core`'s concurrency primitives:
-//!
-//! IMPORTANT: This file tests hand-written abstractions (`LoomCancelToken`, `FiberModel`,
-//! `StoreModel`) and does NOT compile `crates/core/src/{fiber,store,cancel}.rs` under `loom`.
-//! Changes to production code are not automatically detected here; treat these tests as
-//! executable protocol specifications, not implementation guarantees.
-//!
-//! 1. `LoomCancelToken`: multi-waiter cancellation (no lost wakeup / deadlock).
-//! 2. `FiberModel`: `settle_inner` / `load` vs `dispose` (absorbing `Disposed` state,
-//!    effect gate closure, zero leaked effects).
-//! 3. `FiberModel`: `unload` vs concurrent `restart` + `dispose` convergence.
-//! 4. `StoreModel`: `unregister_fiber` vs `runtime_for` + `register_fiber` (no orphaned fibers,
-//!    strict `runtimes -> runtime.fibers` lock order).
 
 use corin_core::FiberState;
 use loom::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -21,8 +7,6 @@ use loom::thread;
 
 const UID_DISPOSED: u64 = u64::MAX;
 
-/// Bound preemptions to 2 by default (unless `LOOM_MAX_PREEMPTIONS` is set) so
-/// debug CI runs stay fast and deterministic without state-space explosion.
 fn run_model<F>(f: F)
 where
     F: Fn() + Sync + Send + 'static,
@@ -34,7 +18,6 @@ where
     builder.check(f);
 }
 
-/// Loom model of `CancelToken` (matching `crates/core/src/cancel.rs`).
 struct LoomCancelToken {
     cancelled: AtomicBool,
     gate: Mutex<()>,
@@ -64,7 +47,6 @@ impl LoomCancelToken {
     }
 }
 
-/// 1. Two concurrent waiters racing with `cancel()` must never lose wakeup or deadlock.
 #[test]
 fn loom_cancel_token_multi_waiter_no_lost_wakeup() {
     run_model(|| {
@@ -92,8 +74,6 @@ fn loom_cancel_token_multi_waiter_no_lost_wakeup() {
     });
 }
 
-/// Loom model of `Fiber`'s core lifecycle fields and state-machine transitions
-/// (`uid`, `state` CAS invariant, `effect_gate`, `desired`, `running`, `driver`, `disposables`).
 struct EffectGateModel {
     closed: bool,
     in_flight: usize,
@@ -146,7 +126,6 @@ impl FiberModel {
         }
     }
 
-    /// Mirrors `Fiber::set_state` CAS absorbing-Disposed invariant.
     fn set_state(&self, next: FiberState) -> bool {
         let mut cur = self.state.load(Ordering::SeqCst);
         loop {
@@ -161,9 +140,6 @@ impl FiberModel {
                 .compare_exchange(cur, next as u8, Ordering::SeqCst, Ordering::SeqCst)
             {
                 Ok(_) => {
-                    // Check the exact pre-CAS state `cur` atomically replaced by this transition
-                    // (a separate post-CAS atomic load could observe a subsequent `dispose()`
-                    // that legally happened *after* this CAS).
                     if cur == FiberState::Disposed as u8
                         && !matches!(next, FiberState::Disposed | FiberState::Unloading)
                     {
@@ -252,7 +228,6 @@ impl FiberModel {
         if self.is_disposed() {
             return;
         }
-        // Plugin apply registers an effect.
         let _ = self.register_effect();
         if self.is_disposed() {
             return;
@@ -292,7 +267,6 @@ impl FiberModel {
     }
 }
 
-/// 2. Exhaustively check `settle_inner` / `load` racing against `dispose`.
 #[test]
 fn loom_fiber_settle_load_vs_dispose_absorbing_invariant() {
     run_model(|| {
@@ -325,12 +299,10 @@ fn loom_fiber_settle_load_vs_dispose_absorbing_invariant() {
     });
 }
 
-/// 3. Exhaustively check `unload` / `restart` racing against `dispose`.
 #[test]
 fn loom_fiber_unload_vs_restart_and_dispose() {
     run_model(|| {
         let fiber = Arc::new(FiberModel::new());
-        // Start from Active state with 1 registered effect.
         fiber.settle_inner();
         assert_eq!(fiber.state(), FiberState::Active);
 
@@ -355,8 +327,6 @@ fn loom_fiber_unload_vs_restart_and_dispose() {
     });
 }
 
-/// 4. Exhaustively check `Store::unregister_fiber` vs `runtime_for` + `register_fiber`
-///    under unified lock order `runtimes -> runtime.fibers`.
 #[test]
 fn loom_store_unregister_vs_register_fiber_no_orphan() {
     struct RuntimeModel {

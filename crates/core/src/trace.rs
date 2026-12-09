@@ -1,8 +1,3 @@
-//! 服务调用的逐跳记录（ADR 0009）。
-//!
-//! 记录由宿主写入；`call_id` 复用入站派发 id，`parent_call_id` 由宿主在
-//! iface 入站与续延交付两个窗口压栈推出。内核只负责在解析/校验失败时补一条
-//! `call_id = 0` 的记录，并提供发起方 uid 的 poll 级作用域。
 #![allow(clippy::missing_const_for_thread_local)]
 
 use std::cell::{Cell, RefCell};
@@ -14,42 +9,29 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{BoxFuture, Result};
 
-/// 一次调用的结局。`Err` 里是错误码（如 `HOST_TIMEOUT` / `host_panic`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Ok,
     Err(Box<str>),
 }
 
-/// 一条逐跳记录。
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct TraceRecord {
-    /// 完成时刻（Unix 毫秒）。
     pub ts_ms: u64,
-    /// `service.method`；解析失败时仍写请求的名字。
     pub name: Box<str>,
-    /// 入站派发 id；解析/校验失败、仅出站超时或宿主 poll 边界 panic 时为 0。
     pub call_id: u64,
-    /// 发起时调用作用域的栈顶；0 = 根/未归因。
     pub parent_call_id: u64,
-    /// 发起方 fiber 的 uid（根为 `UID_ROOT`）。
     pub caller_uid: u64,
-    /// 实现方 fiber 的 uid；解析失败/仅出站超时/poll 边界 panic/NoRuntime 时为 0，
-    /// 根实现也是 0（`UID_ROOT`）。
     pub callee_uid: u64,
-    /// 实现方运行时名；未记到实现方时退化为请求的服务名，根实现为 `"root"`。
     pub callee_plugin: Box<str>,
-    /// 关联标识（如多会话并发下的 `session_id` / `run_id`，ADR 0009 §2.2）；未绑定时为 `None`。
     pub correlation_id: Option<Arc<str>>,
-    /// 实现方变体的内容哈希或版本指纹（如 T3 worker 二进制的 64 位 SHA-256，或 T1 自定义指纹）；未提供时为 `None`。
     pub variant_sha256: Option<Arc<str>>,
     pub elapsed: Duration,
     pub outcome: Outcome,
 }
 
 impl TraceRecord {
-    /// 构造一条逐跳记录（`variant_sha256` 默认为 `None`，可通过 [`Self::with_variant_sha256`] 附加）。
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         ts_ms: u64,
@@ -78,15 +60,12 @@ impl TraceRecord {
         }
     }
 
-    /// 附加实现方变体的内容哈希或版本指纹。
     pub fn with_variant_sha256(mut self, variant_sha256: Option<Arc<str>>) -> Self {
         self.variant_sha256 = variant_sha256;
         self
     }
 }
 
-/// 记录出口。实现必须同步、不阻塞调用线程、不重入宿主；内部可以用短锁保护
-/// 自己的状态（宿主不对实现做无锁要求）。
 pub trait TraceSink: Send + Sync {
     fn record(&self, record: TraceRecord);
 }
@@ -99,31 +78,15 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 thread_local! {
-    /// 当前 poll 期间的发起方 uid（ADR 0009 §2.2：只覆盖“最近一次 iface 调用”）。
     static CALLER_UID: Cell<u64> = const { Cell::new(0) };
-    /// 当前 poll / 回调执行窗口的关联标识（ADR 0009 §2.2：支持多会话并发归因）。
     static CORRELATION_ID: RefCell<Option<Arc<str>>> = const { RefCell::new(None) };
-    /// 当前执行窗口的活跃调用 Span ID（ADR 0014 平面一：载体无关调用树；0 表示无活跃 Span）。
     static CURRENT_SPAN_ID: Cell<u64> = const { Cell::new(0) };
 }
 
-/// 当前执行窗口的活跃调用 Span ID；不在任何调用 Span 内时为 0。
 pub fn current_call_id() -> u64 {
     CURRENT_SPAN_ID.with(Cell::get)
 }
 
-/// 调用 Span 作用域的 RAII 守卫：析构时恢复上一个 Span ID（含 unwind 路径）。
-/// 显式标记 `!Send + !Sync`，防止跨 `.await` 持有导致线程局部状态串线。
-///
-/// ```compile_fail
-/// fn assert_send<T: Send>(_: T) {}
-/// fn bad() {
-///     let _ = assert_send(async {
-///         let _g = corin_core::enter_call_span(1);
-///         std::future::ready(()).await;
-///     });
-/// }
-/// ```
 pub struct CallSpanGuard {
     previous: u64,
     _not_send: std::marker::PhantomData<std::rc::Rc<()>>,
@@ -136,7 +99,6 @@ impl Drop for CallSpanGuard {
     }
 }
 
-/// 在当前线程的同步执行窗口内设置活跃调用 Span ID，离开作用域自动恢复。
 pub fn enter_call_span(call_id: u64) -> CallSpanGuard {
     let previous = CURRENT_SPAN_ID.with(|cell| cell.replace(call_id));
     CallSpanGuard {
@@ -145,7 +107,6 @@ pub fn enter_call_span(call_id: u64) -> CallSpanGuard {
     }
 }
 
-/// 把调用 Span ID 绑定到任意异步 Future：每次 `poll` 前进入、返回或 panic 后恢复。
 pub struct ScopedCallSpan<F> {
     call_id: u64,
     inner: F,
@@ -161,7 +122,6 @@ impl<F: Future + Unpin> Future for ScopedCallSpan<F> {
     }
 }
 
-/// 在给定调用 Span ID 作用域内驱动一个异步 Future。
 pub fn scope_call_span<F: Future>(call_id: u64, future: F) -> ScopedCallSpan<Pin<Box<F>>> {
     ScopedCallSpan {
         call_id,
@@ -169,18 +129,14 @@ pub fn scope_call_span<F: Future>(call_id: u64, future: F) -> ScopedCallSpan<Pin
     }
 }
 
-/// 当前调用方的 fiber uid；不在任何调用作用域内时为 0。
 pub fn current_caller_uid() -> u64 {
     CALLER_UID.with(Cell::get)
 }
 
-/// 当前执行窗口的关联标识；未绑定时为 `None`。
 pub fn current_correlation_id() -> Option<Arc<str>> {
     CORRELATION_ID.with(|cell| cell.borrow().clone())
 }
 
-/// 关联标识作用域的 RAII 守卫：析构时恢复上一个值（含 unwind 路径）。
-/// 显式标记 `!Send + !Sync`，防止跨 `.await` 持有导致线程局部状态串线。
 pub struct CorrelationGuard {
     previous: Option<Arc<str>>,
     _not_send: std::marker::PhantomData<std::rc::Rc<()>>,
@@ -195,10 +151,6 @@ impl Drop for CorrelationGuard {
     }
 }
 
-/// 在当前线程的同步执行窗口内设置关联标识，离开作用域自动恢复。
-///
-/// 宿主在入站/续延交付窗口调用它，使跨 `STATUS_PENDING` 的并发会话仍保持
-/// 各自的 `correlation_id` 而不互相串线。
 pub fn enter_correlation(id: Option<Arc<str>>) -> CorrelationGuard {
     let previous = CORRELATION_ID.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), id));
     CorrelationGuard {
@@ -207,8 +159,6 @@ pub fn enter_correlation(id: Option<Arc<str>>) -> CorrelationGuard {
     }
 }
 
-/// 把关联标识绑定到任意异步 Future：每次 `poll` 前进入、返回或 panic 后恢复，
-/// 跨 `.await` 与多线程 work-stealing 安全传播（零 `unsafe`）。
 pub struct ScopedCorrelation<F> {
     id: Arc<str>,
     inner: F,
@@ -224,7 +174,6 @@ impl<F: Future + Unpin> Future for ScopedCorrelation<F> {
     }
 }
 
-/// 在给定 `correlation_id` 作用域内驱动一个异步 Future。
 pub fn scope_correlation<F: Future>(
     id: impl Into<Arc<str>>,
     future: F,
@@ -235,13 +184,6 @@ pub fn scope_correlation<F: Future>(
     }
 }
 
-/// 把 `uid`（及可选关联标识）放进 poll 级作用域：每次 poll 前设置、poll 后恢复。
-///
-/// 恢复用 RAII 守卫而不是 poll 后的直写：宿主会在 poll 边界 `catch_unwind`
-/// 并继续运行，unwind 路径也必须把 thread-local 还原，否则 panic 之后
-/// `current_caller_uid()` 或 `current_correlation_id()` 会污染后续会话。
-///
-/// 用 `Unpin` 包装而不是 `unsafe` 投影——`BoxFuture` 本身就是 `Unpin`。
 pub struct ScopedCaller<F> {
     uid: u64,
     correlation_id: Option<Arc<str>>,
@@ -295,7 +237,6 @@ impl<F: Future + Unpin> Future for ScopedCaller<F> {
     }
 }
 
-/// 给一个内核 iface 调用套上 caller、correlation 与调用 Span 作用域。
 pub(crate) fn scope_caller_with_span<T: 'static>(
     future: BoxFuture<Result<T>>,
     caller_uid: u64,
@@ -305,7 +246,6 @@ pub(crate) fn scope_caller_with_span<T: 'static>(
     Box::pin(ScopedCaller::new(caller_uid, correlation_id, future).with_call_span(call_span_id))
 }
 
-/// 解析/校验失败时的记录（没有派发记录，`call_id = 0`）。
 pub(crate) fn failed(
     name: String,
     parent_call_id: u64,

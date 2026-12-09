@@ -1,5 +1,3 @@
-//! 行级 optional inject：不阻塞装载，但声明了访问意图。
-
 use corin_core::{plugin_fn, App, Config, Ctx, Dyn, Inject, Plugin};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -136,7 +134,6 @@ async fn optional_inject_respects_check_predicate_and_parent_bubbling() {
     );
     app.plugin(provider, Config::Null).await.unwrap();
 
-    // 父 fiber 声明 optional_inject，子 fiber 不声明，验证沿父链冒泡。
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen_c = seen.clone();
     let parent = plugin_fn("opt-parent", Inject::default(), move |ctx: Ctx, _cfg| {
@@ -317,7 +314,6 @@ async fn optional_consumer_in_flight_call_drains_before_provider_disposer_and_no
 async fn optional_consumer_default_untraced_service_still_drains_in_flight_call() {
     use corin_core::{BoxFuture, CallContext, ExternService};
 
-    // Intentionally does NOT override `trace_native_calls()`, keeping default `false`.
     struct UntracedSlowSvc {
         entered: Arc<tokio::sync::Notify>,
         release: Arc<tokio::sync::Notify>,
@@ -437,8 +433,6 @@ async fn optional_consumer_default_untraced_service_still_drains_in_flight_call(
 async fn self_spawning_untraced_stream_provider_drains_in_flight_before_dispose() {
     use corin_core::{BoxFuture, CallContext, ExternService, StreamSink};
 
-    // Hand-written ExternService (default `trace_native_calls() == false`) whose `call_stream`
-    // spawns its own background task and returns `Ready(Ok(()))` before closing the sink.
     struct SelfSpawningStreamSvc {
         entered: Arc<tokio::sync::Notify>,
         release: Arc<tokio::sync::Notify>,
@@ -560,8 +554,6 @@ async fn self_spawning_untraced_stream_provider_drains_in_flight_before_dispose(
 async fn async_handoff_stream_provider_drains_in_flight_before_dispose() {
     use corin_core::{BoxFuture, CallContext, ExternService, StreamSink};
 
-    // Async `call_stream` that yields (`Poll::Pending`) during async setup before handing `sink`
-    // off to a background task and returning `Ok(())` while the stream is still open.
     struct AsyncHandoffStreamSvc {
         entered: Arc<tokio::sync::Notify>,
         release: Arc<tokio::sync::Notify>,
@@ -596,7 +588,6 @@ async fn async_handoff_stream_provider_drains_in_flight_before_dispose() {
             let release = self.release.clone();
             let in_flight = self.in_flight.clone();
             Box::pin(async move {
-                // Force `Poll::Pending` before handing off the sink to a background task.
                 tokio::task::yield_now().await;
                 in_flight.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(async move {
@@ -746,7 +737,6 @@ async fn implicit_eof_releases_handoff_in_flight_guard_while_stream_retained() {
                     let _ = sink.send(Config::from("implicit-chunk-1")).await;
                     release.notified().await;
                     in_flight.fetch_sub(1, Ordering::SeqCst);
-                    // Intentionally drop `sink` WITHOUT calling `sink.close()` (implicit EOF).
                     drop(sink);
                 });
                 Ok(())
@@ -795,8 +785,6 @@ async fn implicit_eof_releases_handoff_in_flight_guard_while_stream_retained() {
     );
     let prov = app.plugin(provider, Config::Null).await.unwrap();
 
-    // Also attach a CallOptions timeout to prove the timeout watcher does NOT retain a
-    // `StreamSink` clone that would block implicit EOF disconnection.
     let mut stream = app
         .root
         .call_iface_stream_with(
@@ -825,8 +813,6 @@ async fn implicit_eof_releases_handoff_in_flight_guard_while_stream_retained() {
         None
     );
 
-    // Keep `stream` ALIVE across provider disposal — implicit EOF must have already released
-    // `in_flight_guard` and settled the trace observer as `Outcome::Ok`.
     tokio::time::timeout(std::time::Duration::from_secs(3), prov.dispose())
         .await
         .expect(

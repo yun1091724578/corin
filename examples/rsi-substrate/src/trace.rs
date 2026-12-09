@@ -1,5 +1,3 @@
-//! JSONL trace sinks (sync + bounded async) and attribution helpers for RSI.
-
 use corin_core::{Outcome, TraceRecord, TraceSink};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -89,10 +87,6 @@ enum AsyncMsg {
     Shutdown,
 }
 
-/// Non-blocking JSONL trace sink for multi-session concurrent hosts.
-///
-/// `TraceSink::record` only performs a non-blocking `try_send` onto a bounded
-/// channel so concurrent Tokio worker threads never contend on file I/O locks.
 pub struct AsyncJsonlSink {
     path: PathBuf,
     tx: SyncSender<AsyncMsg>,
@@ -146,7 +140,6 @@ impl AsyncJsonlSink {
         self.dropped.load(Ordering::Relaxed)
     }
 
-    /// Block until all previously enqueued records are flushed to disk.
     pub fn flush(&self) {
         self.emit_dropped_summary();
         let (ack_tx, ack_rx) = mpsc::channel();
@@ -217,7 +210,6 @@ impl TraceSink for AsyncJsonlSink {
     }
 }
 
-/// Records inside one marker window, excluding markers and dropped summary lines.
 pub fn window(lines: &[Value], phase: &str) -> Vec<Value> {
     let mut started = false;
     let mut rows = Vec::new();
@@ -238,7 +230,6 @@ pub fn window(lines: &[Value], phase: &str) -> Vec<Value> {
     rows
 }
 
-/// Leaf errors: an error row whose `call_id` is not the parent of another row.
 pub fn leaf_errors(rows: &[Value]) -> Vec<Value> {
     let parents: HashSet<u64> = rows
         .iter()
@@ -255,10 +246,6 @@ pub fn leaf_errors(rows: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// Aggregate leaf errors per session (`correlation_id`) and callee plugin.
-///
-/// Grouping per session first prevents parent/child `call_id` ambiguity and
-/// isolates regressions to the exact session and variant that failed.
 pub fn leaf_errors_by_session(rows: &[Value]) -> HashMap<String, HashMap<String, usize>> {
     let mut by_session: HashMap<String, Vec<Value>> = HashMap::new();
     for row in rows {
@@ -288,7 +275,6 @@ pub fn leaf_errors_by_session(rows: &[Value]) -> HashMap<String, HashMap<String,
     result
 }
 
-/// Per-variant trace attribution keyed by `TraceRecord::variant_sha256`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct VariantAttribution {
     pub variant_sha256: String,
@@ -301,7 +287,6 @@ pub struct VariantAttribution {
     pub error_codes: BTreeMap<String, usize>,
 }
 
-/// Aggregate call outcomes, p95 latency, distinct sessions, and error codes by `variant_sha256`.
 pub fn attribute_by_variant_sha256(rows: &[Value]) -> BTreeMap<String, VariantAttribution> {
     #[derive(Default)]
     struct Acc {

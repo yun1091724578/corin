@@ -1,15 +1,3 @@
-//! harness-spike 端到端测试：验证领域层只靠文档化的内核/SDK 面就能表达。
-//!
-//! 五条断言各自钉一件事：
-//! 1. **作用域隔离**（M4）：两个 agent 的同名工具互不可见；子代理 `bind_scope_parent`
-//!    之后**继承**父这一支；成环被拒。
-//! 2. **typed 服务**（M6）：`#[corin::service]` 的三个面（typed / JSON / 原生句柄）
-//!    打到同一份实现，键是 `<name>@<major>`。
-//! 3. **typed 事件**（M6）：名字**逐字**；坏载荷不打给 typed 监听器，只记一条可读错误。
-//! 4. **replay 适配器**（领域接缝）：读录制的 chunk 序列 ⇒ 同一份录制跑两次逐字段相同，
-//!    `sessions` 的 `seq` 连续且 append-only。
-//! 5. **原地换适配器**（M7）：依赖它的 agent-loop epoch 一动不动，但新值可见。
-
 use std::sync::{Arc, Mutex};
 
 use corin::core::{plugin_fn, App, Config, Ctx, Dyn, ExternValue, FiberState, Iface, Inject};
@@ -28,12 +16,10 @@ fn plan(tool: &str, input: Value) -> Plan {
     }
 }
 
-/// typed 访问器的薄包装（省得每处都写 `unwrap`）。
 fn agent_of(ctx: &Ctx) -> Arc<dyn Agent> {
     AgentService::local_direct(ctx).expect("agent@1 必须已提供")
 }
 
-/// M11-1（**M4**）：作用域隔离——同名工具各答各的，跨作用域**没有人应答**。
 #[tokio::test]
 async fn scope_isolation_hides_same_named_tools_between_agents() {
     let harness = boot(&["alpha", "beta"], scripted_llm("scripted", vec![]))
@@ -41,7 +27,6 @@ async fn scope_isolation_hides_same_named_tools_between_agents() {
         .unwrap();
     assert_eq!(harness.agent("alpha").fiber.state(), FiberState::Active);
 
-    // 两个 agent 各挂一个**同名**工具 `search`（回答里带 owner），再各挂一个专属工具。
     mount_tool(&harness.agent_ctx("alpha"), "alpha", "search").await;
     mount_tool(&harness.agent_ctx("alpha"), "alpha", "notes").await;
     mount_tool(&harness.agent_ctx("beta"), "beta", "search").await;
@@ -50,7 +35,6 @@ async fn scope_isolation_hides_same_named_tools_between_agents() {
     let alpha = harness.agent_ctx("alpha");
     let beta = harness.agent_ctx("beta");
 
-    // 同名工具：各答各的（作用域轴在**派发期**逐个裁决注册）。
     assert_eq!(
         call_tool(&alpha, "search").await.unwrap().output["owner"],
         json!("alpha")
@@ -60,7 +44,6 @@ async fn scope_isolation_hides_same_named_tools_between_agents() {
         json!("beta")
     );
 
-    // 专属工具跨不过作用域：**没有人应答**（不是"跑成了别人的"）。
     assert!(
         call_tool(&beta, "notes").await.is_none(),
         "beta 不许看见 alpha 的 notes"
@@ -70,7 +53,6 @@ async fn scope_isolation_hides_same_named_tools_between_agents() {
         "alpha 不许看见 beta 的 translate"
     );
 
-    // 目录面同样按作用域链过滤：一样的名字，两张不同的表。
     assert_eq!(
         agent_of(&alpha).tools().await.unwrap(),
         vec!["notes", "search"]
@@ -80,7 +62,6 @@ async fn scope_isolation_hides_same_named_tools_between_agents() {
         vec!["search", "translate"]
     );
 
-    // 子代理：`bind_scope_parent` 之后**继承**父这一支（不是拷贝一份）。
     let sub = agent_scope(&harness.app.root);
     sub.bind_scope_parent(&alpha).unwrap();
     assert_eq!(
@@ -98,13 +79,10 @@ async fn scope_isolation_hides_same_named_tools_between_agents() {
         vec!["notes", "search"]
     );
 
-    // 成环被拒：作用域链参与可见性裁决，环 = "人人可见我"。
     let err = alpha.bind_scope_parent(&sub).unwrap_err();
     assert!(err.contains("成环"), "{err}");
 }
 
-/// M11-2（**M6**）：三个服务都是 `#[corin::service]` 产出的；typed 面与 JSON 面
-/// （参数信封 `[a1…aN]`）打到**同一份实现**。
 #[tokio::test]
 async fn typed_services_are_callable_in_process_and_over_json() {
     let harness = boot(
@@ -115,31 +93,26 @@ async fn typed_services_are_callable_in_process_and_over_json() {
     .unwrap();
     mount_tool(&harness.agent_ctx("alpha"), "alpha", "search").await;
 
-    // 键 = `<name>@<major>`（§6.6 路线 1）
     assert_eq!(ToolsService::KEY, "tools@1");
     assert_eq!(LlmService::KEY, "llm@1");
     assert_eq!(SessionsService::KEY, "sessions@1");
     assert_eq!(AgentService::KEY, "agent@1");
 
     let ctx = harness.agent_ctx("alpha");
-    // typed 面（in-process）
     assert_eq!(agent_of(&ctx).adapter().await.unwrap(), "scripted");
     assert_eq!(agent_of(&ctx).tools().await.unwrap(), vec!["search"]);
-    // JSON 面：同一个键、同一个实现；`owners` 就是调用方的作用域链
     let owners = owner_chain(&ctx);
     let names = ctx
         .call_iface(ToolsService::KEY, 1, "names", json!([owners.clone()]))
         .await
         .unwrap();
     assert_eq!(names, json!(["search"]));
-    // 换个作用域链（只有全局）⇒ 同一个实现给出**不同的**答案（可见性跟着链路走）。
     let names = ctx
         .call_iface(ToolsService::KEY, 1, "names", json!([[0]]))
         .await
         .unwrap();
     assert_eq!(names, json!([]), "search 属于 alpha 的作用域，不在全局链上");
 
-    // typed 面登记 ⇒ JSON 面读回（信封就是 `[a1…aN]`）
     let tools = ToolsService::local_direct(&ctx).unwrap();
     tools
         .register(0, "ping".into(), "探活".into(), None)
@@ -151,7 +124,6 @@ async fn typed_services_are_callable_in_process_and_over_json() {
         .unwrap();
     assert_eq!(names, json!(["ping", "search"]));
 
-    // 三种失败都必须**可读**：重名、未知方法、iface 还没有提供者。
     let dup = tools
         .register(0, "ping".into(), "再来一次".into(), None)
         .await
@@ -173,7 +145,6 @@ async fn typed_services_are_callable_in_process_and_over_json() {
         .await
         .unwrap_err();
     assert!(err.contains("tool.ghost@1"), "{err}");
-    // 版本协商：拿 v2 请求打到 v1 的接口上必须被明确拒绝。
     let err = ctx
         .call_iface(ToolsService::KEY, 2, "names", json!([[0]]))
         .await
@@ -182,11 +153,8 @@ async fn typed_services_are_callable_in_process_and_over_json() {
     assert!(err.contains("版本"), "{err}");
 }
 
-/// M11-3（**M6**）：事件名逐字；typed 监听器只接受**能解出来**的载荷，解不出来就
-/// 记一条可读错误并放弃这次表态（而不是 panic 或静默）。
 #[tokio::test]
 async fn typed_event_payloads_are_checked_and_named_verbatim() {
-    // 名字**逐字**：ABI 侧的拦截名是硬编码的，宏绝不加前缀。
     assert_eq!(HarnessEvents::PRE_STEP, "agent/pre-step");
     assert_eq!(HarnessEvents::BEFORE_INVOKE, "tools/before-invoke");
     assert_eq!(HarnessEvents::RUN_TOOL, "tools/invoke");
@@ -227,7 +195,6 @@ async fn typed_event_payloads_are_checked_and_named_verbatim() {
     };
     app.plugin(listener, Config::Null).await.unwrap();
 
-    // ① 合法载荷 ⇒ 监听器看到。
     HarnessEvents::pre_step(
         &app.root,
         Step {
@@ -238,7 +205,6 @@ async fn typed_event_payloads_are_checked_and_named_verbatim() {
     .await;
     assert_eq!(seen.lock().unwrap().clone(), vec!["A/1".to_string()]);
 
-    // ② 坏载荷（少了 `round`）⇒ 监听器**不跑**、派发照常完成、日志里点名事件与字段。
     app.root
         .emit(
             HarnessEvents::PRE_STEP,
@@ -257,15 +223,12 @@ async fn typed_event_payloads_are_checked_and_named_verbatim() {
     );
     assert!(text.contains("round"), "错误里必须点名缺了什么：{text}");
 
-    // ③ `decode_ret` 对坏返回值同样是可读错误（不是静默的 `None`）。
     let err = decode_ret::<Step>(Some(Dyn::new(ExternValue(json!({ "nope": 1 })))))
         .unwrap_err()
         .to_string();
     assert!(err.contains("返回值"), "{err}");
 }
 
-/// M11-4（领域接缝）：replay 适配器读**录制的 chunk 序列**——同一份录制跑两次，
-/// 报告逐字段相同，`sessions` 的 `seq` 连续、append-only。
 #[tokio::test]
 async fn replay_adapter_drives_the_loop_deterministically() {
     let harness = boot(
@@ -303,7 +266,6 @@ async fn replay_adapter_drives_the_loop_deterministically() {
         "第二次会话的 seq 接着第一次继续（append-only 的日志）"
     );
 
-    // 日志本身：每条记录都带 seq，且 seq 连续 1..N。
     let records = harness.session_records();
     assert_eq!(records.len(), first.seqs.len() + second.seqs.len());
     let seqs: Vec<u64> = records
@@ -316,14 +278,11 @@ async fn replay_adapter_drives_the_loop_deterministically() {
         "seq 必须连续"
     );
 
-    // 录制的 chunk 坏掉 ⇒ fail loud（不是悄悄少跑一步）。
     let broken = ReplayLlm::new("replay", vec![json!({ "tool": "search" })]);
     let err = broken.plan("p".into()).await.unwrap_err();
     assert!(err.contains("chunk"), "{err}");
 }
 
-/// M11-5（**M7 / A7**）：原地换 `llm` 适配器 ⇒ 依赖它的 agent-loop **epoch 不变**，
-/// 但读到的是**当下**的值；两张面（typed / 原生句柄）指向同一个对象。
 #[tokio::test]
 async fn replacing_the_llm_adapter_keeps_the_consumer_epoch() {
     let harness = boot(
@@ -340,7 +299,6 @@ async fn replacing_the_llm_adapter_keeps_the_consumer_epoch() {
         .running_epoch()
         .expect("agent-loop 已激活 ⇒ 有 epoch");
 
-    // 原地换适配器：一次同步写，槽位的身份（注册表）不变。
     harness.swap_llm(replay_llm("replay", vec![])).unwrap();
     harness.agent("alpha").fiber.settle().await;
 
@@ -355,14 +313,12 @@ async fn replacing_the_llm_adapter_keeps_the_consumer_epoch() {
         "新值必须可见"
     );
 
-    // 原生句柄读到的是**同一个** typed 值（两张面、一份真相）。
     let via_handle = harness.registry.get(LlmService::KEY).expect("槽位必须可读");
     assert!(
         via_handle.downcast::<Iface<dyn Llm>>().is_some(),
         "槽位里是 typed 服务值"
     );
 
-    // 跑一次：用的必须是**新**适配器。
     let report = agent_of(&alpha).run("p".into()).await.unwrap();
     assert_eq!(report.adapter, "replay");
     assert!(report.tools.is_empty(), "replay 的录制是空的 ⇒ 一步都不跑");
@@ -502,7 +458,6 @@ async fn r3_p2_child_scope_tool_shadows_parent_and_global_across_hooks_and_catal
         }
     }
 
-    // 1. Parent hook tool vs child hook tool: child must shadow parent even though parent mounted first.
     let harness = boot(
         &["parent"],
         scripted_llm(
@@ -525,8 +480,6 @@ async fn r3_p2_child_scope_tool_shadows_parent_and_global_across_hooks_and_catal
     mount_tool(&sub.ctx, "child", "shared_hook").await;
     mount_tool(&sub.ctx, "child", "iface_vs_hook").await;
 
-    // Register global catalog iface tool for `iface_vs_hook` (child has hook tool)
-    // and child catalog iface tool for `hook_vs_iface` (parent has hook tool).
     let _g = harness
         .app
         .root
@@ -557,7 +510,6 @@ async fn r3_p2_child_scope_tool_shadows_parent_and_global_across_hooks_and_catal
         .await
         .unwrap();
 
-    // Direct hook call on child scope must hit child's `shared_hook`, NOT parent's.
     let direct = call_tool(&sub.ctx, "shared_hook").await.unwrap();
     assert_eq!(
         direct.output["owner"],
@@ -565,7 +517,6 @@ async fn r3_p2_child_scope_tool_shadows_parent_and_global_across_hooks_and_catal
         "子作用域钩子工具必须覆盖父作用域同名钩子工具: {direct:?}"
     );
 
-    // Full Agent::run must honor innermost scope precedence across BOTH hook and catalog tools.
     let report = agent_of(&sub.ctx).run("shadow-check".into()).await.unwrap();
     assert_eq!(
         report.tools,
@@ -678,15 +629,12 @@ async fn r4_p1_tool_plugin_rolls_back_catalog_entry_on_concurrent_dispose() {
     let owner = scoped.scope().unwrap().uid();
     let fiber: Arc<Fiber> = scoped.plugin(tool_plugin("alpha", "racy"), Config::Null);
 
-    // Wait until `tool_plugin` has inserted into `tools` and is suspended inside `register().await`.
     registered_notify.notified().await;
 
-    // Trigger concurrent dispose while `register()` is still returning, then release `register()`.
     let dispose_fiber = fiber.clone();
     let dispose_task = tokio::spawn(async move {
         dispose_fiber.dispose().await;
     });
-    // Wait until fiber enters Unloading so effect registration will fail.
     for _ in 0..100 {
         if matches!(fiber.state(), FiberState::Unloading | FiberState::Disposed) {
             break;

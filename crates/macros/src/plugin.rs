@@ -1,16 +1,3 @@
-//! `#[corin::plugin]`（M6）：把插件的**声明**收进语法树，生成 `impl Plugin`。
-//!
-//! # 为什么必须要求 `Clone`
-//! `Plugin::apply` 返回 `'static` future（`dyn_value.rs` 的 `BoxFuture`），而 trait 方法的
-//! 接收者是 `&self`——借用活不过这个盒子。宏因此在调用前克隆一份（"一次 `Arc<Self>` 提升"的
-//! 廉价版本）：**共享状态放 `Arc`**，与既有示例/夹具的写法一致。
-//!
-//! # 为什么 `apply` 是固定钩子名
-//! 生成的是 `impl ::corin::core::Plugin for T`，作者写的是固有方法
-//! `async fn apply(&self, ctx, config) -> Result<()>`。Rust 的路径解析里**固有项优先**，
-//! 所以 `T::apply(...)` 命中作者写的那一个（trait 那一个同名方法就在同一个 impl 里，
-//! 但它是候选列表里的第二个）。
-
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{ItemStruct, Meta, Type};
@@ -84,7 +71,6 @@ pub fn plugin(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         }
     }
 
-    // `key = "…"` 给了才覆盖默认（默认实现 = 按显示名共享，见 `Plugin::key`）。
     let key_fn = key.map(|key| {
         quote! {
             fn key(&self) -> ::corin::core::PluginKey {
@@ -100,8 +86,6 @@ pub fn plugin(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         }
     });
 
-    // `schema = "…"` 在宏展开期校验是 JSON 对象；它仍是展示用声明，
-    // 真正的配置校验由 `config(Type)` / 插件自己负责。
     let schema_fn = schema.map(|schema| {
         quote! {
             fn config_schema(&self) -> ::core::option::Option<::std::string::String> {
@@ -110,8 +94,6 @@ pub fn plugin(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         }
     });
 
-    // `config(Type)` 给了就把校验接到挂载期（`Store::resolve_config` 会先问 `validate`）。
-    // 返回 `parsed.to_config()` 以保留 `#[serde(default)]` 填充的默认字段（供 `fiber.resolved()` 与 `VolatileRef` 使用）。
     let validate_fn = config.map(|config| {
         quote! {
             fn validate(
@@ -124,9 +106,6 @@ pub fn plugin(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         }
     });
 
-    // 把固有 `apply` 的调用放进一个**不导入 `Plugin` trait** 的子模块。
-    // 若作者忘记写固有 `apply`，`#ident::apply` 在这里不会回退到正在生成的
-    // `Plugin::apply`（否则每次挂载都会递归一层），而是直接编译失败。
     let apply_module = format_ident!("__corin_plugin_apply_{}", ident);
     Ok(quote! {
         #item
@@ -174,10 +153,6 @@ pub fn plugin(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
             #validate_fn
 
-            /// 入口：接上 `impl #ident` 里那个固有 `async fn apply`。
-            ///
-            /// 先克隆一份 `self`：`Plugin::apply` 的 future 是 `'static` 的，
-            /// 借来的 `&self` 活不过它（见宏文档的 `Clone` 契约）。
             fn apply(
                 &self,
                 ctx: ::corin::core::Ctx,

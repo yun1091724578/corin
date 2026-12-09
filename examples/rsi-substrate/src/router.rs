@@ -1,16 +1,3 @@
-//! Multi-version canary router with session affinity and graceful drain.
-//!
-//! Designed for single-host multi-session concurrent AI Agents running on top
-//! of `corin`:
-//! - Coexisting T3/T1 plugin versions register under distinct service keys
-//!   (e.g. `solver.v1@1`, `solver.v2@1`) instead of overwriting a live label;
-//! - Each session pins to one version on first acquire so multi-turn agent
-//!   runs never drift mid-conversation;
-//! - Traffic weights allow deterministic canary splits across sessions;
-//! - `begin_drain(version)` + `wait_drained(version)` lets new sessions move
-//!   immediately to the promoted variant while existing in-flight sessions
-//!   finish cleanly without `host_lifecycle` interruption.
-
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
@@ -20,8 +7,6 @@ struct VersionSlot {
     service_key: Arc<str>,
     weight: u32,
     draining: bool,
-    /// Once a draining version reaches `in_flight == 0`, it is sealed (`drained = true`)
-    /// so previously pinned sessions cannot resurrect it before `unregister`.
     drained: bool,
     in_flight: usize,
 }
@@ -29,11 +14,9 @@ struct VersionSlot {
 #[derive(Default)]
 struct RouterState {
     versions: BTreeMap<String, VersionSlot>,
-    /// Session affinity: `session_id -> version`.
     pinned: HashMap<String, String>,
 }
 
-/// Thread-safe multi-version router shared across concurrent agent sessions.
 #[derive(Clone, Default)]
 pub struct VersionRouter {
     inner: Arc<RouterInner>,
@@ -45,11 +28,6 @@ struct RouterInner {
     drained_notify: Notify,
 }
 
-/// RAII lease tracking one active in-flight call/turn on a routed version.
-///
-/// Dropping the lease (including on cancellation or panic) decrements the
-/// version's `in_flight` counter and wakes any `wait_drained` waiters once
-/// `in_flight` reaches zero.
 pub struct VersionLease {
     inner: Arc<RouterInner>,
     version: String,
@@ -67,8 +45,6 @@ impl VersionLease {
         &self.service_key
     }
 
-    /// Automatically remove the session's affinity pin when this lease drops
-    /// (prevents `pinned` map growth for single-turn / ephemeral sessions).
     pub fn release_session_on_drop(mut self) -> Self {
         self.release_on_drop = true;
         self
@@ -112,7 +88,6 @@ impl VersionRouter {
         Self::default()
     }
 
-    /// Register (or update) a mounted plugin version with its service key and canary weight.
     pub fn register(
         &self,
         version: impl Into<String>,
@@ -154,7 +129,6 @@ impl VersionRouter {
         }
     }
 
-    /// Update a version's canary weight (0 stops routing new sessions).
     pub fn set_weight(&self, version: &str, weight: u32) -> Result<(), String> {
         let mut state = self
             .inner
@@ -174,7 +148,6 @@ impl VersionRouter {
         Ok(())
     }
 
-    /// Promote `target` to receive 100% of new sessions (sets all other versions to weight 0).
     pub fn promote(&self, target: &str) -> Result<(), String> {
         let mut state = self
             .inner
@@ -193,8 +166,6 @@ impl VersionRouter {
         Ok(())
     }
 
-    /// Mark a version as draining: no new sessions will bind to it, while
-    /// already-pinned sessions may finish their in-flight work.
     pub fn begin_drain(&self, version: &str) -> Result<(), String> {
         let notify = {
             let mut state = self
@@ -219,11 +190,8 @@ impl VersionRouter {
         Ok(())
     }
 
-    /// Wait until a draining version has zero active in-flight leases.
     pub async fn wait_drained(&self, version: &str) -> Result<(), String> {
         loop {
-            // Register the waiter BEFORE acquiring `state` to prevent lost wakeups when
-            // the last lease drops or `register()` clears `draining` between unlock and `.await`.
             let notified = self.inner.drained_notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
@@ -256,7 +224,6 @@ impl VersionRouter {
         }
     }
 
-    /// Remove a drained version from the router table after its plugin is unloaded.
     pub fn unregister(&self, version: &str) -> Result<(), String> {
         let mut state = self
             .inner
@@ -277,7 +244,6 @@ impl VersionRouter {
         Ok(())
     }
 
-    /// Release session affinity once a session ends.
     pub fn release_session(&self, session_id: &str) {
         let mut state = self
             .inner
@@ -287,8 +253,6 @@ impl VersionRouter {
         state.pinned.remove(session_id);
     }
 
-    /// Acquire a lease for `session_id`: reuses the session's pinned version if
-    /// still registered, otherwise picks deterministically by canary weight.
     pub fn acquire(&self, session_id: &str) -> Result<VersionLease, String> {
         let mut state = self
             .inner
@@ -326,7 +290,6 @@ impl VersionRouter {
         })
     }
 
-    /// Acquire a lease explicitly targeting a specific version (useful for pinned canary probes).
     pub fn acquire_version(&self, session_id: &str, version: &str) -> Result<VersionLease, String> {
         let mut state = self
             .inner
@@ -418,16 +381,13 @@ mod tests {
         router.promote("v2").unwrap();
         router.begin_drain("v1").unwrap();
 
-        // New sessions immediately move to v2.
         let lease_new = router.acquire("sess-new").unwrap();
         assert_eq!(lease_new.version(), "v2");
 
-        // Already-pinned session keeps affinity to v1 while draining.
         let lease_old_turn2 = router.acquire("sess-old").unwrap();
         assert_eq!(lease_old_turn2.version(), "v1");
         assert_eq!(router.in_flight("v1"), 2);
 
-        // Drain waiter blocks until both v1 leases drop.
         let waiter = {
             let router = router.clone();
             tokio::spawn(async move { router.wait_drained("v1").await })
@@ -490,8 +450,6 @@ mod tests {
 
     #[tokio::test]
     async fn r3_p1_wait_drained_no_lost_wakeup_resurrection_or_stale_unpin() {
-        // 1. After drain completes (in_flight reaches 0), an old pinned session MUST NOT
-        //    resurrect the drained version before `unregister`.
         let router = VersionRouter::new();
         router.register("v1", "solver.v1@1", 100);
         router.register("v2", "solver.v2@1", 0);
@@ -507,7 +465,6 @@ mod tests {
             .expect("wait_drained must finish")
             .unwrap();
 
-        // Even BEFORE `unregister("v1")`, `sess-old` must migrate to v2 instead of resurrecting v1.
         let lease_after = router.acquire("sess-old").unwrap();
         assert_eq!(
             lease_after.version(),
@@ -518,7 +475,6 @@ mod tests {
         router.unregister("v1").unwrap();
         drop(lease_after);
 
-        // 2. Re-registering a draining version while `wait_drained` is sleeping must wake the waiter.
         let router2 = VersionRouter::new();
         router2.register("v1", "solver.v1@1", 100);
         let held = router2.acquire("s1").unwrap();
@@ -526,7 +482,6 @@ mod tests {
         let r2_wait = router2.clone();
         let waiter = tokio::spawn(async move { r2_wait.wait_drained("v1").await });
         tokio::task::yield_now().await;
-        // Re-register clears draining; waiter must wake and return Err instead of hanging.
         router2.register("v1", "solver.v1@1", 100);
         let res = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
             .await
@@ -535,7 +490,6 @@ mod tests {
         assert!(res.is_err(), "cleared draining must surface Err: {res:?}");
         drop(held);
 
-        // 3. Stale `release_session_on_drop` lease for v1 must NOT wipe out a newer v2 pin.
         let router3 = VersionRouter::new();
         router3.register("v1", "solver.v1@1", 100);
         router3.register("v2", "solver.v2@1", 0);

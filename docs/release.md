@@ -28,7 +28,7 @@
 
 ## 发布前门禁
 
-- `cargo xtask ci`：格式检查、公开 API 清单检查、支持契约与平台矩阵检查、架构分层 DAG 守卫、`clippy -D warnings --all-features`、全量测试、doctest 与独立外部消费者测试。
+- `cargo xtask ci`：格式检查、公开 API 清单检查、支持契约与平台矩阵检查、架构分层/unsafe 边界/无注释硬门禁、`clippy -D warnings --all-features`、全量测试、编译期负例门禁（`compile-fail`）与独立外部消费者测试。
 - `cargo xtask package-check`：在隔离目录用打包产物（`core` / `macros` / `process` / `sdk`）构建外部消费者并验证 T1 + T3 调用闭环（验证无本地 `path` 后门）。
 - 平台实测快照见 [`docs/platform-matrix.md`](platform-matrix.md)；夜间长稳检查见 [`.github/workflows/nightly-soak.yml`](../.github/workflows/nightly-soak.yml)。
 - 许可证：`MIT OR Apache-2.0`（根目录 `LICENSE-MIT` / `LICENSE-APACHE`）。

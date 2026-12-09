@@ -1,14 +1,3 @@
-//! ADR 0001 §6 remote contract suite for `corin-process`:
-//! - End-to-end `ProcessPlugin` / `ProcessService` over NDJSON stdio (zero `core`/`abi` changes);
-//! - `correlation_id`, `CallerIdentity`, `TraceSink`, and `apply_volatile` reconfiguration;
-//! - Credential/env isolation (`is_sensitive_env_name` + allowlist);
-//! - Immediate local cancellation settlement (`host_cancel`, never blocking on hung worker);
-//! - Crash recovery (`process.disconnected` + `certainty = "unknown"` + lazy restart);
-//! - Heartbeat timeout (`ping`/`pong`) killing hung worker;
-//! - Handshake protocol mismatch & SHA-256 binary pinning fail-closed;
-//! - Optional zero-dep IO JSON Schema gate (`process.schema_violation`);
-//! - Cross-language Python 3 stdio worker smoke test (when `python3`/`python` 3.x is present).
-
 use corin_core::{
     classify_error_code, plugin_fn, App, CallOptions, CancelToken, Config, Ctx, ErrorPayload,
     Inject, Outcome, TraceRecord, TraceSink,
@@ -133,7 +122,6 @@ async fn t3_echo_correlation_caller_trace_and_volatile_reconfigure() {
         .expect("add");
     assert_eq!(add_out["sum"], 42);
 
-    // Hot-update volatile config via Plugin::apply_volatile -> worker receives `Configure` frame and reflects v2.
     corin_core::Plugin::apply_volatile(&*plugin, &app.root, &[("mode".to_string(), json!("v2"))])
         .expect("volatile reconfigure");
     let svc_val = app.root.require("t3echo@1").expect("require t3echo@1");
@@ -168,13 +156,11 @@ async fn t3_echo_correlation_caller_trace_and_volatile_reconfigure() {
 
 #[tokio::test]
 async fn t3_env_credential_isolation_strips_secrets() {
-    // SAFETY: test-only env setup for credential isolation verification.
     std::env::set_var("CORIN_TEST_SECRET_KEY", "super-secret-value");
     std::env::set_var("CORIN_TEST_ALLOWED", "safe-value");
 
     let mut spec = base_spec(vec![]);
     spec.env_allowlist.push("CORIN_TEST_ALLOWED".to_string());
-    // Even if someone mistakenly puts a secret name into env_allowlist, `is_sensitive_env_name` blocks it.
     spec.env_allowlist.push("CORIN_TEST_SECRET_KEY".to_string());
 
     let app = App::new();
@@ -301,7 +287,6 @@ async fn t3_heartbeat_timeout_kills_hung_worker_and_recovers() {
 
 #[tokio::test]
 async fn t3_protocol_mismatch_and_sha256_pinning_fail_closed() {
-    // 1. Protocol mismatch in Hello frame
     let app = App::new();
     let bad_proto_cfg =
         ProcessServiceConfig::new("t3proto", 1, base_spec(vec!["--bad-proto".to_string()]))
@@ -325,7 +310,6 @@ async fn t3_protocol_mismatch_and_sha256_pinning_fail_closed() {
     assert_eq!(payload.certainty, "not_executed");
     app.close().await;
 
-    // 2. Wrong SHA-256 fails closed before spawn (variant_sha256 stays None); exact SHA-256 succeeds
     let real_sha = sha256_file_hex(&echo_worker_bin()).expect("sha256");
     let mut bad_sha_spec = base_spec(vec![]);
     bad_sha_spec.expected_sha256 = Some("0".repeat(64));
@@ -428,7 +412,6 @@ async fn t3_io_json_schema_gates_invalid_input_and_output() {
         .await
         .expect("mount");
 
-    // Valid call passes both input and output schema gates
     let ok = app
         .root
         .call_iface("t3schema@1", 1, "add", json!({ "a": 3, "b": 4 }))
@@ -436,7 +419,6 @@ async fn t3_io_json_schema_gates_invalid_input_and_output() {
         .expect("valid add");
     assert_eq!(ok["sum"], 7);
 
-    // Invalid input fails BEFORE reaching worker (`certainty = "not_executed"`)
     let in_err = app
         .root
         .call_iface("t3schema@1", 1, "add", json!({ "a": "oops" }))
@@ -446,7 +428,6 @@ async fn t3_io_json_schema_gates_invalid_input_and_output() {
     assert_eq!(in_payload.code, "process.schema_violation");
     assert_eq!(in_payload.certainty, "not_executed");
 
-    // Invalid worker output fails AFTER execution (`certainty = "reported"`)
     let out_err = app
         .root
         .call_iface("t3schema@1", 1, "bad_response", json!({}))
@@ -458,7 +439,6 @@ async fn t3_io_json_schema_gates_invalid_input_and_output() {
     assert_eq!(out_payload.code, "process.schema_violation");
     assert_eq!(out_payload.certainty, "reported");
 
-    // Unsupported schema keyword must fail fast at ProcessPlugin::apply mount time
     let bad_def_cfg = ProcessServiceConfig::new("t3badschema", 1, base_spec(vec![]))
         .with_methods(["add"])
         .with_method_schema(
@@ -581,7 +561,6 @@ async fn t3_reused_supervisor_clears_sha256_on_corrupt_restart_and_reports_host_
     .await
     .expect("mount t3-reuse-plugin");
 
-    // 1. First call succeeds and attributes to `real_sha`.
     let ok = app
         .root
         .call_iface("t3reuse@1", 1, "echo", json!({ "n": 1 }))
@@ -589,7 +568,6 @@ async fn t3_reused_supervisor_clears_sha256_on_corrupt_restart_and_reports_host_
         .expect("first echo");
     assert_eq!(ok["args"]["n"], 1);
 
-    // 2. Crash the worker, wait for process exit so Windows unlocks the exe, then corrupt it on disk.
     let _ = app
         .root
         .call_iface("t3reuse@1", 1, "crash", json!({}))
@@ -619,7 +597,6 @@ async fn t3_reused_supervisor_clears_sha256_on_corrupt_restart_and_reports_host_
     }
     assert!(written, "failed to overwrite temp_bin after worker exited");
 
-    // 3. Subsequent call fails SHA-256 admission; trace must NOT attribute to stale `real_sha`.
     let fail_err = app
         .root
         .with_correlation("corr-corrupt")
@@ -652,7 +629,6 @@ async fn t3_reused_supervisor_clears_sha256_on_corrupt_restart_and_reports_host_
     app.close().await;
     let _ = std::fs::remove_dir_all(&dir);
 
-    // 4. P2: shutdown() during startup/backoff reports `host_lifecycle`, never `host_cancel`.
     let mut hang_spec = base_spec(vec!["--bad-proto".to_string()]);
     hang_spec.backoff_base = Duration::from_secs(5);
     hang_spec.backoff_max = Duration::from_secs(5);
@@ -747,7 +723,6 @@ async fn t3_streaming_credit_backpressure_errors_fallback_and_span_tree() {
     .await
     .expect("mount t1-parent");
 
-    // 1. T1 -> T3 value call propagates call_id & parent_call_id
     let val_out = app
         .root
         .with_correlation("corr-span-val")
@@ -758,7 +733,6 @@ async fn t3_streaming_credit_backpressure_errors_fallback_and_span_tree() {
     assert!(val_out["parent_call_id"].as_u64().unwrap_or(0) != 0);
     assert_ne!(val_out["call_id"], val_out["parent_call_id"]);
 
-    // 2. T1 -> T3 streaming with credit backpressure across 16 chunks (window = 4)
     let stream_out = app
         .root
         .with_correlation("corr-span-stream")
@@ -789,7 +763,6 @@ async fn t3_streaming_credit_backpressure_errors_fallback_and_span_tree() {
         assert_eq!(chunks[0]["parent_call_id"].as_u64(), Some(p_stream.call_id));
     }
 
-    // 3. Consumer drop mid-stream cancels worker stream cleanly without hanging and never records Outcome::Ok
     let mut partial = app
         .root
         .with_correlation("corr-abandoned-stream")
@@ -816,7 +789,6 @@ async fn t3_streaming_credit_backpressure_errors_fallback_and_span_tree() {
         "InFlightGuard::drop must deliver Cancel to worker on dropped AsyncStream"
     );
 
-    // Also verify dropping a timed-out T3 value call future sends Cancel to the worker.
     let _ = tokio::time::timeout(
         Duration::from_millis(40),
         app.root
@@ -854,7 +826,6 @@ async fn t3_streaming_credit_backpressure_errors_fallback_and_span_tree() {
         }
     }
 
-    // 4. Stream error propagation (`worker.stream_boom`)
     let mut failing = app
         .root
         .call_iface_stream(
@@ -877,12 +848,10 @@ async fn t3_streaming_credit_backpressure_errors_fallback_and_span_tree() {
     assert_eq!(payload.code, "worker.stream_boom");
     assert_eq!(payload.category, "business");
 
-    // 5. Credit-window violation (`stream_overflow`) tears down worker with `process.protocol`
     let mut overflow = app
         .root
         .call_iface_stream("t3stream@1", 1, "stream_overflow", json!({ "count": 20 }))
         .expect("open overflow stream");
-    // Hold consumer back briefly so worker's uncredited burst exceeds window (4 + 4 = 8 < 20).
     tokio::time::sleep(Duration::from_millis(50)).await;
     let mut saw_proto_err = false;
     for _ in 0..25 {
@@ -903,7 +872,6 @@ async fn t3_streaming_credit_backpressure_errors_fallback_and_span_tree() {
     );
     app.close().await;
 
-    // 6. Legacy `--no-stream` worker falls back transparently to single-value `Req`
     let app_legacy = App::new();
     let legacy_cfg =
         ProcessServiceConfig::new("t3legacy", 1, base_spec(vec!["--no-stream".to_string()]))
@@ -924,7 +892,6 @@ async fn t3_streaming_credit_backpressure_errors_fallback_and_span_tree() {
     assert!(legacy_stream.next().await.unwrap().is_none());
     app_legacy.close().await;
 
-    // 7. Advisory sandbox with `deny_ui_access` succeeds & reports truthful capabilities
     let mut adv_spec = base_spec(vec![]);
     adv_spec.sandbox = SandboxPolicy::default()
         .with_enforcement(SandboxEnforcement::Advisory)
@@ -948,7 +915,6 @@ async fn t3_streaming_credit_backpressure_errors_fallback_and_span_tree() {
 async fn t3_sandbox_strict_rejects_unsupported_and_accepts_custom_launcher() {
     use corin_process::{LaunchedProcess, ProcessLauncher, SandboxCapabilities, SandboxPolicy};
 
-    // 1. Strict unsupported (`deny_network = true` on DefaultProcessLauncher) fails closed pre-spawn
     let mut strict_spec = base_spec(vec![]);
     strict_spec.sandbox = SandboxPolicy::strict().with_deny_network(true);
     let strict_sup = corin_process::WorkerSupervisor::new(strict_spec, json!({}));
@@ -960,7 +926,6 @@ async fn t3_sandbox_strict_rejects_unsupported_and_accepts_custom_launcher() {
     assert_eq!(err.category, "policy");
     assert_eq!(err.certainty, "not_executed");
 
-    // 2. Custom ProcessLauncher claiming `network_isolated = true` succeeds under Strict
     #[derive(Debug)]
     struct MockNetworkSandboxLauncher;
     impl ProcessLauncher for MockNetworkSandboxLauncher {
@@ -1005,8 +970,6 @@ async fn t3_sandbox_strict_rejects_unsupported_and_accepts_custom_launcher() {
     assert!(caps.network_isolated);
     custom_sup.shutdown().await;
 
-    // 3. Dishonest launcher (claims `network_isolated = true` pre-spawn, returns `false` post-spawn)
-    //    must fail closed post-spawn AND terminate/reap the child process.
     #[derive(Debug)]
     struct DishonestSandboxLauncher;
     impl ProcessLauncher for DishonestSandboxLauncher {
@@ -1112,7 +1075,6 @@ async fn c_upg_2_call_options_deadline_propagates_min_to_t3_worker() {
     .await
     .unwrap();
 
-    // Warm up the Python worker once.
     app.root
         .call_iface("t3deadline@1", 1, "echo", json!({"warmup": true}))
         .await
@@ -1185,7 +1147,6 @@ async fn repeated_t3_soak_cycles_leave_no_residue() {
         }
         let current = app.as_ref().expect("mounted soak app");
 
-        // 1. Value RPC echo round-trip.
         let out = current
             .root
             .call_iface("t3soak@1", 1, "echo", json!({ "cycle": cycle }))
@@ -1193,7 +1154,6 @@ async fn repeated_t3_soak_cycles_leave_no_residue() {
             .expect("T3 soak echo RPC must succeed");
         assert_eq!(out["args"]["cycle"], json!(cycle));
 
-        // 2. Periodic cancel + drain check to catch lingering active_cancels or worker leaks.
         if cycle % 5 == 0 || cycle == cycles {
             let cancel = CancelToken::new();
             let trigger = cancel.clone();
@@ -1236,7 +1196,6 @@ async fn repeated_t3_soak_cycles_leave_no_residue() {
             );
         }
 
-        // 3. Periodic full App::close_with_report to exercise worker teardown & process reaping.
         if cycle % restart_every == 0 || cycle == cycles {
             let closing = app.take().expect("soak app present");
             let report = closing.close_with_report(None).await;

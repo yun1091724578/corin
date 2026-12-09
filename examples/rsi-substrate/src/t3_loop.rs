@@ -1,7 +1,3 @@
-//! Autonomous T3 RSI closed-loop controller:
-//! Eval baseline -> MethodIoSchema staging gate -> T3 canary with SHA-256 pinning
-//! -> `TraceRecord::variant_sha256` attribution -> Auto-Rollback / Auto-Promote + graceful drain.
-
 use crate::router::VersionRouter;
 use crate::trace::{attribute_by_variant_sha256, window, AsyncJsonlSink, VariantAttribution};
 use corin_core::{classify_error_code, scope_correlation, App, Config, Fiber, FiberState};
@@ -192,7 +188,6 @@ fn canary_live_tasks() -> Vec<(u64, String)> {
 pub fn discover_or_build_worker_artifacts() -> Result<CandidateArtifacts, String> {
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let parent = exe.parent().ok_or("current_exe has no parent")?;
-    // When invoked from `target/debug/deps/<test>.exe`, binaries live in `target/debug/`.
     let bin_dir = if parent.file_name().is_some_and(|n| n == "deps") {
         parent.parent().ok_or("deps has no parent")?
     } else {
@@ -508,7 +503,6 @@ fn p95_exceeds_policy(
     policy: &RsiPolicy,
 ) -> bool {
     let Some(base) = baseline else {
-        // Fail-closed: if no baseline calls landed in the canary window, refuse to promote blind.
         return true;
     };
     let floor = base.p95_us.max(policy.min_baseline_p95_us);
@@ -539,7 +533,6 @@ pub async fn run_closed_loop(
     let router = VersionRouter::new();
     let mut decisions = Vec::new();
 
-    // 1. Mount baseline v1 in prod and establish baseline EvalScore.
     let (v1_fiber, v1_service_key, v1_sha256) =
         mount_t3_variant(&prod_app, "v1", "solver_v1", &artifacts.v1, &run_dir).await?;
     router.register("v1", v1_service_key.as_str(), 100);
@@ -552,7 +545,6 @@ pub async fn run_closed_loop(
     let active_version = "v1".to_string();
     let active_fiber = v1_fiber;
 
-    // 2. Candidate 1: `bad-contract` -> rejected at staging MethodIoSchema gate (never enters prod).
     let (bad_sha256, bad_eval) =
         run_staging_gate("bad-contract", &artifacts.bad_contract, &run_dir, &tasks).await?;
     let bad_gate_ok = bad_eval.schema_errors == 0
@@ -575,7 +567,6 @@ pub async fn run_closed_loop(
         ),
     });
 
-    // 3. Candidate 2: `v2-regressed` -> passes staging, fails live canary -> auto-rollback via variant_sha256.
     let (reg_sha256, reg_eval) =
         run_staging_gate("v2-regressed", &artifacts.regressed, &run_dir, &tasks).await?;
     if reg_eval.schema_errors > 0
@@ -635,8 +626,6 @@ pub async fn run_closed_loop(
         return Err("expected v2-regressed to trigger rollback".to_string());
     }
 
-    // 4. Candidate 3: `v2-silent-wrong` -> passes staging AND canary error_rate == 0.0,
-    //    but Shadow Semantic Diff catches silent wrong answers -> auto-rollback.
     let (silent_sha256, silent_eval) =
         run_staging_gate("v2-silent-wrong", &artifacts.silent_wrong, &run_dir, &tasks).await?;
     if silent_eval.schema_errors > 0
@@ -706,8 +695,6 @@ pub async fn run_closed_loop(
         ));
     }
 
-    // 5. Candidate 4: `v3-improved` -> passes staging (8/8 > 7/8), pre-warmed canary (error_rate == 0, p95 within gate),
-    //    and shadow semantic diff -> promote + graceful drain.
     let (v3_sha256, v3_eval) =
         run_staging_gate("v3-improved", &artifacts.v3, &run_dir, &tasks).await?;
     if v3_eval.schema_errors > 0
@@ -756,7 +743,6 @@ pub async fn run_closed_loop(
         && !p95_exceeds_policy(v1_canary_stats, v3_stats, &policy)
         && v3_shadow.semantic_regressions <= policy.max_shadow_semantic_regressions
     {
-        // Hold an in-flight v1 session across promote + begin_drain to prove zero-interruption drain.
         let inflight_lease = router
             .acquire_version("inflight-v1-drain-check", "v1")?
             .release_session_on_drop();
@@ -811,7 +797,6 @@ pub async fn run_closed_loop(
             ),
         });
 
-        // 5. Post-promote verification: 100% of new sessions hit active v3-improved with 0 errors.
         let post_tasks: Vec<(u64, String)> = (200..208u64)
             .map(|id| (id, format!("trim_upper:  post-{id}  ")))
             .collect();

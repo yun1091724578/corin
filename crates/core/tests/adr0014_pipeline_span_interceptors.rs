@@ -277,7 +277,6 @@ async fn t1_nested_and_spawn_scoped_calls_form_complete_span_tree() {
     .await
     .unwrap();
 
-    // 1. Nested T1 -> T1 -> T1 value call
     let res = app
         .root
         .call_iface("root_svc", 1, "entry", json!({ "k": 1 }))
@@ -297,7 +296,6 @@ async fn t1_nested_and_spawn_scoped_calls_form_complete_span_tree() {
     assert_ne!(root_r.call_id, mid_r.call_id);
     assert_ne!(mid_r.call_id, leaf_r.call_id);
 
-    // 2. Parallel `Ctx::spawn_scoped` inherits both parent_call_id and correlation_id
     let scoped_out = scope_correlation(
         "sess-span-1",
         app.root.call_iface("mid", 1, "spawn_two", json!({})),
@@ -320,7 +318,6 @@ async fn t1_nested_and_spawn_scoped_calls_form_complete_span_tree() {
         assert_eq!(child.correlation_id.as_deref(), Some("sess-span-1"));
     }
 
-    // 3. Async stream call produces non-zero call_id and propagates parent_call_id into nested calls
     let mut stream = app
         .root
         .call_iface_stream("root_svc", 1, "entry_stream", json!({ "s": 2 }))
@@ -415,7 +412,6 @@ impl CallInterceptor for DenyOrPanicInterceptor {
 
 #[tokio::test]
 async fn call_interceptor_rewrites_denies_isolates_panics_and_covers_streams() {
-    // Part A: Ordered async AllowWithArgs + reverse after_call on both value and stream
     let app = App::new();
     let sink = Arc::new(RecordingSink::default());
     app.set_trace_sink(sink.clone());
@@ -485,7 +481,6 @@ async fn call_interceptor_rewrites_denies_isolates_panics_and_covers_streams() {
     assert!(log[2].1 && log[2].2);
     app.close().await;
 
-    // Part B: Deny short-circuits before provider on both value and stream
     let app2 = App::new();
     let sink2 = Arc::new(RecordingSink::default());
     app2.set_trace_sink(sink2.clone());
@@ -533,7 +528,6 @@ async fn call_interceptor_rewrites_denies_isolates_panics_and_covers_streams() {
     assert_eq!(recs[1].outcome, Outcome::Err("policy.denied".into()));
     app2.close().await;
 
-    // Part C: Async panic inside before_call fails closed with `interceptor_panic`
     let app3 = App::new();
     app3.add_call_interceptor(Arc::new(DenyOrPanicInterceptor {
         mode: "async_panic",
@@ -624,7 +618,6 @@ async fn before_call_respects_cancel_and_dropped_future_invokes_after_call() {
     .await
     .unwrap();
 
-    // 1. Explicit CancelToken settles hanging before_call immediately and fires after_call.
     let cancel = CancelToken::new();
     let c_trig = cancel.clone();
     tokio::spawn(async move {
@@ -648,7 +641,6 @@ async fn before_call_respects_cancel_and_dropped_future_invokes_after_call() {
     assert_eq!(payload.code, "host_cancel");
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-    // 2. Dropping an in-flight value call future still invokes after_call via CallSettlementGuard.
     let _ = tokio::time::timeout(
         Duration::from_millis(30),
         app.root.call_iface("leaf", 1, "echo", json!({})),
@@ -811,7 +803,6 @@ async fn interceptor_only_without_trace_sink_propagates_span_tree_and_unwinds_en
         }
     }
 
-    // Part A: Interceptor-only app (no TraceSink) must still propagate call_id -> parent_call_id.
     let app = App::new();
     let events = Arc::new(Mutex::new(Vec::new()));
     let leaf_spans = Arc::new(Mutex::new(Vec::new()));
@@ -872,7 +863,6 @@ async fn interceptor_only_without_trace_sink_propagates_span_tree_and_unwinds_en
     );
     app.close().await;
 
-    // Part B: [i1_allow, i2_deny, i3_never_entered] -> i3 must never receive before_call OR after_call.
     let app2 = App::new();
     let events2 = Arc::new(Mutex::new(Vec::new()));
     let spans2 = Arc::new(Mutex::new(Vec::new()));
@@ -937,8 +927,6 @@ async fn interceptor_only_without_trace_sink_propagates_span_tree_and_unwinds_en
     app2.close().await;
 }
 
-/// Note: a disposed plugin `Ctx` fails earlier at `resolve` with `Error::Inactive`, so
-/// calling from `root_ctx` outside Tokio exercises the non-fiber / `spawn_native_task` fallback path.
 #[tokio::test]
 async fn no_fiber_async_interceptor_on_non_native_traced_service_records_trace() {
     struct SyncNonNativeService;

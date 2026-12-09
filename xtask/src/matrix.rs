@@ -1,12 +1,3 @@
-//! 保证 × 平台矩阵的结构检查。
-//!
-//! 它**不**证明某个平台真的通过；只保证：
-//! - 支持契约里的每一条“保证”在矩阵里恰好有一行；
-//! - 四个平台列都是 `通过` / `失败` / `待验证`；
-//! - 证据列非空且引用仓库内的 `.rs` 文件。
-//!
-//! 真实结果仍由平台 CI / 手工执行填写，禁止把“待验证”当成保证。
-
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -119,9 +110,6 @@ pub fn check_paths(support: &Path, matrix: &Path) -> Vec<String> {
 }
 
 fn parse(text: &str) -> Result<Vec<Row>, String> {
-    // 先做一次 fence-aware 扫描，记住**唯一的真实标题行**；第二遍从它开始。
-    // 不能像旧实现那样在 `!in_section` 时先 `continue`，否则标题前代码围栏里的
-    // 示例会提前把 `in_section` 置真，最终校验的是示例表。
     let mut sections = 0;
     let mut section_line = None;
     let mut fenced = false;

@@ -62,7 +62,7 @@ async fn run() -> corin::core::Result<()> {
 - **双载体主轴（T1 + T3）**：
   - **T1（进程内原生组合）**：零 FFI / 零 `unsafe`、原生 trait 与强类型 `<Trait>Client` 统一治理管线；
   - **T3（`corin-process` 受监管子进程隔离）**：独立地址空间与故障域、NDJSON stdio 协议（支持流式信用背压、跨语言 worker）、可选 IO JSON Schema 校验、环境变量过滤、进程树回收、二进制 SHA-256 固定与显式 fail-closed `SandboxPolicy`。
-- **关于历史 T2（同进程 `cdylib` / C ABI）**：自 `0.4.0` 起已彻底移除 `corin-abi`、`corin-host` 与 `corin-cli`，将 `ErrorPayload` 与 `MethodAllowList` 等通用治理收口至 `corin-core`（如需查阅历史 T2 实现，请参考 `v0.3.0` tag）。
+- **关于历史 T2（同进程 `cdylib` / C ABI）**：自 `1.0.0` 起已彻底移除 `corin-abi`、`corin-host` 与 `corin-cli`，将 `ErrorPayload` 与 `MethodAllowList` 等通用治理收口至 `corin-core`（如需查阅历史 T2 实现，请参考 `v0.3.0` tag）。
 
 ## 快速开始与门禁
 
@@ -73,6 +73,7 @@ cargo xtask docs
 cargo xtask matrix
 cargo xtask inventory --check
 cargo xtask arch
+cargo xtask compile-fail
 ```
 
 Windows GNU 工具链（非 ASCII 路径 / 本地离线缓存）请使用 `.\cargo.cmd`：
@@ -84,7 +85,7 @@ Windows GNU 工具链（非 ASCII 路径 / 本地离线缓存）请使用 `.\car
 
 ## 发布状态与文档索引
 
-**可发布 crate（`0.4.0`）**：`corin-core`、`corin-macros`、`corin-process`、`corin`（库名 `corin`）。
+**可发布 crate（`1.0.0`）**：`corin-core`、`corin-macros`、`corin-process`、`corin`（库名 `corin`）。
 
 - 支持契约与证据索引：[`docs/support-contract.md`](docs/support-contract.md)
 - 平台实测矩阵快照：[`docs/platform-matrix.md`](docs/platform-matrix.md)

@@ -1,20 +1,5 @@
-//! Portable, zero-dependency exhaustive DFS interleaving model checks for hand-written
-//! protocol abstractions of `corin-core`'s concurrency primitives.
-//!
-//! IMPORTANT: This file tests hand-written state-machine abstractions (`CancelModel`,
-//! `FiberLoadDisposeModel`, `StoreUnregModel`), NOT the production implementations in
-//! `fiber.rs` / `store.rs` / `cancel.rs`. Changes to production code are not automatically
-//! detected here; treat these tests as executable design specifications, not implementation
-//! guarantees.
-//!
-//! Complements `tests/loom_lifecycle.rs` (which runs `loom::model` on Linux / macOS / Windows MSVC)
-//! by running on all platforms including `windows-gnu`.
-
 use corin_core::FiberState;
 
-/// Exhaustively explores all interleavings of `n` actors, where each actor executes
-/// a sequence of atomic steps until completion (or blocked). Detects deadlocks and
-/// asserts `check_final` on every terminal schedule.
 fn explore_all_interleavings<S, F, C>(
     initial: S,
     actor_count: usize,
@@ -76,18 +61,14 @@ enum StepResult {
     Done,
 }
 
-// ------------------------------------------------------------------ 1. CancelToken
-
 #[derive(Clone)]
 struct CancelModel {
     cancelled: bool,
     waiter_registered: [bool; 2],
     waiter_woken: [bool; 2],
-    pc: [u8; 3], // actor 0 = cancel(), actor 1..=2 = cancelled()
+    pc: [u8; 3],
 }
 
-/// Exhaustively proves `CancelToken` with `enable()`-before-check has 0 lost wakeups
-/// across all interleavings of 2 concurrent waiters + 1 canceller.
 #[test]
 fn dfs_cancel_token_multi_waiter_no_lost_wakeup() {
     let init = CancelModel {
@@ -108,7 +89,6 @@ fn dfs_cancel_token_multi_waiter_no_lost_wakeup() {
                         StepResult::Stepped
                     }
                     1 => {
-                        // notify_waiters(): wake all registered waiters.
                         for i in 0..2 {
                             if s.waiter_registered[i] {
                                 s.waiter_woken[i] = true;
@@ -123,7 +103,6 @@ fn dfs_cancel_token_multi_waiter_no_lost_wakeup() {
                 let w = actor - 1;
                 match s.pc[actor] {
                     0 => {
-                        // notified.as_mut().enable() BEFORE checking is_cancelled()
                         s.waiter_registered[w] = true;
                         s.pc[actor] = 1;
                         StepResult::Stepped
@@ -159,8 +138,6 @@ fn dfs_cancel_token_multi_waiter_no_lost_wakeup() {
     );
 }
 
-// ------------------------------------------------------------------ 2. Fiber settle/load vs dispose
-
 #[derive(Clone)]
 struct FiberLoadDisposeModel {
     disposed: bool,
@@ -171,7 +148,7 @@ struct FiberLoadDisposeModel {
     effects_registered: usize,
     effects_disposed: usize,
     driver_held_by: Option<usize>,
-    pc: [u8; 2], // actor 0 = settle_inner/load, actor 1 = dispose
+    pc: [u8; 2],
 }
 
 impl FiberLoadDisposeModel {
@@ -193,7 +170,6 @@ impl FiberLoadDisposeModel {
     }
 }
 
-/// Exhaustively explores all interleavings of `settle_inner` (`load`) vs `dispose`.
 #[test]
 fn dfs_fiber_settle_load_vs_dispose_absorbing_invariant() {
     let init = FiberLoadDisposeModel {
@@ -212,7 +188,6 @@ fn dfs_fiber_settle_load_vs_dispose_absorbing_invariant() {
         2,
         &|s, actor| {
             if actor == 0 {
-                // settle_inner -> load -> (if disposed, unload)
                 match s.pc[0] {
                     0 => {
                         if s.driver_held_by.is_some() {
@@ -223,9 +198,8 @@ fn dfs_fiber_settle_load_vs_dispose_absorbing_invariant() {
                         StepResult::Stepped
                     }
                     1 => {
-                        // open_effects() checks !is_disposed()
                         if s.disposed {
-                            s.pc[0] = 5; // jump to unload
+                            s.pc[0] = 5;
                         } else {
                             s.effect_gate_closed = false;
                             s.set_state(FiberState::Loading);
@@ -234,7 +208,6 @@ fn dfs_fiber_settle_load_vs_dispose_absorbing_invariant() {
                         StepResult::Stepped
                     }
                     2 => {
-                        // apply registers effect if gate open
                         if !s.effect_gate_closed {
                             s.effects_registered += 1;
                         }
@@ -242,9 +215,8 @@ fn dfs_fiber_settle_load_vs_dispose_absorbing_invariant() {
                         StepResult::Stepped
                     }
                     3 => {
-                        // apply completes: re-check is_disposed() and set_state(Active)
                         if s.disposed {
-                            s.pc[0] = 5; // jump to unload
+                            s.pc[0] = 5;
                         } else {
                             s.set_state(FiberState::Active);
                             s.pc[0] = 4;
@@ -252,7 +224,6 @@ fn dfs_fiber_settle_load_vs_dispose_absorbing_invariant() {
                         StepResult::Stepped
                     }
                     4 => {
-                        // settle loop re-checks disposed before releasing driver
                         if s.disposed {
                             s.pc[0] = 5;
                         } else {
@@ -262,7 +233,6 @@ fn dfs_fiber_settle_load_vs_dispose_absorbing_invariant() {
                         StepResult::Stepped
                     }
                     5 => {
-                        // unload: Unloading -> close_effects -> drain
                         s.set_state(FiberState::Unloading);
                         s.effect_gate_closed = true;
                         s.effects_disposed += s.effects_registered;
@@ -279,7 +249,6 @@ fn dfs_fiber_settle_load_vs_dispose_absorbing_invariant() {
                     _ => StepResult::Done,
                 }
             } else {
-                // dispose: uid=DISPOSED -> mark_effects_closed -> set_state(Disposed) -> acquire driver & unload
                 match s.pc[1] {
                     0 => {
                         s.disposed = true;
@@ -332,19 +301,15 @@ fn dfs_fiber_settle_load_vs_dispose_absorbing_invariant() {
     );
 }
 
-// ------------------------------------------------------------------ 3. Store unregister vs register
-
 #[derive(Clone)]
 struct StoreUnregModel {
     runtimes_lock: Option<usize>,
     fibers_lock: Option<usize>,
     runtime_in_table: bool,
-    runtime_fibers: [bool; 2], // fiber 0 (existing), fiber 1 (mounting)
-    pc: [u8; 2],               // actor 0 = unregister(0), actor 1 = runtime_for + register(1)
+    runtime_fibers: [bool; 2],
+    pc: [u8; 2],
 }
 
-/// Exhaustively proves `Store::unregister_fiber` vs `runtime_for` + `register_fiber`
-/// under lock order `runtimes -> runtime.fibers` never orphans fiber 1 and never deadlocks.
 #[test]
 fn dfs_store_unregister_vs_register_fiber_no_orphan() {
     let init = StoreUnregModel {
@@ -359,7 +324,6 @@ fn dfs_store_unregister_vs_register_fiber_no_orphan() {
         2,
         &|s, actor| {
             if actor == 0 {
-                // unregister_fiber(0): lock runtimes -> lock fibers -> remove 0 -> if empty remove runtime -> unlock
                 match s.pc[0] {
                     0 => {
                         if s.runtimes_lock.is_some() {
@@ -387,7 +351,6 @@ fn dfs_store_unregister_vs_register_fiber_no_orphan() {
                     _ => StepResult::Done,
                 }
             } else {
-                // runtime_for() (lock/unlock runtimes) -> register_fiber(1) (lock runtimes -> ensure in table -> lock fibers -> insert 1)
                 match s.pc[1] {
                     0 => {
                         if s.runtimes_lock.is_some() {
@@ -429,7 +392,5 @@ fn dfs_store_unregister_vs_register_fiber_no_orphan() {
             assert!(s.runtime_fibers[1], "fiber 1 was orphaned!");
         },
     );
-    // 3 exact interleavings across the 2 critical sections:
-    // [unreg, rt_for, reg], [rt_for, unreg, reg], [rt_for, reg, unreg].
     assert_eq!(schedules, 3);
 }

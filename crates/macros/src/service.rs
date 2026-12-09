@@ -1,27 +1,3 @@
-//! `#[corin::service]` / `#[corin::service_impl]`（M6，D2）。
-//!
-//! # 脱糖与控制面透传
-//! 1. `async fn` 不是 `dyn` 兼容的 ⇒ 脱糖成 `fn m<'a>(&'a self, …) -> ServiceFuture<'a, …>`
-//!    （借用盒：`dyn_value.rs` 的 `BoxFuture` 是 `'static` 的，装不下借用 `&self` 的 future）；
-//! 2. `dyn Trait` 要 `Send + Sync` ⇒ **重写 trait 头**，补上这两个超 trait；
-//! 3. `Dyn::new(Arc<dyn T>)` 会得到 `Arc<Arc<dyn T>>` ⇒ 值形态是 `Iface<dyn T>`（内核侧，M6）；
-//! 4. 支持按值声明 `CallContext`（或 `#[ctx]` 标注别名）、`#[stream]` + `StreamSink`（或 `#[sink]`
-//!    标注别名），以及 `trace_native_calls = true` / `stream_window = N`。
-//!    - 控制参数按**精确语法路径**识别（`CallContext` / `corin::CallContext` / `corin::core::CallContext`
-//!      等；`StreamSink` / `corin::core::StreamSink` 等，不含 `corin::StreamSink`），类型别名必须加
-//!      `#[ctx]` / `#[sink]`；用户自定义 JSON 参数应避免使用裸名 `CallContext` / `StreamSink`；
-//!    - `ExternService::is_async_stream()` 是**服务级**布尔值：trait 中只要存在至少一个生效的
-//!      `#[stream]` 方法，整个适配器都返回 `true`，同一服务上的普通方法经 `call_iface_stream`
-//!      调用时也会先要求 Tokio 运行时与活跃 fiber（否则返回 `LifecycleUnavailable`）；
-//!    - `#[stream]` 方法返回 `Ok(())` 后宏不自动调用 `sink.close()`（避免抢先关闭已移交后台任务的
-//!      `sink`），若未显式 `close()`，全部发送端句柄释放后消费者同样读到 `Ok(None)`。
-//!
-//! # 编译期拒绝的事（不静默降级）
-//! 非 `async fn`、接收者不是 `&self`、方法泛型、trait/impl 带泛型参数、`&CallContext`/`&StreamSink`、
-//! 重复 `CallContext`/`StreamSink`、`#[stream]` 与 `StreamSink` 不匹配、`stream_window = 0`——一律报错。
-//! "参数/返回值必须能走 JSON"由生成的适配器在编译期兜住（`DeserializeOwned` / `Serialize`
-//! 的 bound 会在展开处点出类型名）。
-
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
@@ -41,8 +17,6 @@ pub fn service_impl(args: TokenStream, item: TokenStream) -> syn::Result<TokenSt
     attr::expect_empty(args, "corin::service_impl")?;
     expand_impl(syn::parse2(item)?)
 }
-
-// ------------------------------------------------------------------ 参数
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EnvelopeMode {
@@ -118,8 +92,6 @@ fn parse_args(args: TokenStream, ident: &Ident) -> syn::Result<ServiceArgs> {
         variant_sha256,
     })
 }
-
-// ------------------------------------------------------------------ 类型与参数分类
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParamKind {
@@ -262,16 +234,12 @@ fn strip_param_helper_attrs(
     Ok((has_ctx, has_sink, has_flatten, kept))
 }
 
-// ------------------------------------------------------------------ 方法
-
-/// 一个服务方法的声明面（trait 侧与 impl 侧共用同一套规则）。
 #[derive(Clone)]
 struct Method {
     attrs: Vec<Attribute>,
     is_stream: bool,
     ident: Ident,
     params: Vec<Param>,
-    /// 返回类型**原样**（`Result<T, E>`）。
     output: Type,
 }
 
@@ -470,7 +438,6 @@ impl Method {
         })
     }
 
-    /// 脱糖后的签名（trait 声明与 impl 定义必须逐字一致，否则 impl 对不上 trait）。
     fn signature(&self, allow_mut: bool) -> TokenStream {
         let Method {
             ident,
@@ -502,8 +469,6 @@ fn convert_service_error_expr(companion: &Ident) -> TokenStream {
                 ErrorAdapter, IntoServiceDisplayError, IntoServiceErrorPayload,
                 IntoServiceStdError,
             };
-            // 三档 autoref 专化均采用 `&self`，接收者依次为 `&&&A`（ErrorPayload / Error）、
-            // `&&A`（std::error::Error）、`&A`（Display），因此调用端必须从 `&&&` 起步逐层解引用。
             (&&&ErrorAdapter::new(err))
                 .convert_service_error(#companion::NAME, method.as_str())
         }
@@ -553,7 +518,6 @@ fn build_open_and_takes(
         (open, takes)
     } else {
         let open = if arity == 0 {
-            // 零参数方法不开游标：免得生成一个没用的绑定（也会招来 unused 警告）。
             quote!(::corin::typed::service::open(#companion::NAME, method.as_str(), args, 0)?;)
         } else {
             quote!(let mut envelope = ::corin::typed::service::open(#companion::NAME, method.as_str(), args, #arity)?;)
@@ -590,8 +554,6 @@ fn build_open_and_takes(
     (open, takes, call_args)
 }
 
-// ------------------------------------------------------------------ trait 侧
-
 fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<TokenStream> {
     if item.unsafety.is_some() {
         return Err(syn::Error::new_spanned(
@@ -627,7 +589,6 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                 let method = Method::parse(&function.attrs, &function.sig, true)?;
                 let attrs = &method.attrs;
                 emitted.push(match &function.default {
-                    // trait 里的默认实现同样脱糖：否则默认方法借不到 `&self`。
                     Some(body) => {
                         let signature = method.signature(true);
                         quote! {
@@ -648,7 +609,6 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
         }
     }
 
-    // trait 头：补 `Send + Sync`（`dyn Trait` 要跨线程派发、还要能进 `Dyn`）。
     let mut bounds: Vec<TokenStream> = item
         .supertraits
         .iter()
@@ -969,29 +929,19 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             #(#emitted)*
         }
 
-        /// 由 `#[corin::service]` 生成的伴生类型：服务的键、访问器与注册入口。
-        ///
-        /// 名字是 trait 名 + `Service`；与既有类型撞名时改 trait 名即可。
         #vis struct #companion;
 
         impl #companion {
-            /// 服务名（不含版本）。
             pub const NAME: &'static str = #name;
-            /// 接口的 major 版本。
             pub const MAJOR: u32 = #version;
-            /// 注册键：`<name>@<major>`（§6.6 路线 1）。
             pub const KEY: &'static str = #key;
 
-            /// 仅 T1；返回实现对象的 `Arc`；不经过鉴权、调用拦截、统一追踪、跨载体适配。
-            ///
-            /// 默认跨载体治理调用请使用对应 `*Client::new(&ctx)`；仅在同进程内部高频直调等显式旁路场景使用本方法。
             pub fn local_direct(
                 ctx: &::corin::core::Ctx,
             ) -> ::core::result::Result<::std::sync::Arc<dyn #trait_ident>, ::corin::core::ResolveError> {
                 ctx.iface::<dyn #trait_ident>(Self::KEY)
             }
 
-            /// typed 访问器：**T1 专用**；已由 [`Self::local_direct`] 明确标识为显式旁路。
             #[deprecated(
                 since = "0.3.0",
                 note = "use `<Trait>Client::new(&ctx)` for governed cross-carrier calls, or `local_direct(&ctx)` for an explicit T1 bypass"
@@ -1002,8 +952,6 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                 Self::local_direct(ctx)
             }
 
-            /// 把一个实现注册成这个服务：typed 面与 JSON 面指向**同一份实现**
-            /// （一个 key 在实现域内只能有一个实现）。
             pub fn provide<T: #trait_ident + 'static>(
                 ctx: &::corin::core::Ctx,
                 value: ::std::sync::Arc<T>,
@@ -1011,7 +959,6 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                 Self::provide_with_variant(ctx, value, #default_variant_expr)
             }
 
-            /// 带显式 `variant_sha256` 指纹注册服务（覆盖宏属性缺省值）。
             pub fn provide_with_variant<T: #trait_ident + 'static>(
                 ctx: &::corin::core::Ctx,
                 value: ::std::sync::Arc<T>,
@@ -1026,14 +973,12 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
                 )
             }
 
-            /// JSON 面适配器（`<Trait>Client`、T3 载体与 `Ctx::call_iface` 走它）。
             pub fn adapter(
                 inner: ::std::sync::Arc<dyn #trait_ident>,
             ) -> ::std::sync::Arc<dyn ::corin::core::ExternService> {
                 Self::adapter_with_variant(inner, #default_variant_expr)
             }
 
-            /// 带显式 `variant_sha256` 指纹构造 JSON 面适配器。
             pub fn adapter_with_variant(
                 inner: ::std::sync::Arc<dyn #trait_ident>,
                 variant_sha256: ::core::option::Option<::std::sync::Arc<str>>,
@@ -1054,7 +999,6 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             }
         }
 
-        /// 由 `#[corin::service]` 生成的强类型客户端（跨 T1/T3 统一走 `call_iface_with` / `call_iface_stream_with`）。
         #[derive(Clone)]
         #vis struct #client {
             ctx: ::corin::core::Ctx,
@@ -1081,11 +1025,6 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
             #(#client_methods)*
         }
 
-        /// typed 服务的 JSON 面（由 `#[corin::service]` 生成）。
-        ///
-        /// 与 typed 面持有**同一个** `Arc`：两条通道打到同一份实现。
-        /// 支持按值声明 `CallContext`（或 `#[ctx]` 标注别名）、`#[stream]` + `StreamSink`
-        /// （或 `#[sink]` 标注别名）、`#[flatten]`，以及 `trace_native_calls` / `stream_window` / `envelope` / `variant_sha256`。
         struct #adapter {
             inner: ::std::sync::Arc<dyn #trait_ident>,
             variant_sha256: ::core::option::Option<::std::sync::Arc<str>>,
@@ -1142,8 +1081,6 @@ fn expand_service(item: ItemTrait, service_args: ServiceArgs) -> syn::Result<Tok
     })
 }
 
-// ------------------------------------------------------------------ 辅助
-
 fn extract_result_ok_type(output: &Type) -> TokenStream {
     if let Type::Path(tp) = output {
         if let Some(last) = tp.path.segments.last() {
@@ -1158,8 +1095,6 @@ fn extract_result_ok_type(output: &Type) -> TokenStream {
     }
     quote!(::corin::core::Config)
 }
-
-// ------------------------------------------------------------------ impl 侧
 
 fn expand_impl(item: ItemImpl) -> syn::Result<TokenStream> {
     if item.unsafety.is_some() {

@@ -81,12 +81,10 @@ async fn shortest_path_greeter_client_exercises_auth_interceptor_trace_cancel_an
 
     let client = GreeterClient::new(&app.root);
 
-    // 1. Default Client path hits interceptor + trace (no extra flags required).
     assert_eq!(client.greet("World".into()).await.unwrap(), "hello, World");
     assert_eq!(intercepted.lock().unwrap().len(), 1);
     assert_eq!(traces.lock().unwrap().last().unwrap().outcome, Outcome::Ok);
 
-    // 2. Business error preserves structured ErrorPayload & trace code.
     let err = client.greet("   ".into()).await.unwrap_err();
     let payload = to_error_payload(err.as_ref());
     assert_eq!(payload.code, "greeter.empty_name");
@@ -96,7 +94,6 @@ async fn shortest_path_greeter_client_exercises_auth_interceptor_trace_cancel_an
         Outcome::Err("greeter.empty_name".into())
     );
 
-    // 3. CallOptions::with_cancel short-circuits before provider.
     let before_calls = impl_arc.calls.load(Ordering::SeqCst);
     let cancel = CancelToken::new();
     cancel.cancel();
@@ -108,7 +105,6 @@ async fn shortest_path_greeter_client_exercises_auth_interceptor_trace_cancel_an
     assert_eq!(to_error_payload(cancelled.as_ref()).category, "cancel");
     assert_eq!(impl_arc.calls.load(Ordering::SeqCst), before_calls);
 
-    // 4. App::set_call_auth_hook blocks Client calls before provider.
     app.set_call_auth_hook(Some(Arc::new(
         |_caller, _svc, _method| Err("denied".into()),
     )));
@@ -116,13 +112,11 @@ async fn shortest_path_greeter_client_exercises_auth_interceptor_trace_cancel_an
     assert_eq!(to_error_payload(denied.as_ref()).category, "authorization");
     app.set_call_auth_hook(None);
 
-    // 5. Removing interceptor via Disposable stops further interception.
     interceptor_disp.run().await;
     let count_before = intercepted.lock().unwrap().len();
     assert_eq!(client.greet("After".into()).await.unwrap(), "hello, After");
     assert_eq!(intercepted.lock().unwrap().len(), count_before);
 
-    // 6. local_direct is an explicit T1-only bypass (does not go through auth/interceptor/trace).
     let traces_before_bypass = traces.lock().unwrap().len();
     app.set_call_auth_hook(Some(Arc::new(
         |_caller, _svc, _method| Err("denied".into()),

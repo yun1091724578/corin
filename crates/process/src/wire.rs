@@ -1,10 +1,3 @@
-//! Generic NDJSON wire protocol for out-of-process Corin T3 workers.
-//!
-//! Intentionally decoupled from any service-specific request/response types or naming so this
-//! module (alongside `os_job.rs`, `blocking.rs`, `transport.rs`, and `supervisor.rs`) can be
-//! extracted verbatim into a standalone `corin-process` crate depending only on
-//! `corin-core`.
-
 #[cfg(feature = "host")]
 use corin_core::{CallerIdentity, ErrorPayload};
 use serde::{Deserialize, Serialize};
@@ -17,7 +10,6 @@ pub const CAPABILITY_STREAM: &str = "stream";
 pub const DEFAULT_MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_ALLOWED_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
-/// Configurable service-namespaced wire error codes emitted by the generic T3 carrier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WireErrorCodes {
     pub unavailable: String,
@@ -35,8 +27,6 @@ impl Default for WireErrorCodes {
     }
 }
 
-/// Serializable mirror of `corin_core::CallerIdentity` carried explicitly across the T3 process
-/// boundary in wire envelopes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireCallerIdentity {
     pub fiber_uid: u64,
@@ -58,7 +48,6 @@ impl From<&CallerIdentity> for WireCallerIdentity {
     }
 }
 
-/// Structured wire error payload preserving ADR 0004 `ErrorPayload` fields across processes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WireErrorPayload {
     pub code: String,
@@ -121,8 +110,6 @@ impl WireErrorPayload {
         )
     }
 
-    /// Protocol failure before any RPC request was dispatched to the worker (e.g., handshake
-    /// mismatch/timeout or outbound frame encoding error).
     pub fn protocol_not_executed(codes: &WireErrorCodes, message: impl Into<String>) -> Self {
         Self::new(
             codes.protocol.clone(),
@@ -133,8 +120,6 @@ impl WireErrorPayload {
         )
     }
 
-    /// Protocol violation on an active connection whose in-flight side effects cannot be ruled out
-    /// (e.g., malformed or oversized response frame mid-flight).
     pub fn protocol_unknown(codes: &WireErrorCodes, message: impl Into<String>) -> Self {
         Self::new(
             codes.protocol.clone(),
@@ -214,7 +199,6 @@ impl From<ErrorPayload> for WireErrorPayload {
     }
 }
 
-/// Frames sent from Host -> Worker over worker `stdin` (one JSON object per line).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostToWorker {
@@ -270,7 +254,6 @@ pub enum HostToWorker {
     },
 }
 
-/// Startup handshake info emitted by Worker on `stdout` before accepting requests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerHello {
     pub proto: String,
@@ -293,7 +276,6 @@ where
     Value::deserialize(deserializer).map(Some)
 }
 
-/// Frames sent from Worker -> Host over worker `stdout` (one JSON object per line).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WorkerToHost {
@@ -329,7 +311,6 @@ pub enum WorkerToHost {
     },
 }
 
-/// Bounded newline-delimited reader result protecting host memory against unbounded lines.
 #[derive(Debug)]
 pub enum BoundedLine {
     Line(Vec<u8>),
@@ -338,7 +319,6 @@ pub enum BoundedLine {
     TooLong(usize),
 }
 
-/// Read a single `\n`-terminated frame without ever buffering more than `max_bytes` bytes.
 pub fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result<BoundedLine> {
     let mut buf = Vec::new();
     let drain_cap = max_bytes.saturating_mul(4).max(65_536);
@@ -409,8 +389,6 @@ pub fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Re
     }
 }
 
-/// Stream-hash a binary file on disk using zero-dependency FIPS 180-4 SHA-256 and return lowercase
-/// 64-char hex for optional worker binary admission pinning.
 pub fn sha256_file_hex(path: &Path) -> io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();

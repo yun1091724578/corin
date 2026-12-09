@@ -118,7 +118,6 @@ async fn call_options_timeout_correlation_and_stream_timeout() {
         .await
         .unwrap();
 
-    // 1. Duration::ZERO -> pre-dispatch host.timeout (not_executed)
     let err0 = app
         .root
         .call_iface_with(
@@ -136,7 +135,6 @@ async fn call_options_timeout_correlation_and_stream_timeout() {
     assert_eq!(p0.certainty, "not_executed");
     assert_eq!(p0.retry, "safe");
 
-    // 2. CallOptions::with_correlation_id overrides Ctx::with_correlation & TLS scope_correlation
     let ctx_corr = app.root.with_correlation("ctx-corr");
     let res = scope_correlation("tls-corr", async {
         ctx_corr
@@ -157,7 +155,6 @@ async fn call_options_timeout_correlation_and_stream_timeout() {
     assert_eq!(seen_corr.lock().unwrap().as_deref(), Some("opts-corr"));
     assert_eq!(*seen_deadline.lock().unwrap(), Some(500));
 
-    // 3. In-flight unary timeout cancels provider & returns host.timeout (unknown)
     let err1 = app
         .root
         .call_iface_with(
@@ -182,7 +179,6 @@ async fn call_options_timeout_correlation_and_stream_timeout() {
     }
     assert!(cancelled_flag.load(Ordering::SeqCst));
 
-    // 4. In-flight stream timeout cancels stream provider & delivers ErrorPayload
     cancelled_flag.store(false, Ordering::SeqCst);
     let mut stream = app
         .root
@@ -334,7 +330,6 @@ async fn add_call_interceptor_returns_disposable_and_reports_outcome_detail() {
         )]
     );
 
-    // Dispose the interceptor -> subsequent calls bypass it completely
     disp.run().await;
     let ok = app
         .root

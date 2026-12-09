@@ -1,8 +1,3 @@
-//! 三平面底座回归测试（Core 层）：
-//! - 平面 1：声明式 `Plugin::optional_inject` / `with_optional_inject` / `VolatilePlugin` 透传；
-//! - 平面 2：T1 `TraceSink` 保留结构化 `ErrorPayload.code`（含 `fail_error` / `fail_after_drain` 被消费者 `.take()` 后不丢失）；
-//! - 平面 3：`CallContext` / `CallOptions`（显式取消、调前短路 `not_executed`、Drop-to-Cancel、优雅卸载期不被误取消）。
-
 use corin_core::{
     declare_volatile, plugin_fn, with_optional_inject, App, BoxFuture, CallContext, CallOptions,
     CancelToken, Config, Ctx, Disposable, ErrorPayload, ExternService, FiberState, Inject, Outcome,
@@ -46,7 +41,6 @@ async fn plane1_declarative_optional_inject_and_volatile_forwarding() {
     let app = App::new();
     let captured_ctx: Arc<Mutex<Option<Ctx>>> = Arc::new(Mutex::new(None));
     let cap = captured_ctx.clone();
-    // 同名键既在 required 又在 optional 时 required 优先；单独的 optional 键不阻塞激活。
     let base = plugin_fn("engine", Inject::of(&["req@1"]), move |ctx: Ctx, _cfg| {
         let cap = cap.clone();
         Box::pin(async move {
@@ -64,7 +58,6 @@ async fn plane1_declarative_optional_inject_and_volatile_forwarding() {
         "VolatilePlugin 必须透传 optional_inject()"
     );
 
-    // 先提供 req@1，不提供 tools@1
     app.root
         .provide("req@1", corin_core::Dyn::new(1u32))
         .unwrap();
@@ -90,7 +83,6 @@ async fn plane1_declarative_optional_inject_and_volatile_forwarding() {
         "可选依赖未就绪时调用应报 Inactive"
     );
 
-    // 运行期补上 tools@1 后，无需重挂 engine 即可直接调用
     let calls = Arc::new(AtomicUsize::new(0));
     let tools_fiber = app
         .plugin(
@@ -190,8 +182,6 @@ async fn plane2_t1_trace_preserves_error_payload_codes_across_value_and_stream()
                     sink.fail_error(
                         ErrorPayload::new("流中途限流").with_code("provider.rate_limited"),
                     );
-                    // 等消费者先调用 `stream.next().await` 把 `fault.error` `.take()` 走，
-                    // 再让流任务自然返回 Ok(()) 写 TraceRecord，证明错误码不会被 .take() 抹掉。
                     gate.notified().await;
                     Ok(())
                 }),
@@ -222,7 +212,6 @@ async fn plane2_t1_trace_preserves_error_payload_codes_across_value_and_stream()
         )
         .unwrap();
 
-    // 1. call_iface
     let err = app
         .root
         .call_iface("provider@1", 1, "rate_limit", json!({}))
@@ -233,7 +222,6 @@ async fn plane2_t1_trace_preserves_error_payload_codes_across_value_and_stream()
         "provider.rate_limited"
     );
 
-    // 2. call_iface_stream 同步 Ready(Err)
     let err = app
         .root
         .call_iface_stream("provider@1", 1, "sync_stream_err", json!({}))
@@ -244,7 +232,6 @@ async fn plane2_t1_trace_preserves_error_payload_codes_across_value_and_stream()
         "engine.bad_request"
     );
 
-    // 3. call_iface_stream 异步 Err
     let mut s = app
         .root
         .call_iface_stream("provider@1", 1, "async_stream_err", json!({}))
@@ -255,7 +242,6 @@ async fn plane2_t1_trace_preserves_error_payload_codes_across_value_and_stream()
         "engine.session_busy"
     );
 
-    // 4. sink.fail_error 在消费者先 .take() 后仍保留精准错误码
     let mut s = app
         .root
         .call_iface_stream("provider@1", 1, "fail_error_after_take", json!({}))
@@ -267,7 +253,6 @@ async fn plane2_t1_trace_preserves_error_payload_codes_across_value_and_stream()
     );
     gate.notify_one();
 
-    // 5. sink.fail_after_drain 排空缓冲并被消费者 .take() 后仍保留精准错误码
     let mut s = app
         .root
         .call_iface_stream("provider@1", 1, "fail_after_drain", json!({}))
@@ -280,7 +265,6 @@ async fn plane2_t1_trace_preserves_error_payload_codes_across_value_and_stream()
     );
     gate.notify_one();
 
-    // 等后台流任务落完 5 条 trace
     for _ in 0..100 {
         if traces.lock().unwrap().len() >= 5 {
             break;
@@ -371,7 +355,6 @@ async fn plane3_t1_call_context_cancel_drop_and_graceful_teardown() {
                     ) as corin_core::Error)
                 }),
                 "spawn_bg" => Box::pin(async move {
-                    // 模拟把取消令牌交给子进程/后台线程的场景：Future 被 drop 后后台仍须被唤醒
                     let token = ctx.cancel().clone();
                     let observed_bg = observed.clone();
                     tokio::spawn(async move {
@@ -438,7 +421,6 @@ async fn plane3_t1_call_context_cancel_drop_and_graceful_teardown() {
         .await
         .unwrap();
 
-    // 1. 调前已取消短路：绝不执行提供者，返回 host_cancel + not_executed
     let pre_cancelled = CancelToken::already_cancelled();
     let err = app
         .root
@@ -461,7 +443,6 @@ async fn plane3_t1_call_context_cancel_drop_and_graceful_teardown() {
         "调前取消不得进入提供者"
     );
 
-    // 2. 调中显式取消唤醒 T1 提供者
     let token = CancelToken::new();
     let fut = app.root.call_iface_with(
         "worker@1",
@@ -486,7 +467,6 @@ async fn plane3_t1_call_context_cancel_drop_and_graceful_teardown() {
     );
     assert!(cancelled_observed.load(Ordering::SeqCst));
 
-    // 3. Drop-to-Cancel：丢弃 Future 后同步唤醒后台持有 `ctx.cancel()` 的子任务
     cancelled_observed.store(false, Ordering::SeqCst);
     {
         let mut fut = app.root.call_iface("worker@1", 1, "spawn_bg", json!({}));
@@ -505,7 +485,6 @@ async fn plane3_t1_call_context_cancel_drop_and_graceful_teardown() {
         "Future 被丢弃后必须通过 Drop-to-Cancel 唤醒后台子任务"
     );
 
-    // 4. call_iface_stream_with 显式取消
     cancelled_observed.store(false, Ordering::SeqCst);
     let stream_token = CancelToken::new();
     let mut stream = app
@@ -531,7 +510,6 @@ async fn plane3_t1_call_context_cancel_drop_and_graceful_teardown() {
         StreamErrorKind::Cancelled
     );
 
-    // 5. 优雅卸载期调用：依赖方在 Unloading disposer 内调提供者，不得被代次取消令牌误伤
     let consumer = app
         .plugin(
             plugin_fn(

@@ -48,7 +48,6 @@ async fn modular_service_host_t1_t3_volatile_correlation_schema_and_recovery() {
     let kv = KvContractClient::new(&app.root);
     let compute = ComputeContractClient::new(&app.root);
 
-    // 1. Happy path through T1 gateway -> T1 policy -> T3 compute -> T1 kv with shared correlation_id
     let reply = gateway
         .handle("corr-42".into(), "k1".into(), "corin host".into())
         .await
@@ -59,7 +58,6 @@ async fn modular_service_host_t1_t3_volatile_correlation_schema_and_recovery() {
     let stored = kv.get("k1".into()).await.expect("kv get");
     assert_eq!(stored.as_deref(), Some("CORIN HOST"));
 
-    // Verify multi-hop TraceSink attribution with shared correlation_id
     {
         let rec = traces.lock().unwrap();
         let hops: Vec<&str> = rec
@@ -86,7 +84,6 @@ async fn modular_service_host_t1_t3_volatile_correlation_schema_and_recovery() {
         );
     }
 
-    // 2. MethodIoSchema rejects malformed payload before reaching T3 worker
     let schema_err = app
         .root
         .call_iface_with(
@@ -102,7 +99,6 @@ async fn modular_service_host_t1_t3_volatile_correlation_schema_and_recovery() {
         "expected MethodIoSchema to reject bad input"
     );
 
-    // 3. Hot-update volatile_paths (`max_value_bytes` 64 -> 5) without restarting App or losing kv@1
     policy_plugin
         .apply_volatile(&app.root, &[("max_value_bytes".to_string(), json!(5))])
         .expect("apply_volatile");
@@ -113,11 +109,9 @@ async fn modular_service_host_t1_t3_volatile_correlation_schema_and_recovery() {
         rejected.is_err(),
         "expected tightened policy limit to reject"
     );
-    // Existing kv@1 state survives hot config update
     let still_there = kv.get("k1".into()).await.expect("kv get after volatile");
     assert_eq!(still_there.as_deref(), Some("CORIN HOST"));
 
-    // 4. T3 worker crash isolation & transparent lazy restart on next call
     let crash_res = compute.crash().await;
     assert!(crash_res.is_err(), "crashing worker must surface error");
     let recovered = compute

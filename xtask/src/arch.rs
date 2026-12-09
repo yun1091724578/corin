@@ -1,33 +1,18 @@
-//! 可执行架构与供应链门禁：`cargo xtask arch`。
-//!
-//! 把“依赖分层、纯度边界、工具链精确锁版、GitHub Actions SHA 钉死、工作流最小权限”
-//! 从文档约定升级成会自动变红的静态门禁。
-//!
-//! 设计纪律：
-//! 1. Fail-closed：解析器看到的每一条 `uses:` 必须与行扫描一一对应；空目录、缺失文件、
-//!    未登记的 `crates/*` 新包一律报错，绝不静默放行。
-//! 2. Allowlist 活性绑定（liveness pinning）：写权限白名单里只要有一条不再对应真实
-//!    workflow 声明，守卫立即变红，防止历史豁免永久滞留。
-//! 3. 每条规则都有负例反证单测（"A guard that can't go red is worse than none"）。
-
 use serde_json::Value as JsonValue;
 use serde_yaml::Value as YamlValue;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// 允许持有 workflow 级 `write` 权限的显式白名单：`(workflow 文件名, permission scope)`。
-const WORKFLOW_WRITE_GRANTS: &[(&str, &str)] = &[
-    // nightly-soak 上传长期压测日志到 rolling GitHub Release。
-    ("nightly-soak.yml", "contents"),
-];
+const WORKFLOW_WRITE_GRANTS: &[(&str, &str)] = &[("nightly-soak.yml", "contents")];
 
-/// 允许持有 job 级 `write` 权限的显式白名单：`(workflow 文件名, job 名, permission scope)`。
 const JOB_WRITE_GRANTS: &[(&str, &str, &str)] = &[];
 
-/// `crates/process/src/async_worker.rs` 生产代码（`#[cfg(test)]` 之前）行数硬上限（ADR 0001 §3.5）。
-///
-/// 防止在 T3 子进程内部持续堆叠进程内防御状态机（非协作阻塞/写死管道等一律交由 OS 进程边界强杀与重建）。
+const UNSAFE_ALLOWED_CRATE_SRC_FILES: &[&str] = &[
+    "crates/process/src/os_job.rs",
+    "crates/process/src/sandbox.rs",
+];
+
 const ASYNC_WORKER_MAX_PROD_LINES: usize = 1850;
 
 #[derive(Debug, Clone, Copy)]
@@ -38,7 +23,6 @@ struct CrateRule {
     forbidden_tokio_features: &'static [&'static str],
 }
 
-/// `crates/*` 的显式分层与纯度契约。任何新增在 `crates/` 下的包都必须先在此登记层级。
 const CRATE_RULES: &[CrateRule] = &[
     CrateRule {
         name: "corin-macros",
@@ -85,7 +69,6 @@ const CRATE_RULES: &[CrateRule] = &[
     },
 ];
 
-/// 运行全部架构与供应链守卫，返回所有违规项（空列表表示通过）。
 pub fn check_repo(repo_root: &Path) -> Vec<String> {
     let mut violations = Vec::new();
     let workflows_dir = repo_root.join(".github").join("workflows");
@@ -109,11 +92,12 @@ pub fn check_repo(repo_root: &Path) -> Vec<String> {
     violations.extend(check_consumer_lockfile_sync(repo_root));
     violations.extend(check_markdown_doc_links(repo_root));
     violations.extend(check_workspace_module_boundaries(repo_root));
+    violations.extend(check_unsafe_boundaries(repo_root));
     violations.extend(check_async_worker_complexity_ceiling(repo_root));
+    violations.extend(check_no_code_comments(repo_root));
     violations
 }
 
-/// 守护 `crates/process/src/async_worker.rs` 生产代码（`#[cfg(test)]` 之前）复杂度红线（ADR 0001 §3.5）。
 fn check_async_worker_complexity_ceiling(repo_root: &Path) -> Vec<String> {
     let rel = "crates/process/src/async_worker.rs";
     let path = repo_root.join(rel);
@@ -548,8 +532,6 @@ fn yaml_lookup_str<'a>(map: &'a serde_yaml::Mapping, key: &str) -> YamlScalarLoo
     }
 }
 
-/// 大小写不敏感查找 YAML `env` 映射中的变量（防止 Windows runner 上 `rustup_toolchain` 静默覆盖）。
-/// 若同一 `env` 映射中存在多个仅大小写不同的同名键，fail-closed 返回 `DuplicateCaseKeys`。
 fn yaml_lookup_env_var<'a>(map: &'a serde_yaml::Mapping, var: &str) -> YamlScalarLookup<'a> {
     let Some(env_val) = map.get(YamlValue::String("env".to_string())) else {
         return YamlScalarLookup::Missing;
@@ -570,8 +552,6 @@ fn yaml_lookup_env_var<'a>(map: &'a serde_yaml::Mapping, var: &str) -> YamlScala
     }
 }
 
-/// 判断 workflow 是否由主 CI / 合并队列 / 可复用 CI 门禁触发（不因改名、merge_group 或
-/// reusable workflow 而绕过工具链校验守卫）。
 fn workflow_triggers_on_push_or_pr(root_map: &serde_yaml::Mapping) -> bool {
     let on_val = root_map
         .get(YamlValue::String("on".to_string()))
@@ -600,7 +580,6 @@ fn is_standard_ci_shell(shell: &str) -> bool {
     matches!(shell.trim(), "bash" | "sh" | "pwsh" | "cmd")
 }
 
-/// 防止 workflow/job 通过 `defaults.run.shell: "true {0}"` 静默吞掉规范步骤。
 fn defaults_shell_is_safe(map: &serde_yaml::Mapping) -> bool {
     let Some(defaults) = map.get(YamlValue::String("defaults".to_string())) else {
         return true;
@@ -629,8 +608,6 @@ fn step_shell_is_safe(step_map: &serde_yaml::Mapping) -> bool {
     }
 }
 
-/// 规范单行工具链校验契约：CI job 必须通过 `cargo xtask verify-toolchain <expected_version>`
-/// 在运行期执行真实版本断言，彻底消除对任意 bash 脚本做静态启发式分析的猫鼠游戏。
 fn step_is_canonical_toolchain_verify(
     step_map: &serde_yaml::Mapping,
     expected_version: &str,
@@ -682,13 +659,9 @@ fn job_is_blocking_ci(job_map: &serde_yaml::Mapping) -> bool {
 }
 
 fn step_is_unconditional_and_blocking(step_map: &serde_yaml::Mapping) -> bool {
-    // 任何 `if:` 条件（如 `if: false` / `if: ${{ false }}` / 仅限部分事件或平台）
-    // 都可能跳过版本校验，因此一律不计入阻断 CI 的版本断言（fail closed）。
     if step_map.contains_key(YamlValue::String("if".to_string())) {
         return false;
     }
-    // `continue-on-error` 缺失或显式为布尔 `false` 才可阻断 CI；
-    // `true`、`${{ true }}` 或任何表达式都可能放行失败。
     if let Some(coe) = step_map.get(YamlValue::String("continue-on-error".to_string())) {
         if !yaml_is_explicit_false(coe) {
             return false;
@@ -776,8 +749,6 @@ pub(crate) fn check_toolchain_pin_and_ci_sync(
             continue;
         };
         let root_shell_safe = defaults_shell_is_safe(root_map);
-        // Rustup 优先级：env.RUSTUP_TOOLCHAIN 高于 rust-toolchain.toml 与 rustup default。
-        // 顶层 env 若声明 RUSTUP_TOOLCHAIN，不得偏离 pinned_channel，且禁止非字符串/大小写重复键绕过。
         match yaml_lookup_env_var(root_map, "RUSTUP_TOOLCHAIN") {
             YamlScalarLookup::Missing => {}
             YamlScalarLookup::Str(top_tc) => {
@@ -1016,7 +987,6 @@ fn check_metadata_dag(metadata: &JsonValue, repo_root: &Path, rules: &[CrateRule
         let mut tokio_dep_keys: BTreeSet<String> = BTreeSet::from(["tokio".to_string()]);
         if let Some(deps) = pkg.get("dependencies").and_then(JsonValue::as_array) {
             for dep in deps {
-                // 只约束常规与构建依赖（kind == null 或 "build"）；dev-dependencies 允许测试用 tokio 等。
                 let kind = dep.get("kind").and_then(JsonValue::as_str);
                 if kind == Some("dev") {
                     continue;
@@ -1061,7 +1031,6 @@ fn check_metadata_dag(metadata: &JsonValue, repo_root: &Path, rules: &[CrateRule
             }
         }
 
-        // 检查 Cargo `[features]` 转发（如 `feat = ["tokio/full"]`、`["tokio?/full"]` 或重命名别名转发）。
         if let Some(pkg_features) = pkg.get("features").and_then(JsonValue::as_object) {
             for (feat_name, entries) in pkg_features {
                 let Some(list) = entries.as_array() else {
@@ -1092,7 +1061,6 @@ fn check_metadata_dag(metadata: &JsonValue, repo_root: &Path, rules: &[CrateRule
         }
     }
 
-    // 显式环检测（即使在合成 metadata 夹具里也能报错）。
     let mut visiting = BTreeSet::new();
     let mut visited = BTreeSet::new();
     for node in adj.keys() {
@@ -1254,7 +1222,6 @@ fn extract_docs_md_refs(text: &str) -> Vec<(usize, String)> {
         let mut cursor = 0usize;
         while let Some(pos) = line[cursor..].find("docs/") {
             let start = cursor + pos;
-            // 仅接受词边界后的 `docs/...`，避免命中 URL 路径片段如 `https://example.com/docs/a.md`。
             let prev_ok = start == 0
                 || matches!(
                     line.as_bytes()[start - 1],
@@ -1491,9 +1458,6 @@ fn is_pub_boundary(tail: &[u8]) -> bool {
         || tail.starts_with(b"//")
 }
 
-/// 扫描 Rust 源码中的顶层（花括号深度 0）`use ...;` 语句，跳过注释、字符串与字符字面量。
-///
-/// 返回 `(1-based 起始行号, 规范化后的语句文本)`。
 fn extract_top_level_use_statements(src: &str) -> Vec<(usize, String)> {
     let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
     let bytes = src.as_bytes();
@@ -1505,7 +1469,6 @@ fn extract_top_level_use_statements(src: &str) -> Vec<(usize, String)> {
     let mut collecting: Option<(usize, String)> = None;
     let mut out = Vec::new();
 
-    // 可选行首 shebang（如 `#!/usr/bin/env ...`），区别于内部属性 `#![...]`
     if bytes.starts_with(b"#!") {
         let mut s = 2usize;
         while s < len && matches!(bytes[s], b' ' | b'\t') {
@@ -1527,48 +1490,41 @@ fn extract_top_level_use_statements(src: &str) -> Vec<(usize, String)> {
     while i < len {
         let b = bytes[i];
 
-        // 行注释
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
             i = skip_line_comment(bytes, i);
             push_char(&mut collecting, ' ');
             continue;
         }
 
-        // 块注释（支持嵌套）
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
             i = skip_block_comment(bytes, i, &mut line);
             push_char(&mut collecting, ' ');
             continue;
         }
 
-        // 原始字符串 r"..." / r#"..."# / br"..." / br#"..."#
         if let Some(next_i) = try_skip_raw_string(bytes, i, &mut line) {
             i = next_i;
             stmt_start = false;
             continue;
         }
 
-        // 普通字符串 "..." 或 b"..."
         if b == b'"' || (b == b'b' && i + 1 < len && bytes[i + 1] == b'"') {
             i = skip_quoted_string(bytes, i, &mut line);
             stmt_start = false;
             continue;
         }
 
-        // 字符字面量（区分于 `'a` 生命周期：只消费 `'\\...'` 或 `'X'`）
         if b == b'\'' {
             if let Some(next_i) = try_skip_char_literal(src, bytes, i) {
                 i = next_i;
                 stmt_start = false;
                 continue;
             }
-            // 否则是生命周期如 `'a`
             i += 1;
             stmt_start = false;
             continue;
         }
 
-        // 顶层属性 `#[...]` / `#![...]` 不破坏语句起始判断
         if depth == 0 && stmt_start && collecting.is_none() && b == b'#' {
             let mut attr_start = i + 1;
             if attr_start < len && bytes[attr_start] == b'!' {
@@ -1616,7 +1572,6 @@ fn extract_top_level_use_statements(src: &str) -> Vec<(usize, String)> {
             }
         }
 
-        // 在顶层语句起点识别 `use`（或 `pub ... use`）
         if depth == 0 && stmt_start && collecting.is_none() {
             if b.is_ascii_whitespace() {
                 if b == b'\n' {
@@ -1633,7 +1588,6 @@ fn extract_top_level_use_statements(src: &str) -> Vec<(usize, String)> {
                 continue;
             }
             if rest.starts_with(b"pub") && is_pub_boundary(&rest[3..]) {
-                // 跳过 `pub` / `pub(...)` 后检查是否紧跟 `use`
                 let mut l = line;
                 let mut j = skip_ws_and_comments(bytes, i + 3, &mut l);
                 if j < len && bytes[j] == b'(' {
@@ -1710,13 +1664,6 @@ fn extract_top_level_use_statements(src: &str) -> Vec<(usize, String)> {
     out
 }
 
-/// 模块边界规则（工作区级）：非测试模块禁止顶层通配符导入（fail-closed）。
-///
-/// 扫描 `crates/*/src/` 下所有非测试 `.rs` 文件（专用 `tests.rs` / `*_tests.rs` 除外），
-/// 禁止任何在花括号深度 0 出现的 `use ...::*;`（含 `use super::*;`、`use crate::*;`、
-/// `use file_io::*;`、`use ffi_exports::*;`、`pub(crate) use ...::*;` 等）。
-/// 内联 `#[cfg(test)] mod tests { use super::*; }` 与内联平台子模块（如 `mod imp`）处于
-/// 花括号深度 >= 1，自然放行。
 fn check_workspace_module_boundaries(repo_root: &Path) -> Vec<String> {
     let crates_dir = repo_root.join("crates");
     let entries = match std::fs::read_dir(&crates_dir) {
@@ -1800,6 +1747,664 @@ fn check_workspace_module_boundaries(repo_root: &Path) -> Vec<String> {
     violations
 }
 
+fn is_rust_ident_continue(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn try_skip_rust_raw_string(bytes: &[u8], i: usize, line: &mut usize) -> Option<usize> {
+    if i > 0 && is_rust_ident_continue(bytes[i - 1]) {
+        return None;
+    }
+    let len = bytes.len();
+    let b = bytes[i];
+    let mut j = if b == b'r' {
+        i + 1
+    } else if matches!(b, b'b' | b'c') && i + 1 < len && bytes[i + 1] == b'r' {
+        i + 2
+    } else {
+        return None;
+    };
+    let mut hashes = 0usize;
+    while j < len && bytes[j] == b'#' {
+        hashes += 1;
+        j += 1;
+    }
+    if j >= len || bytes[j] != b'"' {
+        return None;
+    }
+    j += 1;
+    while j < len {
+        if bytes[j] == b'\n' {
+            *line += 1;
+        }
+        if bytes[j] == b'"' {
+            let mut k = 0usize;
+            while k < hashes && j + 1 + k < len && bytes[j + 1 + k] == b'#' {
+                k += 1;
+            }
+            if k == hashes {
+                return Some(j + 1 + hashes);
+            }
+        }
+        j += 1;
+    }
+    Some(j)
+}
+
+fn try_skip_rust_quoted_string(bytes: &[u8], i: usize, line: &mut usize) -> Option<usize> {
+    let len = bytes.len();
+    let mut idx = if bytes[i] == b'"' {
+        i + 1
+    } else if matches!(bytes[i], b'b' | b'c')
+        && (i == 0 || !is_rust_ident_continue(bytes[i - 1]))
+        && i + 1 < len
+        && bytes[i + 1] == b'"'
+    {
+        i + 2
+    } else {
+        return None;
+    };
+    while idx < len {
+        if bytes[idx] == b'\\' {
+            if idx + 1 < len && bytes[idx + 1] == b'\n' {
+                *line += 1;
+            }
+            idx += 2;
+            continue;
+        }
+        if bytes[idx] == b'\n' {
+            *line += 1;
+        }
+        if bytes[idx] == b'"' {
+            return Some(idx + 1);
+        }
+        idx += 1;
+    }
+    Some(idx)
+}
+
+pub(crate) fn find_rust_comments(src: &str) -> Vec<(usize, &'static str)> {
+    let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut out = Vec::new();
+
+    if bytes.starts_with(b"#!") {
+        let mut s = 2usize;
+        while s < len && matches!(bytes[s], b' ' | b'\t') {
+            s += 1;
+        }
+        if s < len && bytes[s] != b'[' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+        }
+    }
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            let kind = if i + 2 < len && matches!(bytes[i + 2], b'/' | b'!') {
+                "文档注释"
+            } else {
+                "行注释"
+            };
+            out.push((line, kind));
+            i = skip_line_comment(bytes, i);
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            let kind = if i + 2 < len && matches!(bytes[i + 2], b'*' | b'!') {
+                "块文档注释"
+            } else {
+                "块注释"
+            };
+            out.push((line, kind));
+            i = skip_block_comment(bytes, i, &mut line);
+            continue;
+        }
+        if let Some(next_i) = try_skip_rust_raw_string(bytes, i, &mut line) {
+            i = next_i;
+            continue;
+        }
+        if let Some(next_i) = try_skip_rust_quoted_string(bytes, i, &mut line) {
+            i = next_i;
+            continue;
+        }
+        if b == b'b'
+            && (i == 0 || !is_rust_ident_continue(bytes[i - 1]))
+            && i + 1 < len
+            && bytes[i + 1] == b'\''
+        {
+            if let Some(next_i) = try_skip_char_literal(src, bytes, i + 1) {
+                i = next_i;
+                continue;
+            }
+        }
+        if b == b'\'' {
+            if let Some(next_i) = try_skip_char_literal(src, bytes, i) {
+                i = next_i;
+                continue;
+            }
+        }
+        if b == b'\n' {
+            line += 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn try_python_string_start(bytes: &[u8], i: usize) -> Option<(usize, u8, bool)> {
+    let len = bytes.len();
+    let quote_pos = if matches!(bytes[i], b'\'' | b'"') {
+        i
+    } else if (i == 0 || !is_rust_ident_continue(bytes[i - 1]))
+        && matches!(bytes[i].to_ascii_lowercase(), b'r' | b'u' | b'b' | b'f')
+    {
+        if i + 1 < len && matches!(bytes[i + 1], b'\'' | b'"') {
+            i + 1
+        } else if i + 2 < len
+            && matches!(bytes[i + 1].to_ascii_lowercase(), b'r' | b'b' | b'f')
+            && bytes[i].to_ascii_lowercase() != bytes[i + 1].to_ascii_lowercase()
+            && matches!(bytes[i + 2], b'\'' | b'"')
+        {
+            i + 2
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    let q = bytes[quote_pos];
+    let triple = quote_pos + 2 < len && bytes[quote_pos + 1] == q && bytes[quote_pos + 2] == q;
+    let body_start = quote_pos + if triple { 3 } else { 1 };
+    Some((body_start, q, triple))
+}
+
+pub(crate) fn find_python_comments(src: &str) -> Vec<(usize, &'static str)> {
+    let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut at_line_start = true;
+    let mut out = Vec::new();
+
+    if bytes.starts_with(b"#!") {
+        while i < len && bytes[i] != b'\n' {
+            i += 1;
+        }
+    }
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'#' {
+            out.push((line, "Python 行注释"));
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if let Some((mut j, q, triple)) = try_python_string_start(bytes, i) {
+            let start_line = line;
+            let was_line_start = at_line_start;
+            while j < len {
+                if bytes[j] == b'\\' {
+                    if j + 1 < len && bytes[j + 1] == b'\n' {
+                        line += 1;
+                    }
+                    j += 2;
+                    continue;
+                }
+                if triple {
+                    if j + 2 < len && bytes[j] == q && bytes[j + 1] == q && bytes[j + 2] == q {
+                        j += 3;
+                        break;
+                    }
+                } else if bytes[j] == q {
+                    j += 1;
+                    break;
+                }
+                if bytes[j] == b'\n' {
+                    line += 1;
+                }
+                j += 1;
+            }
+            if was_line_start && triple {
+                let mut tail = j;
+                while tail < len && matches!(bytes[tail], b' ' | b'\t' | b'\r' | b';') {
+                    tail += 1;
+                }
+                if tail >= len || bytes[tail] == b'\n' {
+                    out.push((start_line, "Python 文档字符串注释"));
+                }
+            }
+            at_line_start = false;
+            i = j;
+            continue;
+        }
+        if b == b'\n' {
+            line += 1;
+            at_line_start = true;
+        } else if !matches!(b, b' ' | b'\t' | b'\r') {
+            at_line_start = false;
+        }
+        i += 1;
+    }
+    out
+}
+
+pub(crate) fn find_cmd_comments(src: &str) -> Vec<(usize, &'static str)> {
+    let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
+    let mut out = Vec::new();
+    for (idx, raw_line) in src.lines().enumerate() {
+        let trimmed = raw_line.trim_start();
+        if trimmed.starts_with("::") {
+            out.push((idx + 1, "批处理注释 (::)"));
+        } else if trimmed.len() >= 3
+            && trimmed[..3].eq_ignore_ascii_case("rem")
+            && (trimmed.len() == 3 || trimmed.as_bytes()[3].is_ascii_whitespace())
+        {
+            out.push((idx + 1, "批处理注释 (rem)"));
+        }
+    }
+    out
+}
+
+pub(crate) fn find_toml_comments(src: &str) -> Vec<(usize, &'static str)> {
+    let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut out = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'#' {
+            out.push((line, "TOML 注释"));
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' {
+            let triple = i + 2 < len && bytes[i + 1] == b'"' && bytes[i + 2] == b'"';
+            i += if triple { 3 } else { 1 };
+            while i < len {
+                if bytes[i] == b'\\' {
+                    if i + 1 < len && bytes[i + 1] == b'\n' {
+                        line += 1;
+                    }
+                    i += 2;
+                    continue;
+                }
+                if triple {
+                    if i + 2 < len
+                        && bytes[i] == b'"'
+                        && bytes[i + 1] == b'"'
+                        && bytes[i + 2] == b'"'
+                    {
+                        i += 3;
+                        break;
+                    }
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                if bytes[i] == b'\n' {
+                    line += 1;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'\'' {
+            let triple = i + 2 < len && bytes[i + 1] == b'\'' && bytes[i + 2] == b'\'';
+            i += if triple { 3 } else { 1 };
+            while i < len {
+                if triple {
+                    if i + 2 < len
+                        && bytes[i] == b'\''
+                        && bytes[i + 1] == b'\''
+                        && bytes[i + 2] == b'\''
+                    {
+                        i += 3;
+                        break;
+                    }
+                } else if bytes[i] == b'\'' {
+                    i += 1;
+                    break;
+                }
+                if bytes[i] == b'\n' {
+                    line += 1;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'\n' {
+            line += 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+#[derive(Clone, Copy)]
+enum CodeFileKind {
+    Rust,
+    Python,
+    Cmd,
+    Toml,
+}
+
+fn classify_code_file(path: &Path) -> Option<CodeFileKind> {
+    let name = path.file_name()?.to_str()?;
+    if name.ends_with(".rs") || name.ends_with(".rs.in") {
+        Some(CodeFileKind::Rust)
+    } else if name.ends_with(".py") {
+        Some(CodeFileKind::Python)
+    } else if name.ends_with(".cmd") || name.ends_with(".bat") {
+        Some(CodeFileKind::Cmd)
+    } else if name.ends_with(".toml") || name.ends_with(".toml.in") {
+        Some(CodeFileKind::Toml)
+    } else {
+        None
+    }
+}
+
+fn collect_code_files(root: &Path) -> (Vec<(PathBuf, CodeFileKind)>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut errors = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) => {
+                errors.push(format!(
+                    "读取目录 `{}` 失败（fail closed）: {err}",
+                    dir.display()
+                ));
+                continue;
+            }
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) => {
+                    errors.push(format!(
+                        "读取 `{}` 目录项失败（fail closed）: {err}",
+                        dir.display()
+                    ));
+                    continue;
+                }
+            };
+            let path = entry.path();
+            let file_type = match entry.file_type() {
+                Ok(ft) => ft,
+                Err(err) => {
+                    errors.push(format!(
+                        "读取 `{}` 文件类型失败（fail closed）: {err}",
+                        path.display()
+                    ));
+                    continue;
+                }
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if matches!(
+                    name,
+                    ".git" | "target" | ".cargo-home" | ".idea" | "node_modules"
+                ) {
+                    continue;
+                }
+                stack.push(path);
+            } else if file_type.is_file() {
+                if let Some(kind) = classify_code_file(&path) {
+                    out.push((path, kind));
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    (out, errors)
+}
+
+pub(crate) fn find_rust_unsafe_keyword_lines(src: &str) -> Vec<usize> {
+    let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut out = Vec::new();
+
+    if bytes.starts_with(b"#!") {
+        let mut s = 2usize;
+        while s < len && matches!(bytes[s], b' ' | b'\t') {
+            s += 1;
+        }
+        if s < len && bytes[s] != b'[' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+        }
+    }
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i = skip_line_comment(bytes, i);
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i = skip_block_comment(bytes, i, &mut line);
+            continue;
+        }
+        if let Some(next_i) = try_skip_rust_raw_string(bytes, i, &mut line) {
+            i = next_i;
+            continue;
+        }
+        if let Some(next_i) = try_skip_rust_quoted_string(bytes, i, &mut line) {
+            i = next_i;
+            continue;
+        }
+        if b == b'b'
+            && (i == 0 || !is_rust_ident_continue(bytes[i - 1]))
+            && i + 1 < len
+            && bytes[i + 1] == b'\''
+        {
+            if let Some(next_i) = try_skip_char_literal(src, bytes, i + 1) {
+                i = next_i;
+                continue;
+            }
+        }
+        if b == b'\'' {
+            if let Some(next_i) = try_skip_char_literal(src, bytes, i) {
+                i = next_i;
+                continue;
+            }
+        }
+        if b == b'u'
+            && (i == 0 || (!is_rust_ident_continue(bytes[i - 1]) && bytes[i - 1] != b'#'))
+            && bytes[i..].starts_with(b"unsafe")
+            && (i + 6 >= len || !is_rust_ident_continue(bytes[i + 6]))
+        {
+            out.push(line);
+            i += 6;
+            continue;
+        }
+        if b == b'\n' {
+            line += 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+pub(crate) fn check_unsafe_boundaries_with_allowlist(
+    repo_root: &Path,
+    allowed_files: &BTreeSet<String>,
+) -> Vec<String> {
+    let crates_dir = repo_root.join("crates");
+    let entries = match std::fs::read_dir(&crates_dir) {
+        Ok(entries) => entries,
+        Err(err) => {
+            return vec![format!(
+                "未在 `{}` 中发现 `crates/` 目录（fail closed）: {err}",
+                repo_root.display()
+            )];
+        }
+    };
+
+    let mut violations = Vec::new();
+    let mut crate_dirs = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(e) if e.path().join("src").is_dir() => crate_dirs.push(e.path()),
+            Ok(_) => {}
+            Err(err) => violations.push(format!(
+                "读取 `{}` 目录项失败（fail closed）: {err}",
+                crates_dir.display()
+            )),
+        }
+    }
+    crate_dirs.sort();
+    if crate_dirs.is_empty() {
+        violations.push(format!(
+            "未在 `{}` 下发现任何 `<crate>/src` 目录（fail closed）",
+            crates_dir.display()
+        ));
+        return violations;
+    }
+
+    let mut seen_allowed = BTreeSet::new();
+    for crate_dir in crate_dirs {
+        let crate_dir_name = crate_dir.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let src_dir = crate_dir.join("src");
+        let (files, dir_errors) = collect_rs_files(&src_dir);
+        violations.extend(dir_errors);
+        if files.is_empty() {
+            violations.push(format!(
+                "未在 `crates/{crate_dir_name}/src` 中发现任何 `.rs` 源文件（fail closed）"
+            ));
+            continue;
+        }
+
+        let crate_has_allowlisted = files.iter().any(|p| {
+            let rel = p
+                .strip_prefix(repo_root)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            allowed_files.contains(&rel)
+        });
+        if !crate_has_allowlisted {
+            let lib_rs = src_dir.join("lib.rs");
+            match std::fs::read_to_string(&lib_rs) {
+                Ok(text) => {
+                    let has_forbid = text
+                        .lines()
+                        .any(|line| line.trim() == "#![forbid(unsafe_code)]");
+                    if !has_forbid {
+                        violations.push(format!(
+                            "crates/{crate_dir_name}/src/lib.rs: 零 unsafe crate 必须在 crate 根显式声明 `#![forbid(unsafe_code)]`"
+                        ));
+                    }
+                }
+                Err(err) => violations.push(format!(
+                    "crates/{crate_dir_name}/src/lib.rs: 无法读取 crate 根以校验 `#![forbid(unsafe_code)]`（fail closed）: {err}"
+                )),
+            }
+        }
+
+        for path in files {
+            let rel = path
+                .strip_prefix(repo_root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let src = match std::fs::read_to_string(&path) {
+                Ok(src) => src,
+                Err(err) => {
+                    violations.push(format!("{rel}: 无法读取源码文件（fail closed）: {err}"));
+                    continue;
+                }
+            };
+            let unsafe_lines = find_rust_unsafe_keyword_lines(&src);
+            if !unsafe_lines.is_empty() {
+                if allowed_files.contains(&rel) {
+                    seen_allowed.insert(rel);
+                } else {
+                    for line_no in unsafe_lines {
+                        violations.push(format!(
+                            "{rel}:{line_no}: 未入白名单的 crate 生产源码禁止使用 `unsafe`"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    for stale in allowed_files.difference(&seen_allowed) {
+        violations.push(format!(
+            "unsafe 白名单项已过期（文件缺失或不再包含 unsafe）: {stale}"
+        ));
+    }
+    violations
+}
+
+fn check_unsafe_boundaries(repo_root: &Path) -> Vec<String> {
+    let allowed: BTreeSet<String> = UNSAFE_ALLOWED_CRATE_SRC_FILES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    check_unsafe_boundaries_with_allowlist(repo_root, &allowed)
+}
+
+pub(crate) fn check_no_code_comments(repo_root: &Path) -> Vec<String> {
+    let (files, mut violations) = collect_code_files(repo_root);
+    if files.is_empty() {
+        violations.push(format!(
+            "未在 `{}` 下发现任何代码文件，无法执行无注释硬门禁（fail closed）",
+            repo_root.display()
+        ));
+        return violations;
+    }
+    for (path, kind) in files {
+        let rel = path
+            .strip_prefix(repo_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let src = match std::fs::read_to_string(&path) {
+            Ok(src) => src,
+            Err(err) => {
+                violations.push(format!("{rel}: 无法读取源码文件（fail closed）: {err}"));
+                continue;
+            }
+        };
+        let found = match kind {
+            CodeFileKind::Rust => find_rust_comments(&src),
+            CodeFileKind::Python => find_python_comments(&src),
+            CodeFileKind::Cmd => find_cmd_comments(&src),
+            CodeFileKind::Toml => find_toml_comments(&src),
+        };
+        for (line_no, comment_kind) in found {
+            violations.push(format!(
+                "{rel}:{line_no}: 代码硬门禁禁止代码注释（发现{comment_kind}）"
+            ));
+        }
+    }
+    violations
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1878,7 +2483,6 @@ mod tests {
                 &format!("      - uses: {PINNED} # pin me later"),
                 Some("缺少规范的尾注"),
             ),
-            // Flow style 是合法 YAML，行扫描看不到，必须 fail-closed 报错。
             (&format!("      - {{uses: {PINNED}}}"), Some("fail closed")),
             (&format!("      - uses: {PINNED} # v4.4.0"), None),
             (&format!("      - uses: \"{PINNED}\" # v4.4.0"), None),
@@ -1973,7 +2577,6 @@ mod tests {
             );
         }
 
-        // 活性校验：过期白名单必须变红。
         let stale = TempDir::new("perm-stale");
         std::fs::write(
             stale.path.join("probe.yml"),
@@ -2041,7 +2644,6 @@ mod tests {
             "{problems:?}"
         );
 
-        // 顶层 env.RUSTUP_TOOLCHAIN: stable 与缺少 rustc --version 校验必须判红。
         let tmp3 = TempDir::new("tc-top-env-override");
         let wf_dir3 = tmp3.path.join(".github").join("workflows");
         std::fs::create_dir_all(&wf_dir3).unwrap();
@@ -2276,7 +2878,6 @@ version = "0.4.0"
                 .clone()
         };
 
-        // 1. Only exact single-line canonical `cargo xtask verify-toolchain <ver>` passes.
         assert!(step_is_canonical_toolchain_verify(
             &make_step("run: cargo xtask verify-toolchain 1.98.1\n"),
             "1.98.1"
@@ -2292,8 +2893,6 @@ version = "0.4.0"
             "1.98.1"
         ));
 
-        // 2. Arbitrary bash scripts, pipelines, shell bypasses, custom shells, wrong versions,
-        //    and conditional/non-blocking steps are ALL structurally rejected.
         for bad_step_yaml in [
             "run: \"rustc --version | grep -q '^rustc 1\\\\.98\\\\.1 '\"\n",
             "run: cargo xtask verify-toolchain 1.98.1 || true\n",
@@ -2312,8 +2911,6 @@ version = "0.4.0"
             );
         }
 
-        // 3. End-to-end workflow checks: non-blocking job/step, custom defaults.run.shell,
-        //    case-insensitive `rustup_toolchain`, and renamed/merge_group/workflow_call triggers.
         for (label, job_extra, step_extra, wf_extra) in [
             ("step-if-false", "", "        if: false\n", ""),
             ("step-if-expr-false", "", "        if: ${{ false }}\n", ""),
@@ -2366,7 +2963,6 @@ version = "0.4.0"
             );
         }
 
-        // 4. Explicit `continue-on-error: false` with canonical verify-toolchain passes.
         let tmp_ok = TempDir::new("step-coe-false");
         let wf_ok = tmp_ok.path.join(".github").join("workflows");
         std::fs::create_dir_all(&wf_ok).unwrap();
@@ -2386,8 +2982,6 @@ version = "0.4.0"
             "显式 continue-on-error: false 的规范步骤应放行：{ok_problems:?}"
         );
 
-        // 5. Renamed CI workflows (push/pull_request/merge_group/workflow_call) enforce the contract;
-        //    manual workflow_dispatch does not.
         for (wf_name, trigger) in [
             ("rust-ci.yml", "on: [push, pull_request]"),
             ("merge-group.yml", "on: merge_group"),
@@ -2415,7 +3009,6 @@ version = "0.4.0"
             );
         }
 
-        // 6. Case-insensitive `rustup_toolchain` and duplicate-SHA different-comment jobs are caught.
         let tmp_ci = TempDir::new("case-and-dup-sha");
         let wf_ci = tmp_ci.path.join(".github").join("workflows");
         std::fs::create_dir_all(&wf_ci).unwrap();
@@ -2451,8 +3044,6 @@ version = "0.4.0"
 
     #[test]
     fn r4_p1_toolchain_guard_fails_closed_on_non_string_yaml_scalars() {
-        // Non-string YAML scalars (e.g. float `1.90`, bool `true`, `null`) must NEVER be
-        // silently ignored by `.as_str()` when checking RUSTUP_TOOLCHAIN or `with.toolchain`.
         let cases = [
             (
                 "top-env-float",
@@ -2504,7 +3095,6 @@ version = "0.4.0"
 
     #[test]
     fn workspace_module_boundary_guard_rejects_globs_and_allows_valid_patterns() {
-        // 1. 缺失/空目录必须 fail-closed
         let empty = TempDir::new("ws-boundary-empty");
         let empty_problems = check_workspace_module_boundaries(&empty.path);
         assert!(
@@ -2520,7 +3110,6 @@ version = "0.4.0"
             "空 <crate>/src 必须 fail-closed：{empty_src_problems:?}"
         );
 
-        // 2. 负例：工作区任意 crate 非测试模块的顶层通配符导入都必须被拦截
         let bad_cases = [
             (
                 "root-glob",
@@ -2590,7 +3179,6 @@ version = "0.4.0"
             );
         }
 
-        // 3. 正例：跨 crate 显式导入、内联 mod tests / mod imp / mod windows、专用 *_tests.rs、注释与字符串字面量均放行
         let good = TempDir::new("ws-boundary-good");
         let host_src = good.path.join("crates/host/src");
         let abi_src = good.path.join("crates/abi/src");
@@ -2639,7 +3227,6 @@ version = "0.4.0"
 
     #[test]
     fn async_worker_complexity_ceiling_guard_blocks_in_process_bloat() {
-        // 1. 缺失文件 fail-closed。
         let missing = TempDir::new("aw-ceiling-missing");
         let missing_errs = check_async_worker_complexity_ceiling(&missing.path);
         assert!(
@@ -2647,7 +3234,6 @@ version = "0.4.0"
             "缺失 async_worker.rs 必须 fail-closed：{missing_errs:?}"
         );
 
-        // 2. 生产代码超出红线必须变红（测试代码行数不计入生产上限）。
         let bloated = TempDir::new("aw-ceiling-bloated");
         let target = bloated.path.join("crates/process/src/async_worker.rs");
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
@@ -2665,7 +3251,6 @@ version = "0.4.0"
             "超限必须触发复杂度红线违规：{bloated_errs:?}"
         );
 
-        // 3. 生产代码在上限内且测试模块很长时必须放行。
         let ok = TempDir::new("aw-ceiling-ok");
         let ok_target = ok.path.join("crates/process/src/async_worker.rs");
         std::fs::create_dir_all(ok_target.parent().unwrap()).unwrap();
@@ -2680,5 +3265,168 @@ version = "0.4.0"
             ok_errs.is_empty(),
             "测试模块增长不应触发生产代码红线：{ok_errs:?}"
         );
+    }
+
+    #[test]
+    fn no_code_comments_guard_rejects_comments_and_ignores_string_literals() {
+        let rust_clean = r##"#!/usr/bin/env rust-script
+pub fn ok<'a>(s: &'a str) -> &'a str {
+    let a = "// not a comment";
+    let b = "/* not a block comment */";
+    let c = b"// byte string";
+    let d = c"/* c string */";
+    let e = r#"// raw string /* nested */"#;
+    let f = br#"/* raw byte */"#;
+    let g = cr#"// raw c"#;
+    let ch = '/';
+    let bch = b'/';
+    let _ = (a, b, c, d, e, f, g, ch, bch);
+    s
+}
+"##;
+        assert!(
+            find_rust_comments(rust_clean).is_empty(),
+            "字符串/字符字面量与首行 shebang 不应误报：{:?}",
+            find_rust_comments(rust_clean)
+        );
+
+        let rust_dirty = "/// doc\n//! inner\nfn a() {}\n// line\n/* block /* nested */ */\n";
+        let found = find_rust_comments(rust_dirty);
+        assert_eq!(
+            found,
+            vec![
+                (1, "文档注释"),
+                (2, "文档注释"),
+                (4, "行注释"),
+                (5, "块注释"),
+            ]
+        );
+
+        let py_clean = "#!/usr/bin/env python3\nmsg = '# not a comment'\n";
+        assert!(find_python_comments(py_clean).is_empty());
+
+        let py_dirty = "#!/usr/bin/env python3\n\"\"\"module doc\"\"\"\nx = 1  # trailing\n";
+        assert_eq!(
+            find_python_comments(py_dirty),
+            vec![(2, "Python 文档字符串注释"), (3, "Python 行注释")]
+        );
+
+        let cmd_clean = "@echo off\nset \"X=rem\"\nremove_something\n";
+        assert!(find_cmd_comments(cmd_clean).is_empty());
+
+        let cmd_dirty = "@echo off\nrem note\n  REM loud\n:: label comment\n";
+        assert_eq!(
+            find_cmd_comments(cmd_dirty),
+            vec![
+                (2, "批处理注释 (rem)"),
+                (3, "批处理注释 (rem)"),
+                (4, "批处理注释 (::)"),
+            ]
+        );
+
+        let toml_clean = "[pkg]\nname = \"a#b\"\nlit = '#not'\n";
+        assert!(find_toml_comments(toml_clean).is_empty());
+
+        let toml_dirty = "# header\nname = \"ok\" # trailing\n";
+        assert_eq!(
+            find_toml_comments(toml_dirty),
+            vec![(1, "TOML 注释"), (2, "TOML 注释")]
+        );
+
+        let empty = TempDir::new("no-comments-empty");
+        let empty_errs = check_no_code_comments(&empty.path);
+        assert!(
+            empty_errs.iter().any(|e| e.contains("fail closed")),
+            "空目录必须 fail-closed：{empty_errs:?}"
+        );
+
+        let mixed = TempDir::new("no-comments-mixed");
+        std::fs::create_dir_all(mixed.path.join("src")).unwrap();
+        std::fs::create_dir_all(mixed.path.join("target")).unwrap();
+        std::fs::write(mixed.path.join("src/lib.rs"), "pub fn f() {} // bad\n").unwrap();
+        std::fs::write(mixed.path.join("src/tpl.rs.in"), "/* bad */\n").unwrap();
+        std::fs::write(mixed.path.join("src/worker.py"), "# bad\n").unwrap();
+        std::fs::write(mixed.path.join("run.cmd"), "rem bad\n").unwrap();
+        std::fs::write(mixed.path.join("Cargo.toml"), "# bad\n").unwrap();
+        std::fs::write(mixed.path.join("target/gen.rs"), "// ignored target\n").unwrap();
+
+        let errs = check_no_code_comments(&mixed.path);
+        assert_eq!(errs.len(), 5, "应精准检出 5 类源码/清单注释：{errs:?}");
+        assert!(errs.iter().any(|e| e.contains("src/lib.rs:1:")));
+        assert!(errs.iter().any(|e| e.contains("src/tpl.rs.in:1:")));
+        assert!(errs.iter().any(|e| e.contains("src/worker.py:1:")));
+        assert!(errs.iter().any(|e| e.contains("run.cmd:1:")));
+        assert!(errs.iter().any(|e| e.contains("Cargo.toml:1:")));
+    }
+
+    #[test]
+    fn unsafe_boundary_guard_enforces_forbid_allowlist_and_liveness() {
+        let clean = r##"
+#![forbid(unsafe_code)]
+pub fn demo() {
+    let a = "unsafe { 1 }";
+    let b = r#"unsafe fn x() {}"#;
+    let is_unsafe = true;
+    let _ = (a, b, is_unsafe);
+}
+"##;
+        assert!(find_rust_unsafe_keyword_lines(clean).is_empty());
+        assert_eq!(
+            find_rust_unsafe_keyword_lines(
+                "fn a() {\n    unsafe { }\n}\nunsafe impl Send for X {}\n"
+            ),
+            vec![2, 4]
+        );
+
+        let dir = TempDir::new("unsafe-boundary");
+        std::fs::create_dir_all(dir.path.join("crates/core/src")).unwrap();
+        std::fs::create_dir_all(dir.path.join("crates/process/src")).unwrap();
+        std::fs::write(dir.path.join("crates/core/src/lib.rs"), "pub fn ok() {}\n").unwrap();
+        std::fs::write(
+            dir.path.join("crates/process/src/lib.rs"),
+            "pub fn bad() { unsafe {} }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path.join("crates/process/src/os_job.rs"),
+            "pub fn clean_now() {}\n",
+        )
+        .unwrap();
+
+        let allowed = BTreeSet::from(["crates/process/src/os_job.rs".to_string()]);
+        let errs = check_unsafe_boundaries_with_allowlist(&dir.path, &allowed);
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("crates/core/src/lib.rs") && e.contains("forbid(unsafe_code)")),
+            "缺少 forbid(unsafe_code) 必须报错：{errs:?}"
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("crates/process/src/lib.rs:1:") && e.contains("unsafe")),
+            "未入白名单文件的 unsafe 必须报错：{errs:?}"
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("已过期") && e.contains("crates/process/src/os_job.rs")),
+            "过期 unsafe 白名单必须报错（liveness pinning）：{errs:?}"
+        );
+
+        std::fs::write(
+            dir.path.join("crates/core/src/lib.rs"),
+            "#![forbid(unsafe_code)]\npub fn ok() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path.join("crates/process/src/lib.rs"),
+            "pub fn ok() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path.join("crates/process/src/os_job.rs"),
+            "pub fn ffi() { unsafe {} }\n",
+        )
+        .unwrap();
+        let ok_errs = check_unsafe_boundaries_with_allowlist(&dir.path, &allowed);
+        assert!(ok_errs.is_empty(), "合规布局不应产生违规：{ok_errs:?}");
     }
 }

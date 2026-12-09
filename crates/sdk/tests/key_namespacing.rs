@@ -1,11 +1,3 @@
-//! M6 红测试：**键的命名空间** `key = <name>@<major>`（§6.6 路线 1）。
-//!
-//! 为什么需要它（G8 的邻域、§6.6）：`tools` 这种短名在真实生态里一定会被多个
-//! 不相干的组件抢用。把 major 版本并进键以后：
-//! - 同名不同 major 的服务可以**共存**，各自只被声明了对应键的消费者看见；
-//! - 同 key 二次注册仍然被内核不变量拒绝（一个键一个实现域内唯一）；
-//! - **版本不匹配**不表现为"读到了旧实现"，而是"停在 Pending"（风险清单第 6 条）。
-
 use std::sync::{Arc, Mutex};
 
 use corin::core::{App, Config, Ctx, FiberState, Inject};
@@ -49,7 +41,6 @@ async fn key_namespacing_prevents_collision_between_two_tools_at_v1() {
     assert_eq!(ToolsV2Service::KEY, "tools@2");
 
     let app = App::new();
-    // 两个提供者各注册一个 major：键不同 ⇒ 都能装上（这正是命名空间要买的东西）。
     let v1 = corin::core::plugin_fn("tools-v1", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ToolsV1Service::provide(&ctx, Arc::new(ToolsV1Impl))?;
@@ -67,7 +58,6 @@ async fn key_namespacing_prevents_collision_between_two_tools_at_v1() {
     assert_eq!(v1_fiber.state(), FiberState::Active);
     assert_eq!(v2_fiber.state(), FiberState::Active);
 
-    // 消费者声明 `tools@2`：拿到的必须是 v2 的实现；`tools@1` 它没声明 ⇒ 看不见。
     let consumer = corin::core::plugin_fn(
         "tools-consumer",
         Inject::of(&["tools@2"]),
@@ -95,7 +85,6 @@ async fn key_namespacing_prevents_collision_between_two_tools_at_v1() {
         "没声明的键读不到：{seen:?}"
     );
 
-    // 版本不匹配 = 停在 Pending（不是静默拿到别的版本）。
     let pending = corin::core::plugin_fn(
         "tools-pending",
         Inject::of(&["tools@3"]),
@@ -113,7 +102,6 @@ async fn key_namespacing_prevents_collision_between_two_tools_at_v1() {
         "声明了一个没人提供的键 ⇒ 停在 Pending"
     );
 
-    // 同 key 二次注册：内核不变量（一个键一个实现域内唯一）照旧成立。
     let duplicate =
         corin::core::plugin_fn("tools-duplicate", Inject::default(), |ctx: Ctx, _cfg| {
             Box::pin(async move {

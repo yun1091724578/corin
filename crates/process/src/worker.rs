@@ -1,12 +1,3 @@
-//! Zero-Tokio, std-only NDJSON stdio worker runtime speaking `corin-process/1`.
-//!
-//! Compile with `default-features = false` in T3 worker binaries so they never
-//! link `corin-core`, `tokio`, or host runtime dependencies.
-//!
-//! Execution model: `run_stdio_worker` / `run_stdio_worker_io` executes frames sequentially on the
-//! calling thread. Handlers whose work can exceed `heartbeat_timeout` should offload work to a
-//! worker pool or raise `WorkerSpec::heartbeat_timeout` so `Ping` frames are not starved.
-
 use crate::wire::{
     read_bounded_line, BoundedLine, HostToWorker, WireCallerIdentity, WireErrorCodes,
     WireErrorPayload, WorkerToHost, DEFAULT_MAX_FRAME_BYTES, DEFAULT_WIRE_PROTOCOL_VERSION,
@@ -17,7 +8,6 @@ use std::io::{self, BufRead, Write};
 
 const MAX_DEFERRED_FRAMES: usize = 256;
 
-/// Incoming RPC request decoded from a `HostToWorker::Req` frame.
 #[derive(Debug, Clone)]
 pub struct WorkerRequest {
     pub id: u64,
@@ -30,7 +20,6 @@ pub struct WorkerRequest {
     pub parent_call_id: Option<u64>,
 }
 
-/// Pure synchronous handler trait implemented by T3 out-of-process worker binaries.
 pub trait StdioWorkerHandler {
     fn capabilities(&self) -> Vec<String>;
 
@@ -124,7 +113,6 @@ fn excise_deferred_request(deferred: &mut VecDeque<HostToWorker>, target_id: u64
     }
 }
 
-/// Run the `corin-process/1` stdio loop over arbitrary `BufRead`/`Write` streams.
 pub fn run_stdio_worker_io<R: BufRead, W: Write, H: StdioWorkerHandler>(
     reader: &mut R,
     writer: &mut W,
@@ -154,7 +142,6 @@ pub fn run_stdio_worker_io<R: BufRead, W: Write, H: StdioWorkerHandler>(
             match read_bounded_line(reader, max_frame_bytes)? {
                 BoundedLine::Eof => break,
                 BoundedLine::TooLong(_) => {
-                    // Frame exceeded max_frame_bytes; stop reading to fail fast rather than desync.
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "inbound host wire frame exceeded max_frame_bytes",
@@ -445,7 +432,6 @@ pub fn run_stdio_worker_io<R: BufRead, W: Write, H: StdioWorkerHandler>(
     Ok(())
 }
 
-/// Run the `corin-process/1` worker loop on `stdin`/`stdout`.
 pub fn run_stdio_worker<H: StdioWorkerHandler>(worker_version: &str, handler: H) -> io::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -761,14 +747,12 @@ mod tests {
                 _req: WorkerRequest,
                 emit: &mut dyn FnMut(Value) -> Result<(), WireErrorPayload>,
             ) -> Result<(), WireErrorPayload> {
-                // Intentionally ignore Err returned by emit on Cancel/EOF and return Ok(()).
                 let _ = emit(json!({ "seq": 0 }));
                 let _ = emit(json!({ "seq": 1 }));
                 Ok(())
             }
         }
 
-        // 1. Handler ignoring emit Err on Cancel still emits StreamEnd with `host_cancel`.
         let input = concat!(
             r#"{"type":"req_stream","id":20,"method":"x","args":{},"initial_credits":1}"#,
             "\n",
@@ -796,7 +780,6 @@ mod tests {
         assert_eq!(lines[2]["id"], json!(20));
         assert_eq!(lines[2]["err"]["code"], json!("host_cancel"));
 
-        // 2. Stdin EOF while waiting for StreamCredit exits cleanly even if stdout is BrokenPipe.
         struct BrokenAfterChunkWriter {
             writes: usize,
         }

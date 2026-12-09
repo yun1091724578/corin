@@ -1,9 +1,3 @@
-//! 公开 API 受控清单。
-//!
-//! 生成策略：
-//! - 核心 / 宏 / SDK / T3 进程载体的受控公开入口每项带一个源码 marker，
-//!   `--check` 验证 marker **恰好命中一次**；新增/删除公开面必须同步本清单。
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -14,7 +8,6 @@ struct PublicItem {
     marker: &'static str,
 }
 
-/// 受控的核心 / 宏 / T3 进程载体公开入口（覆盖实际消费面，不是所有 `pub`）。
 const PUBLIC_ITEMS: &[PublicItem] = &[
     PublicItem {
         item: "App",
@@ -74,19 +67,19 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         item: "CallOptions::with_deadline_ms",
         kind: "fn",
         source: "crates/core/src/context.rs",
-        marker: "/// 以毫秒设置本次调用的端到端相对超时预算（`with_timeout(Duration::from_millis(ms))` 的便捷写法）。\n    pub fn with_deadline_ms(",
+        marker: "pub fn with_deadline_ms(mut self, deadline_ms: u64) -> Self {\n        self.timeout = Some(std::time::Duration::from_millis(deadline_ms));",
     },
     PublicItem {
         item: "CallOptions::with_correlation_id",
         kind: "fn",
         source: "crates/core/src/context.rs",
-        marker: "/// 显式覆盖本次调用的 `correlation_id`（优先级高于 `Ctx::with_correlation` 与 TLS 作用域）。\n    pub fn with_correlation_id(",
+        marker: "pub fn with_correlation_id(mut self, correlation_id: impl Into<Arc<str>>) -> Self {\n        self.correlation_id = Some(correlation_id.into());\n        self\n    }\n\n    pub fn cancel(&self)",
     },
     PublicItem {
         item: "CallContext::deadline_ms",
         kind: "fn",
         source: "crates/core/src/context.rs",
-        marker: "/// 调用方通过 [`CallOptions`] 传入的相对超时预算（毫秒）。\n    pub fn deadline_ms(&self) -> Option<u64>",
+        marker: "pub fn deadline_ms(&self) -> Option<u64> {\n        self.deadline_ms\n    }",
     },
     PublicItem {
         item: "CallContext::with_caller",
@@ -98,13 +91,13 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         item: "CallContext::with_correlation_id",
         kind: "fn",
         source: "crates/core/src/context.rs",
-        marker: "/// 为独立构造的 [`CallContext`] 绑定关联标识。\n    pub fn with_correlation_id(",
+        marker: "pub fn with_correlation_id(mut self, correlation_id: impl Into<Arc<str>>) -> Self {\n        self.correlation_id = Some(correlation_id.into());\n        self\n    }\n\n    pub fn with_deadline_ms(",
     },
     PublicItem {
         item: "CallContext::with_deadline_ms",
         kind: "fn",
         source: "crates/core/src/context.rs",
-        marker: "/// 为独立构造的 [`CallContext`] 绑定相对超时预算（毫秒）。\n    pub fn with_deadline_ms(",
+        marker: "pub fn with_deadline_ms(mut self, deadline_ms: u64) -> Self {\n        self.deadline_ms = Some(deadline_ms);",
     },
     PublicItem {
         item: "CallContext::with_span_ids",
@@ -356,13 +349,13 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         item: "Context::correlation_id",
         kind: "fn",
         source: "crates/core/src/context.rs",
-        marker: "/// 读取本上下文绑定的关联标识；未绑定时为 `None`。\n    pub fn correlation_id(&self)",
+        marker: "pub fn correlation_id(&self) -> Option<&str> {\n        self.correlation_id.as_deref()\n    }\n\n    pub fn correlation_id_arc(&self)",
     },
     PublicItem {
         item: "Context::correlation_id_arc",
         kind: "fn",
         source: "crates/core/src/context.rs",
-        marker: "/// 读取本上下文绑定的共享关联标识（O(1) 引用计数克隆，避免热路径重复堆分配）。\n    pub fn correlation_id_arc(&self)",
+        marker: "pub fn correlation_id_arc(&self) -> Option<Arc<str>> {\n        self.correlation_id.clone()\n    }\n\n    pub fn isolate(",
     },
     PublicItem {
         item: "Context::spawn_scoped",
@@ -608,13 +601,13 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         item: "Plugin::version",
         kind: "method",
         source: "crates/core/src/store.rs",
-        marker: "/// 可选的插件版本（诊断/身份用，不是 ABI 授权）。",
+        marker: "fn version(&self) -> Option<&str> {\n        None\n    }",
     },
     PublicItem {
         item: "Plugin::optional_inject",
         kind: "method",
         source: "crates/core/src/store.rs",
-        marker: "/// **可选依赖声明**：这个插件声明自己可能消费、但不阻塞激活的服务键。",
+        marker: "fn optional_inject(&self) -> Vec<String> {\n        Vec::new()\n    }",
     },
     PublicItem {
         item: "with_optional_inject",
@@ -626,7 +619,7 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         item: "Plugin::config_schema",
         kind: "method",
         source: "crates/core/src/store.rs",
-        marker: "/// **配置 schema 声明**（阶段 3）：插件自述的 JSON Schema，供装载前审阅。",
+        marker: "fn config_schema(&self) -> Option<String> {\n        None\n    }",
     },
     PublicItem {
         item: "PendingReason",
@@ -942,7 +935,6 @@ fn unique_marker(source: &str, marker: &str) -> Result<(), String> {
 }
 
 fn read(root: &Path, source: &str) -> Result<String, String> {
-    // 多行 marker 含 `\n`；CRLF 检出必须先归一化，否则 Windows 上匹配不到。
     std::fs::read_to_string(root.join(source))
         .map(|text| text.replace("\r\n", "\n"))
         .map_err(|err| format!("读取 {source} 失败: {err}"))
@@ -959,7 +951,6 @@ fn source_text<'a>(
     Ok(cache.get(source).expect("刚插入").as_str())
 }
 
-/// 生成完整清单文本。任何 marker 缺失或重复都会返回 Err。
 pub fn render(root: &Path) -> Result<String, String> {
     let mut cache: HashMap<&'static str, String> = HashMap::new();
     let mut out = String::new();
@@ -987,12 +978,10 @@ pub fn render(root: &Path) -> Result<String, String> {
     Ok(out)
 }
 
-/// 默认清单路径（与 `cargo xtask` 的当前目录无关）。
 pub fn default_path() -> PathBuf {
     repo_root().join("docs").join("api-inventory.md")
 }
 
-/// 仓库根：用于把显式相对路径解析到仓库根，而不是调用方 CWD。
 pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -1000,7 +989,6 @@ pub fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// 读取并比对一份清单；返回违规（空 = 通过）。
 pub fn check_path(path: &Path) -> Vec<String> {
     let actual = match std::fs::read_to_string(path) {
         Ok(text) => text.replace("\r\n", "\n"),
@@ -1020,7 +1008,6 @@ pub fn check_path(path: &Path) -> Vec<String> {
     }
 }
 
-/// 生成并写入清单；父目录不存在时创建。
 pub fn write_path(path: &Path) -> Result<(), String> {
     let expected = render(&repo_root())?;
     if let Some(parent) = path.parent() {

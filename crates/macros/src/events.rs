@@ -1,10 +1,3 @@
-//! `#[corin::events]`（M6，G12）：typed 事件面。
-//!
-//! # 两条硬约束
-//! 1. **事件名逐字**：`#[event("tools/before-invoke")]` 产出的就是
-//!    这一个字符串——宏绝不加前缀、不改大小写；
-//! 2. **载荷走 JSON 信封**：`Dyn::new(ExternValue(json))`，与 JSON 监听器共享同一载荷形态。
-
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
@@ -72,8 +65,6 @@ pub fn events(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
             #(#cfg_attrs)*
             #listen
         });
-        // 变体本身只是声明面（运行期走 JSON），但 `#[cfg]`/`#[doc]` 等属性必须保留；
-        // 只丢掉给这个宏吃的 `#[event(…)]`（否则编译器会报 "cannot find attribute"）。
         let variant_attrs: Vec<_> = variant
             .attrs
             .iter()
@@ -87,7 +78,6 @@ pub fn events(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
 
     Ok(quote! {
         #(#attrs)*
-        // 枚举只是声明面：运行期载荷走 JSON，变体不会被构造。
         #[allow(dead_code)]
         #vis enum #enum_ident {
             #(#variants),*
@@ -99,8 +89,6 @@ pub fn events(args: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         }
     })
 }
-
-// ------------------------------------------------------------------ 模式
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -123,7 +111,6 @@ impl Mode {
         })
     }
 
-    /// 内核侧的派发入口名（`Ctx::emit` / `Ctx::bail` / …）。
     fn dispatch_fn(self) -> Ident {
         Ident::new(
             match self {
@@ -137,7 +124,6 @@ impl Mode {
         )
     }
 
-    /// 派发入口的返回类型（`emit` 不要返值，其余带回 `Ret`）。
     fn returns_ret(self) -> bool {
         self != Mode::Emit
     }
@@ -153,7 +139,6 @@ impl Mode {
     }
 }
 
-/// `#[event("name", mode = "bail")]`。
 struct EventArgs {
     name: String,
     mode: Mode,
@@ -227,8 +212,6 @@ fn event_attr<'a>(attrs: impl Iterator<Item = &'a Attribute>) -> syn::Result<(St
         )
     })
 }
-
-// ------------------------------------------------------------------ 生成物
 
 fn dispatch_helper(
     ident: &Ident,
@@ -304,14 +287,12 @@ fn listener_helper(ident: &Ident, event_const: &Ident, payload: &Type, mode: Mod
         quote!(handler(payload))
     };
     let settle = match mode {
-        // `emit`：监听器的返回值本来就被丢弃，所以只看成功/失败（失败记日志，不炸宿主）。
         Mode::Emit => quote! {
             if let ::core::result::Result::Err(err) = fut.await {
                 log_ctx.log(::corin::core::Level::Error, &err.to_string());
             }
             ::core::option::Option::None
         },
-        // 其余模式：`Ok(Some(payload))` 就是"表态"，编成 JSON 信封返回。
         _ => quote! {
             match fut.await {
                 ::core::result::Result::Ok(::core::option::Option::Some(payload)) => {

@@ -1,17 +1,3 @@
-//! Tokio-native concurrent NDJSON stdio worker runtime speaking `corin-process/1`.
-//!
-//! Enable with `default-features = false, features = ["tokio-worker"]` in T3 worker binaries
-//! so they gain concurrent request dispatch, non-starving `Ping`/`Pong` heartbeats, per-request
-//! cancellation (`Cancel` / `deadline_ms`), and async streaming without pulling `corin-core`.
-//!
-//! # Complexity & Fault-Domain Red Line (ADR 0001 §3.5)
-//! This module is intentionally capped by `cargo xtask arch` (`ASYNC_WORKER_MAX_PROD_LINES`).
-//! It handles cooperative cancellation, bounded control/data-plane queueing, per-stream terminal
-//! fencing, and bounded shutdown ONLY. Non-preemptable blocking syscalls, CPU loops, wedged stdio
-//! pipes, or hostile custom handlers are **out of scope** for in-process recovery: on budget
-//! exhaustion this runtime returns `io::ErrorKind::TimedOut`, and the T3 worker binary exits so
-//! the host `WorkerSupervisor` reclaims the OS process tree and respawns cleanly.
-
 use crate::wire::{
     read_bounded_line, BoundedLine, HostToWorker, WireErrorCodes, WireErrorPayload, WorkerToHost,
     DEFAULT_MAX_FRAME_BYTES, DEFAULT_WIRE_PROTOCOL_VERSION,
@@ -76,7 +62,6 @@ impl Drop for SubtaskGuard {
     }
 }
 
-/// Cooperative cancellation token passed to [`AsyncWorkerHandler`] invocations.
 #[derive(Clone, Debug)]
 pub struct WorkerCancelToken {
     cancelled: Arc<AtomicBool>,
@@ -92,8 +77,6 @@ impl Default for WorkerCancelToken {
     }
 }
 
-/// RAII bridge linking a [`WorkerCancelToken`] to a [`corin_core::CancelToken`];
-/// aborts its background relay task immediately on drop so normal calls never leak tasks.
 #[cfg(feature = "host")]
 pub struct CoreCancelBridge {
     token: corin_core::CancelToken,
@@ -142,8 +125,6 @@ impl WorkerCancelToken {
         }
     }
 
-    /// Cancel and tighten an optional absolute hard deadline (e.g. worker `Shutdown` budget).
-    /// Calling this again with an earlier deadline tightens the bound and wakes subscribers.
     pub fn cancel_with_deadline(&self, deadline: tokio::time::Instant) {
         self.hard_deadline.send_if_modified(|cur| match *cur {
             Some(existing) if existing <= deadline => false,
@@ -155,7 +136,6 @@ impl WorkerCancelToken {
         self.cancel();
     }
 
-    /// Current absolute hard deadline imposed by host shutdown / lifecycle, if any.
     pub fn hard_deadline(&self) -> Option<tokio::time::Instant> {
         *self.hard_deadline.borrow()
     }
@@ -227,8 +207,6 @@ impl StreamFence {
         self.closed.load(Ordering::Acquire)
     }
 
-    /// Mark the stream closed (caller must hold `StdoutWriter.state` lock for chunk/StreamEnd
-    /// ordering) and close the credit semaphore to wake any blocked cloned senders.
     fn mark_closed_locked(&self) {
         self.closed.store(true, Ordering::Release);
     }
@@ -244,7 +222,6 @@ enum ChunkSendError {
     OutboundClosed,
 }
 
-/// Async stream chunk sender passed to [`AsyncWorkerHandler::handle_stream`].
 #[derive(Clone)]
 pub struct AsyncStreamSender {
     id: u64,
@@ -312,14 +289,10 @@ impl AsyncStreamSender {
                 credit_permit.forget();
                 Ok(())
             }
-            Err(ChunkSendError::Cancelled) => {
-                // Dropping `credit_permit` restores the unspent credit so the caller can enter
-                // cooperative cancel draining (`try_send_draining`) with the same chunk.
-                Err(WireErrorPayload::host_cancel(
-                    "unknown",
-                    "worker request cancelled",
-                ))
-            }
+            Err(ChunkSendError::Cancelled) => Err(WireErrorPayload::host_cancel(
+                "unknown",
+                "worker request cancelled",
+            )),
             Err(ChunkSendError::StreamClosed) => Err(WireErrorPayload::disconnected(
                 &self.error_codes,
                 "worker stream already closed",
@@ -331,12 +304,6 @@ impl AsyncStreamSender {
         }
     }
 
-    /// Best-effort credit-bounded send for cooperative cancel draining.
-    ///
-    /// Unlike [`Self::send`], this consumes only credits already granted by the host
-    /// (`try_acquire`) and does not short-circuit on cancellation. Returns `Ok(true)` if the
-    /// chunk was queued, or `Ok(false)` if no credits remain so the caller can continue draining
-    /// toward the producer's structured terminal error.
     pub async fn try_send_draining(&self, chunk: Value) -> Result<bool, WireErrorPayload> {
         if self.fence.is_closed() {
             return Err(WireErrorPayload::disconnected(
@@ -366,7 +333,6 @@ impl AsyncStreamSender {
     }
 }
 
-/// Concurrent async handler trait implemented by T3 out-of-process worker binaries.
 pub trait AsyncWorkerHandler: Send + Sync + 'static {
     fn capabilities(&self) -> Vec<String>;
 
@@ -396,7 +362,6 @@ pub trait AsyncWorkerHandler: Send + Sync + 'static {
     }
 }
 
-/// Runtime configuration for [`run_async_stdio_worker_with_config`] and [`run_async_stdio_worker_io`].
 #[derive(Debug, Clone)]
 pub struct AsyncWorkerConfig {
     pub protocol_version: String,
@@ -434,9 +399,6 @@ struct OutboundFrame {
 struct StdoutQueue {
     closed: bool,
     pongs: VecDeque<u64>,
-    /// Bounded control-plane reply queue (`Configure` / early-cancel / overload / duplicate-id).
-    /// Separated from data-plane `frame_slots` so the single inbound dispatch loop never blocks on
-    /// saturated outbound stream chunks (keeping `Cancel` / `StreamCredit` / `Shutdown` live).
     control_frames: VecDeque<String>,
     frames: VecDeque<OutboundFrame>,
 }
@@ -487,8 +449,6 @@ impl StdoutWriter {
         self.cv.notify_one();
     }
 
-    /// Synchronously enqueue a control-plane or early-reject reply without waiting on data-plane
-    /// `frame_slots`. Returns `false` only if stdout is already closed.
     fn send_control_frame(&self, frame: &WorkerToHost) -> bool {
         let Ok(line) = encode_bounded_worker_frame(frame, self.max_frame_bytes, &self.error_codes)
         else {
@@ -505,8 +465,6 @@ impl StdoutWriter {
         true
     }
 
-    /// Atomically fence a stream under `StdoutQueue`'s lock so no cloned [`AsyncStreamSender`]
-    /// can enqueue any chunk after this point, and close its credit semaphore to wake waiters.
     fn close_stream_fence(&self, fence: &StreamFence) {
         {
             let _q = self.state.lock().unwrap();
@@ -515,9 +473,6 @@ impl StdoutWriter {
         fence.close_credits();
     }
 
-    /// Synchronously append a terminal fallback frame to the FIFO outbound queue without blocking
-    /// on `frame_slots` (bounded by `max_inflight`), preserving strict chunk -> `StreamEnd` order
-    /// and atomically fencing `stream_fence` when present.
     fn send_terminal_bypass(&self, frame: &WorkerToHost, stream_fence: Option<&StreamFence>) {
         let encoded = encode_bounded_worker_frame(frame, self.max_frame_bytes, &self.error_codes);
         {
@@ -731,12 +686,10 @@ enum InboundEvent {
     Eof,
 }
 
-/// Run the concurrent `corin-process/1` stdio loop on process `stdin`/`stdout` with default config.
 pub async fn run_async_stdio_worker<H: AsyncWorkerHandler>(handler: H) -> io::Result<()> {
     run_async_stdio_worker_with_config(handler, AsyncWorkerConfig::default()).await
 }
 
-/// Run the concurrent `corin-process/1` stdio loop on process `stdin`/`stdout` with custom config.
 pub async fn run_async_stdio_worker_with_config<H: AsyncWorkerHandler>(
     handler: H,
     config: AsyncWorkerConfig,
@@ -746,8 +699,6 @@ pub async fn run_async_stdio_worker_with_config<H: AsyncWorkerHandler>(
     run_async_stdio_worker_io(BufReader::new(stdin), stdout, handler, config).await
 }
 
-/// Run the concurrent `corin-process/1` stdio loop over arbitrary `BufRead + Send + 'static`
-/// and `Write + Send + 'static` streams.
 pub async fn run_async_stdio_worker_io<R, W, H>(
     mut reader: R,
     mut writer: W,
@@ -1142,13 +1093,7 @@ where
                             handler.handle_stream(req, token.clone(), sink),
                         )
                         .await;
-                        // Fence all cloned senders atomically under `StdoutQueue`'s lock BEFORE
-                        // enqueuing `StreamEnd` so stray background tasks can never emit
-                        // `StreamEnd(id) -> StreamChunk(id)` on the wire.
                         stdout.close_stream_fence(&stream_fence);
-                        // Single source of truth at the framework boundary: once a stream has been
-                        // cancelled before its terminal frame is sent, it must never settle as a
-                        // clean `StreamEnd { err: None }` even if the handler returned `Ok(())`.
                         if res.is_ok() && token.is_cancelled() {
                             res = Err(WireErrorPayload::host_cancel(
                                 "unknown",
@@ -1172,11 +1117,6 @@ where
         }
     };
 
-    // Unified shutdown budget covering BOTH active requests AND retiring tasks / detached reapers
-    // via the worker-wide `worker_subtasks` tracker. Cooperative tasks finish and reap cleanly;
-    // non-cooperative / blocking tasks that outlive the budget cannot be preempted in-process, so
-    // shutdown flushes outbound frames and surfaces `io::ErrorKind::TimedOut` honestly rather than
-    // silently returning `Ok(())`.
     const ABORT_REAP_GRACE: Duration = Duration::from_millis(50);
     let shutdown_hard_deadline = shutdown_deadline.and_then(checked_deadline_after);
     let tokens: Vec<WorkerCancelToken> = active
@@ -1222,10 +1162,6 @@ where
     let unreaped_subtasks = worker_subtasks.in_flight();
     stdout.close();
     drop(in_rx);
-    // Bound waiting on the synchronous stdout writer thread so a blocked pipe `write`/`flush`
-    // cannot hang `Shutdown` past its deadline. Because `writer_handle` is a detached OS thread
-    // (not a Tokio blocking-pool task), timing out here never wedges Tokio runtime shutdown; T3
-    // worker binaries MUST exit the OS process on `TimedOut` so the OS reclaims blocked I/O threads.
     let writer_deadline = match shutdown_hard_deadline {
         Some(hard) => {
             let cap_deadline = hard.checked_add(ABORT_REAP_GRACE).unwrap_or(hard);
@@ -1347,7 +1283,6 @@ type OnConfigureCallback = Arc<
         + Sync,
 >;
 
-/// Bridge any `#[corin::service]` (`Arc<dyn ExternService>`) directly onto the T3 async stdio worker runtime.
 #[cfg(feature = "host")]
 pub struct ExternServiceWorkerAdapter {
     service: Arc<dyn corin_core::ExternService>,
@@ -1374,8 +1309,6 @@ impl ExternServiceWorkerAdapter {
         self
     }
 
-    /// Configure the cooperative cancel drain grace period for streaming calls before forcibly
-    /// aborting an unresponsive producer task (default: 2s).
     pub fn with_cancel_grace(mut self, grace: Duration) -> Self {
         self.cancel_grace = grace;
         self
@@ -1504,10 +1437,6 @@ impl AsyncWorkerHandler for ExternServiceWorkerAdapter {
                             }
                         };
                         if !reaped {
-                            // Non-cooperative / blocking producer cannot be preempted in-process:
-                            // hand the JoinHandle to a background reaper so this stream can emit
-                            // its terminal frame promptly while the producer's `SubtaskGuard`
-                            // remains held in the worker-wide `SubtaskTracker` until real exit.
                             tokio::spawn(async move {
                                 let _ = handle.await;
                             });
@@ -1632,10 +1561,6 @@ impl AsyncWorkerHandler for ExternServiceWorkerAdapter {
                     tokio::select! {
                         biased;
                         _ = cancel.cancelled() => {
-                            // Propagate cancellation immediately and grant a bounded cooperative
-                            // drain window (capped by request and shutdown deadlines) so the
-                            // service can deliver buffered frames and its own structured cancel
-                            // ErrorPayload (e.g. partial output / certainty).
                             cancel_observed = true;
                             core_cancel.cancel();
                             cancel_deadline =
@@ -1657,9 +1582,6 @@ impl AsyncWorkerHandler for ExternServiceWorkerAdapter {
                             {
                                 Ok(Ok(true)) => {}
                                 Ok(Ok(false)) => {
-                                    // Zero credits remaining: yield cooperatively so a ready
-                                    // producer can finish emitting its terminal cancel error
-                                    // while `poll_before_deadline` strictly enforces the bound.
                                     tokio::task::yield_now().await;
                                 }
                                 Ok(Err(err)) => {
@@ -1795,7 +1717,6 @@ impl AsyncWorkerHandler for ExternServiceWorkerAdapter {
     }
 }
 
-/// Serve any `#[corin::service]` (`Arc<dyn ExternService>`) over `stdin`/`stdout` as a concurrent T3 worker.
 #[cfg(feature = "host")]
 pub async fn serve_extern_service(
     service: Arc<dyn corin_core::ExternService>,
@@ -1804,10 +1725,6 @@ pub async fn serve_extern_service(
     run_async_stdio_worker_with_config(ExternServiceWorkerAdapter::new(service), config).await
 }
 
-/// Serve any `#[corin::service]` contract implementation over `stdin`/`stdout` as a concurrent T3 worker.
-///
-/// First-class Tier-3 entrypoint: pass `<Trait>Service` and `Arc<Impl>` directly, e.g.
-/// `serve_service(GreeterService, Arc::new(GreeterImpl), AsyncWorkerConfig::default()).await`.
 #[cfg(feature = "host")]
 pub async fn serve_service<S, T>(
     _contract: S,
@@ -1955,7 +1872,6 @@ mod tests {
         let hello = recv_frames(&host_rx);
         assert!(matches!(hello.first(), Some(WorkerToHost::Hello { .. })));
 
-        // Start a slow request, wait until it enters, then send Ping and ensure Pong arrives immediately.
         let entered = started.notified();
         send_frame(
             &host_tx,
@@ -1976,7 +1892,6 @@ mod tests {
         let pong = recv_frames(&host_rx);
         assert!(matches!(pong.first(), Some(WorkerToHost::Pong { seq: 42 })));
 
-        // Cancel slow request -> Res with host_cancel.
         send_frame(
             &host_tx,
             &HostToWorker::Cancel {
@@ -1990,7 +1905,6 @@ mod tests {
             Some(WorkerToHost::Res { id: 1, ok: None, err: Some(e) }) if e.category == "cancel"
         ));
 
-        // Stream request -> 2 chunks + StreamEnd(None).
         send_frame(
             &host_tx,
             &HostToWorker::ReqStream {
@@ -2028,7 +1942,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancel_token_and_ping_bypass_and_recently_cancelled_and_shutdown_drain() {
-        // 1. WorkerCancelToken::cancelled() race-free across tasks.
         for _ in 0..20 {
             let tok = WorkerCancelToken::new();
             let tok2 = tok.clone();
@@ -2127,7 +2040,6 @@ mod tests {
             other => panic!("expected Hello frame, got {other:?}"),
         }
 
-        // 2. Ping short-circuits even while on_configure blocks the dispatch loop.
         let cfg_wait = cfg_entered.notified();
         send_frame(
             &host_tx,
@@ -2151,7 +2063,6 @@ mod tests {
             })
         ));
 
-        // 3. Cancel overtaking Req hits recently_cancelled -> not_executed.
         send_frame(
             &host_tx,
             &HostToWorker::Cancel {
@@ -2178,7 +2089,6 @@ mod tests {
             Some(WorkerToHost::Res { id: 11, err: Some(e), .. }) if e.certainty == "not_executed"
         ));
 
-        // 4. Shutdown drains in-flight task's final Res before closing stdout.
         let slow_wait = slow_entered.notified();
         send_frame(
             &host_tx,
@@ -2205,7 +2115,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn panicking_req_and_stream_tasks_settle_host_panic_and_broken_writer_never_deadlocks() {
-        // 1. Panicking Req & ReqStream handlers must emit host_panic instead of hanging host.
         struct PanicHandler;
         impl AsyncWorkerHandler for PanicHandler {
             fn capabilities(&self) -> Vec<String> {
@@ -2304,7 +2213,6 @@ mod tests {
         send_frame(&host_tx, &HostToWorker::Shutdown { deadline_ms: 500 });
         worker_task.await.unwrap().unwrap();
 
-        // 2. BrokenPipe in writer thread closes StdoutWriter via RAII guard so senders never deadlock.
         struct BrokenAfterOneWriter {
             writes: usize,
             broken_notify: Arc<Notify>,
@@ -2375,7 +2283,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn core_cancel_bridge_aborts_on_drop_and_extern_adapter_supports_configure_and_stream_panic(
     ) {
-        // 1. CoreCancelBridge aborts its background task when dropped after normal completion.
         let tok = WorkerCancelToken::new();
         for _ in 0..50 {
             let bridge = tok.bridge_core_cancel();
@@ -2384,7 +2291,6 @@ mod tests {
         }
         tokio::task::yield_now().await;
 
-        // 2. ExternServiceWorkerAdapter::with_on_configure + stream producer panic propagation.
         struct Svc;
         impl corin_core::ExternService for Svc {
             fn service(&self) -> &str {
@@ -2788,7 +2694,6 @@ mod tests {
                     .any(|x| matches!(x, WorkerToHost::StreamChunk { id: 11, .. }))
             });
 
-            // Zero credits remain and producer keeps flooding; cancel must terminate promptly.
             send_frame(
                 &host_tx,
                 &HostToWorker::Cancel {
@@ -2855,7 +2760,6 @@ mod tests {
                     let _guard = DropFlag(dropped);
                     let _ = sink.send(serde_json::json!({ "ok": 1 })).await;
                     ctx.cancel().cancelled().await;
-                    // Close sink cleanly (yielding `Ok(None)`), then hang forever in cleanup.
                     sink.close();
                     std::future::pending::<()>().await;
                     Ok(())
@@ -2978,9 +2882,6 @@ mod tests {
             }
         }
 
-        // Subcase 1: Pure request `deadline_ms` WITHOUT explicit `Cancel`.
-        // Outer `run_with_deadline` times out and drops the adapter Future; `ProdTaskGuard::drop`
-        // must immediately abort the nested producer and emit `host.timeout`.
         {
             let started = Arc::new(Notify::new());
             let dropped = Arc::new(AtomicBool::new(false));
@@ -3049,8 +2950,6 @@ mod tests {
             join_worker(worker_task, Duration::from_secs(2)).await;
         }
 
-        // Subcase 2: Shutdown { deadline_ms: 50 } caps default 2s cancel grace and reaps
-        // stubborn nested producer BEFORE `run_async_stdio_worker_io` returns.
         {
             let started = Arc::new(Notify::new());
             let dropped = Arc::new(AtomicBool::new(false));
@@ -3147,13 +3046,10 @@ mod tests {
                 Box::pin(async move {
                     let _ = sink.send(serde_json::json!({ "ok": 1 })).await;
                     if method == "stream_cancel" {
-                        // Respond to cancel by closing sink cleanly and returning Ok(()).
                         ctx.cancel().cancelled().await;
                         sink.close();
                         Ok(())
                     } else {
-                        // Close sink BEFORE cancel arrives, then wait in post-EOF cleanup until
-                        // cancel arrives and return Ok(()).
                         sink.close();
                         post_eof_entered.notify_waiters();
                         ctx.cancel().cancelled().await;
@@ -3186,7 +3082,6 @@ mod tests {
             f.iter().any(|x| matches!(x, WorkerToHost::Hello { .. }))
         });
 
-        // Case 1: Cancel during stream loop, producer closes sink and returns Ok(()).
         send_frame(
             &host_tx,
             &HostToWorker::ReqStream {
@@ -3224,7 +3119,6 @@ mod tests {
             "cancel followed by Ok(()) EOF must still report host_cancel, got: {seen1:?}"
         );
 
-        // Case 2: Cancel during final prod.join(), producer returns Ok(()).
         let entered = post_eof_entered.notified();
         tokio::pin!(entered);
         entered.as_mut().enable();
@@ -3394,8 +3288,6 @@ mod tests {
             .iter()
             .any(|f| matches!(f, WorkerToHost::StreamEnd { id: 32, err: None })));
 
-        // Actually enter the Duration::MAX cancel grace path on a hanging stream, verify no
-        // overflow/premature exit, then tighten via a short Shutdown{deadline_ms: 80}.
         send_frame(
             &host_tx,
             &HostToWorker::ReqStream {
@@ -3495,8 +3387,6 @@ mod tests {
             {
                 let queued_chunks = self.queued_chunks.clone();
                 Box::pin(async move {
-                    // Fill the outbound queue (cap=8) while writer is blocked on chunk 1, then
-                    // notify host and keep pushing so the task blocks on `frame_slots`.
                     for i in 1..=8u64 {
                         sink.send(serde_json::json!({ "seq": i })).await?;
                     }
@@ -3573,7 +3463,6 @@ mod tests {
             .await
             .expect("burst handler must enqueue initial chunks");
 
-        // Trigger immediate shutdown abort while outbound queue is full and writer is gated.
         send_frame(&host_tx, &HostToWorker::Shutdown { deadline_ms: 20 });
         tokio::time::sleep(Duration::from_millis(60)).await;
         {
@@ -3583,7 +3472,6 @@ mod tests {
         }
         join_worker(worker_task, Duration::from_secs(2)).await;
 
-        // Collect all remaining frames emitted before stdout closed.
         let mut frames = Vec::new();
         while let Ok(bytes) = host_rx.try_recv() {
             let text = String::from_utf8(bytes).unwrap();
@@ -3642,8 +3530,6 @@ mod tests {
     #[cfg(feature = "host")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn simultaneous_cancel_and_producer_join_never_settles_ok_eof() {
-        // Directly exercises `ExternServiceWorkerAdapter::handle_stream` when `cancel` is already
-        // cancelled before the final `prod.join()` select, verifying it never returns `Ok(())`.
         struct InstantCloseSvc;
         impl corin_core::ExternService for InstantCloseSvc {
             fn service(&self) -> &str {
@@ -3751,8 +3637,6 @@ mod tests {
                 let gate = self.gate.clone();
                 Box::pin(async move {
                     let _ = sink.send(serde_json::json!({ "ready": true })).await;
-                    // Yield once so `handle_stream` is not pinned in this worker thread's
-                    // private Tokio LIFO slot when we intentionally block the OS thread below.
                     tokio::task::yield_now().await;
                     entered.notify_waiters();
                     let (lock, cv) = &*gate;
@@ -3821,8 +3705,6 @@ mod tests {
             .expect("producer must enter blocking section");
         tokio::time::sleep(Duration::from_millis(10)).await;
 
-        // 1. Cancel must emit StreamEnd(host_cancel) promptly even though producer is blocked
-        //    non-cooperatively (handed off to background reaper, never hanging abort_and_reap).
         let cancel_start = std::time::Instant::now();
         send_frame(
             &host_tx,
@@ -3847,8 +3729,6 @@ mod tests {
             "bounded reap must hand off non-cooperative producer promptly"
         );
 
-        // 2. Request 61 is now REMOVED from `active` (retiring reaper still holds SubtaskGuard!).
-        //    Shutdown MUST still track the retiring task and return `TimedOut` instead of `Ok(())`.
         let shutdown_start = std::time::Instant::now();
         send_frame(&host_tx, &HostToWorker::Shutdown { deadline_ms: 40 });
         let worker_res = tokio::time::timeout(Duration::from_secs(2), worker_task)
@@ -4033,10 +3913,6 @@ mod tests {
             .expect("burst producer must saturate outbound queue");
         tokio::time::sleep(Duration::from_millis(15)).await;
 
-        // Outbound queue is now FULL (cap=8) and writer is blocked, while the stream still holds
-        // ample credits (64). Explicit Cancel MUST interrupt `AsyncStreamSender::send()`'s
-        // `frame_slots.acquire()` wait and propagate cancellation to the producer WHILE the writer
-        // is still blocked.
         let cancel_seen = producer_cancelled.notified();
         tokio::pin!(cancel_seen);
         cancel_seen.as_mut().enable();
@@ -4053,7 +3929,6 @@ mod tests {
                 "explicit Cancel must interrupt send() and reach producer even with full outbound",
             );
 
-        // Unblock writer and verify StreamEnd(host_cancel) arrives behind queued chunks.
         {
             let (lock, cv) = &*gate;
             *lock.lock().unwrap() = true;
@@ -4161,7 +4036,6 @@ mod tests {
             f.iter().any(|x| matches!(x, WorkerToHost::Hello { .. }))
         });
 
-        // Trigger a response so the writer thread enters blocking `write()` and stays stuck.
         send_frame(
             &host_tx,
             &HostToWorker::Req {
@@ -4334,7 +4208,6 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), sat_fut)
             .await
             .expect("flood stream must saturate outbound queue");
-        // Start a second active request (`max_inflight == 2` is now full).
         send_frame(
             &host_tx,
             &HostToWorker::Req {
@@ -4350,9 +4223,6 @@ mod tests {
         );
         tokio::time::sleep(Duration::from_millis(15)).await;
 
-        // While outbound is 100% full and writer is blocked, send Configure + early-cancel +
-        // overload + duplicate-id frames that previously wedged the single dispatch loop,
-        // followed by Cancel(82). Cancel(82) MUST still be dispatched immediately!
         send_frame(
             &host_tx,
             &HostToWorker::Configure {
@@ -4410,7 +4280,6 @@ mod tests {
                 "control dispatch loop must stay live and deliver Cancel despite full outbound",
             );
 
-        // Unblock writer and verify Configure + early-cancel + overload replies all drain cleanly.
         {
             let (lock, cv) = &*gate;
             *lock.lock().unwrap() = true;
@@ -4534,7 +4403,6 @@ mod tests {
             "expected pre-end chunk: {first_frames:?}"
         );
 
-        // Now let the stray background clone attempt to push after StreamEnd was already emitted.
         let done = late_send_failed.notified();
         tokio::pin!(done);
         done.as_mut().enable();
@@ -4546,7 +4414,6 @@ mod tests {
         send_frame(&host_tx, &HostToWorker::Shutdown { deadline_ms: 200 });
         join_worker(worker_task, Duration::from_secs(2)).await;
 
-        // Drain any remaining frames and assert ZERO StreamChunk(91) appeared after StreamEnd(91).
         let mut extra = Vec::new();
         while let Ok(bytes) = host_rx.try_recv() {
             let text = String::from_utf8(bytes).unwrap();

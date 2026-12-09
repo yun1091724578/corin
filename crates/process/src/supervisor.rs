@@ -1,18 +1,3 @@
-//! Generic out-of-process T3 worker supervisor (ADR 0003):
-//! - Spawns a single multiplexed child worker with cleared environment + allowlist and OS process
-//!   tree / resource-limit isolation (`ManagedChild`);
-//! - Performs `Hello` protocol negotiation + versioned `Configure` handshake (eliminating
-//!   concurrent `reconfigure` TOCTOU races via monotonic `config_gen`);
-//! - Enforces corin ADR 0001 §4 cancellation: enqueues one-way `Cancel` frame (non-blocking)
-//!   and settles locally immediately without waiting for worker acknowledgment;
-//! - Monitors worker liveness via periodic `Ping`/`Pong` heartbeats, detects crashes/hangs even
-//!   when stdin pipe buffers are full (dedicated non-blocking writer thread + kill-before-close),
-//!   fails all in-flight calls with `certainty = "unknown"`, and lazily restarts with persistent
-//!   exponential backoff + circuit breaker.
-//!
-//! Intentionally free of any service-specific (`tools@1`) coupling so it can be extracted verbatim
-//! into a standalone `corin-process` crate depending only on `corin-core`.
-
 use crate::blocking::{run_blocking_io, BlockingError};
 use crate::os_job::{
     apply_filtered_env, is_allowed_env_name, strip_windows_verbatim_prefix, JobLimits, ManagedChild,
@@ -46,7 +31,6 @@ pub const DEFAULT_CIRCUIT_COOLDOWN_MS: u64 = 10_000;
 pub const DEFAULT_BACKOFF_BASE_MS: u64 = 50;
 pub const DEFAULT_BACKOFF_MAX_MS: u64 = 2_000;
 
-/// Generic specification for launching and supervising a T3 worker executable.
 #[derive(Debug, Clone)]
 pub struct WorkerSpec {
     pub binary_path: PathBuf,
@@ -110,7 +94,6 @@ impl WorkerSpec {
     }
 }
 
-/// Per-call metadata forwarded over the T3 wire envelope (`Req` / `ReqStream`).
 #[derive(Debug, Clone, Default)]
 pub struct WorkerCallMeta {
     pub deadline_ms: Option<u64>,
@@ -125,9 +108,6 @@ enum InFlightKind {
     Stream,
 }
 
-/// RAII guard ensuring every dispatched T3 request or stream is removed from `PendingTable` and
-/// receives a one-way `Cancel` frame even when the outer caller future is dropped (e.g. `timeout`
-/// or `select!` cancellation).
 struct InFlightGuard {
     worker: Arc<LiveWorker>,
     id: u64,
@@ -181,7 +161,6 @@ impl Drop for InFlightGuard {
     }
 }
 
-/// Live OS child process + OS process-tree guard + NDJSON transport for a single worker generation.
 struct LiveWorker {
     pid: u32,
     binary_sha256: Option<Arc<str>>,
@@ -204,8 +183,6 @@ impl Drop for LiveWorker {
 }
 
 impl LiveWorker {
-    /// Non-blocking emergency kill: settle all waiters, close outbound queue, and terminate the
-    /// worker process tree immediately without blocking on `child.wait()`.
     fn kill_fast(&self, err: WireErrorPayload) {
         self.pending.fail_all(err);
         self.writer.close_immediate();
@@ -214,8 +191,6 @@ impl LiveWorker {
         }
     }
 
-    /// Blocking kill + OS reap: MUST only be invoked on a dedicated OS/blocking thread or `Drop`.
-    /// Order guarantees process termination happens BEFORE pipe teardown can block anything.
     fn kill_and_reap_blocking(&self, err: WireErrorPayload) {
         self.pending.fail_all(err);
         self.writer.close_immediate();
@@ -223,8 +198,6 @@ impl LiveWorker {
         handle.terminate_and_reap();
     }
 
-    /// Blocking graceful shutdown: send `Shutdown`, close queue, wait up to `grace`, then force
-    /// kill and reap the process tree. MUST only be called on a blocking thread.
     fn graceful_shutdown_blocking(&self, grace: Duration) {
         let _ = self.writer.send_frame(&HostToWorker::Shutdown {
             deadline_ms: u64::try_from(grace.as_millis()).unwrap_or(500),
@@ -283,7 +256,6 @@ struct SupervisorState {
 
 type ShaCacheEntry = (std::path::PathBuf, u64, std::time::SystemTime, Arc<str>);
 
-/// Supervised single-worker T3 RPC client reusable across any Corin service.
 pub struct WorkerSupervisor {
     spec: WorkerSpec,
     state: Mutex<SupervisorState>,
@@ -319,9 +291,6 @@ impl WorkerSupervisor {
         })
     }
 
-    /// Start the periodic fiber-scoped heartbeat watchdog (uses `Ctx::spawn_scoped`) and register
-    /// ordered shutdown via `Fiber::try_effect` so dependent consumers drain BEFORE the T3 worker
-    /// is terminated (Theorem 63).
     pub fn attach_to_fiber(self: &Arc<Self>, ctx: &Ctx) -> corin_core::Result<()> {
         let fiber = ctx.fiber_opt().ok_or_else(|| -> corin_core::Error {
             "cannot attach worker to inactive context".into()
@@ -397,8 +366,6 @@ impl WorkerSupervisor {
         }
     }
 
-    /// SHA-256 hex digest of the currently published `Ready` worker binary (`None` when idle,
-    /// draining, or failed before handshake completion).
     pub fn verified_binary_sha256(&self) -> Option<Arc<str>> {
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match &guard.phase {
@@ -420,7 +387,6 @@ impl WorkerSupervisor {
         matches!(guard.phase, SupervisorPhase::Tripped { until } if Instant::now() < until)
     }
 
-    /// Ensure the worker is started and configured (eager mount check or lazy recovery).
     pub async fn ensure_ready(
         self: &Arc<Self>,
         cancel: &CancelToken,
@@ -433,7 +399,6 @@ impl WorkerSupervisor {
         cancel: &CancelToken,
         caller_cancel: &CancelToken,
     ) -> std::result::Result<Arc<LiveWorker>, WireErrorPayload> {
-        // Fast path: already ready and transport open.
         {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let SupervisorPhase::Ready(w) = &guard.phase {
@@ -483,7 +448,6 @@ impl WorkerSupervisor {
                     StartPlan::AlreadyReady(Arc::clone(w))
                 }
                 SupervisorPhase::Ready(_) => {
-                    // Transport already closed; extract dead worker out of the lock before reaping.
                     let prev = std::mem::replace(&mut guard.phase, SupervisorPhase::Idle);
                     self.transition_to_failure_state(&mut guard);
                     match guard.phase {
@@ -531,8 +495,6 @@ impl WorkerSupervisor {
                             stale_worker: None,
                         }
                     } else {
-                        // Cooldown elapsed: reset failure window cleanly so post-recovery traffic
-                        // is not immediately re-tripped by pre-cooldown timestamps.
                         guard.recent_failures.clear();
                         guard.consecutive_failures = 0;
                         guard.phase = SupervisorPhase::Idle;
@@ -620,7 +582,6 @@ impl WorkerSupervisor {
         {
             Ok(w) => w,
             Err(err) => {
-                // Do not penalize circuit breaker on caller-initiated cancellation or policy rejections.
                 if err.category != "cancel" && err.category != "policy" {
                     self.record_failure_locked();
                 }
@@ -634,8 +595,6 @@ impl WorkerSupervisor {
             Published(Option<Arc<LiveWorker>>),
         }
 
-        // Reconcile any `reconfigure()` calls that raced with `launch_and_handshake` before
-        // publishing `SupervisorPhase::Ready(worker)` so hot updates can never be silently lost.
         loop {
             let step = {
                 let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -690,8 +649,6 @@ impl WorkerSupervisor {
         }
     }
 
-    /// Forward an RPC request to the worker with immediate local cancellation settlement
-    /// (corin ADR 0001 §4).
     #[allow(clippy::too_many_arguments)]
     pub async fn call(
         self: &Arc<Self>,
@@ -716,9 +673,6 @@ impl WorkerSupervisor {
         .0
     }
 
-    /// Forward an RPC request to the worker and return both the outcome and the immutable
-    /// `binary_sha256` of the exact [`LiveWorker`] generation that received the call (`None` if
-    /// rejected before dispatch or excised before hitting the pipe).
     #[allow(clippy::too_many_arguments)]
     pub async fn call_with_attribution(
         self: &Arc<Self>,
@@ -749,7 +703,6 @@ impl WorkerSupervisor {
         .await
     }
 
-    /// Forward an RPC request with full [`WorkerCallMeta`] (including `call_id` / `parent_call_id`).
     pub async fn call_with_meta(
         self: &Arc<Self>,
         method: &str,
@@ -851,8 +804,6 @@ impl WorkerSupervisor {
                 }
             }
             _ = cancel.cancelled() => {
-                // ADR 0001 §4: excise from memory queue if unsent (`not_executed`), otherwise
-                // enqueue one-way cancel frame and settle immediately (`unknown`).
                 let reason = if caller_cancel.is_cancelled() {
                     "host_cancel"
                 } else {
@@ -870,9 +821,6 @@ impl WorkerSupervisor {
         }
     }
 
-    /// Forward a credit-backpressured streaming RPC request (`ReqStream` / `StreamCredit` /
-    /// `StreamChunk` / `StreamEnd`) to the worker, transparently falling back to a single-value
-    /// `Req` when the worker did not advertise `"stream"` capability in `WorkerHello`.
     #[allow(clippy::too_many_arguments)]
     pub async fn call_stream(
         self: &Arc<Self>,
@@ -1033,12 +981,8 @@ impl WorkerSupervisor {
                     match outcome {
                         PushOutcome::Sent | PushOutcome::Pending => {
                             if credit_send_err.is_none() {
-                                // Grant local credit BEFORE sending StreamCredit so a fast worker
-                                // chunk can never race ahead of remaining_credits.
                                 worker.pending.grant_stream_credit(id, 1);
                                 if let Err(send_err) = worker.writer.send_stream_credit(id, 1) {
-                                    // Preserve lossless draining of already-buffered chunks and
-                                    // `StreamEnd(None)` / `StreamEnd(Some(_))` from `rx`.
                                     credit_send_err = Some(send_err);
                                 }
                             }
@@ -1094,16 +1038,10 @@ impl WorkerSupervisor {
         }
     }
 
-    /// Update stored configuration (`config_gen += 1`) and enqueue a live `Configure` frame if a
-    /// worker is currently ready, all under `self.state` so concurrent `reconfigure` calls can
-    /// never reorder on the pipe.
     pub fn reconfigure(&self, new_config: Value) -> std::result::Result<(), WireErrorPayload> {
         self.apply_config_update_locked(|_| new_config)
     }
 
-    /// Atomically apply `(path, value)` updates against `SupervisorState::latest_config` using
-    /// Corin dot-path semantics (`split_path`) and push the resulting `Configure` frame if a
-    /// worker is currently ready.
     pub fn update_config_paths(
         &self,
         values: &[(String, Value)],
@@ -1153,8 +1091,6 @@ impl WorkerSupervisor {
         })
     }
 
-    /// Async hot-reconfigure that awaits `Configure` acknowledgement from a live `Ready` worker
-    /// before committing `latest_config` (preventing split-brain on worker validation errors).
     pub async fn reconfigure_async(
         &self,
         new_config: Value,
@@ -1380,9 +1316,6 @@ impl WorkerSupervisor {
         result
     }
 
-    /// Gracefully shut down the active worker (or kill its OS process tree after `shutdown_grace`).
-    /// Also waits for any in-flight `ensure_live()` startup attempt holding `start_gate` to abort
-    /// and clean up before returning.
     pub async fn shutdown(&self) {
         self.shutdown_cancel.cancel();
         let active = {
@@ -1681,7 +1614,6 @@ impl WorkerSupervisor {
                 (stdin, stdout, stderr)
             };
 
-            // Deferred callback slot populated once `live` Arc is constructed.
             let live_slot: Arc<Mutex<Option<std::sync::Weak<LiveWorker>>>> =
                 Arc::new(Mutex::new(None));
             let slot_for_cb = Arc::clone(&live_slot);
@@ -1730,7 +1662,6 @@ impl WorkerSupervisor {
             });
             *live_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&live));
 
-            // If cancelled right as threads came up, tear down immediately on this blocking thread.
             if task_cancel.is_cancelled() {
                 let cancel_err = cancel_payload(&caller_cancelled_flag, "not_executed");
                 live.kill_and_reap_blocking(cancel_err.clone());
@@ -1751,7 +1682,6 @@ impl WorkerSupervisor {
             }
         };
 
-        // Step 1: await `Hello` and negotiate protocol version.
         let hello = tokio::select! {
             biased;
             _ = cancel.cancelled() => {
@@ -1802,7 +1732,6 @@ impl WorkerSupervisor {
             .supports_stream
             .store(hello.supports_stream(), Ordering::Release);
 
-        // Step 2: send initial `Configure` frame and await confirmation.
         if let Err(err) = self
             .send_configure_and_await(&worker, config, cancel, caller_cancel)
             .await
@@ -1813,7 +1742,6 @@ impl WorkerSupervisor {
         Ok(worker)
     }
 
-    /// Invoked from dedicated OS transport I/O threads on pipe EOF/error.
     fn handle_worker_failure_sync(&self, failed: &Arc<LiveWorker>, err: WireErrorPayload) {
         let (prev, should_reap) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1826,7 +1754,6 @@ impl WorkerSupervisor {
                 self.transition_to_failure_state(&mut guard);
                 (Some(p), true)
             } else {
-                // During intentional `Draining` shutdown, `graceful_shutdown_blocking` owns reaping.
                 let draining = matches!(guard.phase, SupervisorPhase::Draining);
                 (None, !draining)
             }
@@ -1837,8 +1764,6 @@ impl WorkerSupervisor {
         drop(prev);
     }
 
-    /// Invoked from async Tokio tasks (`call`, heartbeat watchdog). Performs instant non-blocking
-    /// termination, updates supervisor state outside any blocking drop, and offloads OS reaping.
     async fn handle_worker_failure_async(&self, failed: &Arc<LiveWorker>, err: WireErrorPayload) {
         failed.kill_fast(err.clone());
         let prev = {
@@ -1926,8 +1851,6 @@ impl Drop for WorkerSupervisor {
     }
 }
 
-/// Single source of truth composing launcher-provided capabilities with host-guaranteed
-/// supervision primitives (`env_filtered`, `ManagedChild` process-tree / job-limits / Win32 UI).
 fn merge_host_sandbox_capabilities(
     mut caps: SandboxCapabilities,
     spec: &WorkerSpec,
@@ -1982,9 +1905,6 @@ fn try_resolve_candidate(path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Resolve the worker binary path identically for both SHA-256 verification and `Command::new`
-/// (resolving relative paths against `cwd`, searching filtered `PATH` for bare command names,
-/// and appending `.exe` on Windows when missing).
 pub(crate) fn resolve_worker_binary_path(
     binary_path: &Path,
     cwd: &Path,

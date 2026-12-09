@@ -1,9 +1,3 @@
-# `cargo xtask package-check` 生成的临时消费者工程。
-#
-# 依赖**只**来自解包后的 .crate 产物：sdk / process 用 path 指向解包目录，
-# core / macros 由 `[patch.crates-io]` 把 registry 依赖重定向到解包目录。
-# 这里**不得**出现任何指向仓库源码目录的 path。
-
 [package]
 name = "corin-package-consumer"
 version = "0.0.0"
@@ -11,7 +5,6 @@ edition = "2021"
 rust-version = "1.85"
 publish = false
 
-# 独立 workspace：不吃仓库的 workspace 与成员列表。
 [workspace]
 
 [dependencies]

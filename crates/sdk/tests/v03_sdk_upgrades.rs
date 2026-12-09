@@ -78,7 +78,6 @@ async fn object_envelope_flatten_variant_is_method_stream_and_typed_client() {
     ObjToolService::provide_with_variant(&app.root, impl_arc, Some(Arc::from("sha256-v2")))
         .unwrap();
 
-    // Direct JSON calls with object envelope, Null for 0-arg, omitted Option<u32>, and flatten DTO
     assert_eq!(
         app.root
             .call_iface("obj_tool@1", 1, "ping", Config::Null)
@@ -106,7 +105,6 @@ async fn object_envelope_flatten_variant_is_method_stream_and_typed_client() {
         json!("abc#7")
     );
 
-    // Generated <Trait>Client
     let client = ObjToolClient::new(&app.root);
     assert_eq!(client.ping().await.unwrap(), "pong");
     assert_eq!(

@@ -1,18 +1,3 @@
-//! 流（ADR 0001 §5）：窗口 / 背压 / close / fail / drop / 单件流。
-//!
-//! 这一层与载体解耦：`StreamSink` / `AsyncStream` 是"一次调用产出多块"
-//! 的唯一设施——异步提供者用它的异步一半（`send().await` 自己等窗口），
-//! 非阻塞适配器建在它的非阻塞一半（`push` + `StreamObserver`）上。
-//!
-//! 语义契约（本文件逐条钉死）：
-//! - **窗口**：缓冲里最多 [`STREAM_WINDOW`] 块；窗口满了再推 ⇒ [`PushOutcome::Pending`]
-//!   （不阻塞、不扩容、不丢块）；
-//! - **credit**：消费者每取走一块 ⇒ 恰好唤醒一个等待中的推送者（登记的回调 id 交给
-//!   `StreamObserver`）；
-//! - **收尾恰好一次**：close / fail / 丢弃 三者谁先到谁生效；
-//! - **close 不丢缓冲**（排空后给 `Ok(None)`），**fail 立刻给 `Err`**（缓冲丢弃）；
-//! - **消费者离场** ⇒ 提供者的下一次推送拿到 `Gone`，等待中的 credit 回调也被驳回。
-
 use corin_core::{
     plugin_fn, App, BoxFuture, Config, Ctx, ExternService, Inject, PushOutcome, Result,
     StreamObserver, StreamOutcome, StreamSink, STREAM_WINDOW,
@@ -23,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{oneshot, Notify};
 
-/// 宿主侧（或别的外部设施）看到的流事件。core 不依赖 ABI，所以这里只认事件。
 #[derive(Default)]
 struct Recorder {
     credits: Mutex<Vec<(u64, usize)>>,
@@ -49,7 +33,6 @@ fn recorder(sink: &StreamSink) -> Arc<Recorder> {
     recorder
 }
 
-/// `fail`/`close` 必须唤醒一个正卡在满窗口上的 `send`；否则提供者任务会永久挂起。
 #[tokio::test]
 async fn fail_wakes_a_send_blocked_on_a_full_window() {
     let (sink, mut stream) = StreamSink::new(1);
@@ -57,7 +40,6 @@ async fn fail_wakes_a_send_blocked_on_a_full_window() {
 
     let sender = sink.clone();
     let blocked = tokio::spawn(async move { sender.send(json!(2)).await });
-    // 给 send 一点时间真正进入“等窗口”状态。
     tokio::time::sleep(Duration::from_millis(20)).await;
 
     sink.fail("boom");
@@ -69,7 +51,6 @@ async fn fail_wakes_a_send_blocked_on_a_full_window() {
     assert!(stream.next().await.is_err(), "消费者必须先读到失败原因");
 }
 
-/// 收尾是**广播**：所有克隆出来的 `send` 都可能同时卡在满窗口上。
 #[tokio::test]
 async fn close_wakes_every_send_blocked_on_a_full_window() {
     let (sink, mut stream) = StreamSink::new(1);
@@ -98,7 +79,6 @@ async fn close_wakes_every_send_blocked_on_a_full_window() {
         assert_eq!(outcome, PushOutcome::Gone, "流已收尾，块不能被接受");
     }
 
-    // 消费者在等待期间没有取块：唤醒不依赖它继续读。
     assert_eq!(stream.next().await.unwrap(), Some(json!(1)));
     assert_eq!(stream.next().await.unwrap(), None);
 }
@@ -225,16 +205,11 @@ async fn dropping_the_consumer_marks_the_stream_gone_and_hands_waiting_ids_to_th
     );
 }
 
-/// 失败与数据同时就绪时，失败必须赢：消费者不能读到"已经失败之后"的块。
-///
-/// 这个交错在旧实现里是 select 的随机分支：检查完 fault 后 future 被挂起，
-/// 生产者 push+fail 同时把所有分支变成就绪，下一次轮询抽到 recv 就把块交出去。
 #[tokio::test(flavor = "current_thread")]
 async fn fail_wins_over_buffered_data_when_both_are_ready() {
     for round in 0..200 {
         let (sink, mut stream) = StreamSink::new(STREAM_WINDOW);
         let next = tokio::spawn(async move { stream.next().await });
-        // 让消费者真正挂进 select（current_thread 上这里没有别的任务）。
         tokio::time::sleep(Duration::from_millis(1)).await;
 
         sink.push(json!(1));
@@ -251,10 +226,6 @@ async fn fail_wins_over_buffered_data_when_both_are_ready() {
     }
 }
 
-/// `close` 之后，已经等窗口的 `send` 不得再把块提交进缓冲。
-///
-/// 旧实现的 `select!` 在"窗口腾出位置"与"收尾通知"同时就绪时可能选数据分支；
-/// 消费者已经读到 EOF，下一次 `next()` 又会看到这块数据——结束契约被倒置。
 #[tokio::test(flavor = "current_thread")]
 async fn close_prevents_a_pending_send_from_committing_after_eof() {
     for round in 0..200 {
@@ -272,7 +243,6 @@ async fn close_prevents_a_pending_send_from_committing_after_eof() {
         );
 
         assert_eq!(stream.next().await.unwrap(), Some(json!(1)));
-        // 同一个 poll 里关流：此时 sender 的"位置"与"收尾"两个分支都已就绪。
         sink.close();
 
         let outcome = tokio::time::timeout(Duration::from_secs(1), sender)
@@ -315,9 +285,6 @@ async fn send_waits_for_room_instead_of_failing() {
     assert_eq!(stream.next().await.unwrap(), Some(json!(3)));
 }
 
-// ---------------------------------------------------------------- 服务侧（默认实现与 T1）
-
-/// 只会返回值的服务：不实现 `call_stream` ⇒ 走默认实现（长度 1 的流）。
 struct ValueProvider;
 
 impl ExternService for ValueProvider {
@@ -348,7 +315,6 @@ impl ExternService for ValueProvider {
     }
 }
 
-/// 跨窗口推 6 块的服务：`send().await` 自己等窗口——T1 的背压写法，零 ABI。
 struct ChunkProvider;
 
 impl ExternService for ChunkProvider {
@@ -443,10 +409,6 @@ async fn a_t1_provider_can_stream_across_the_window() {
     );
 }
 
-/// 一个真正的异步流提供者：先挂起，再产生一个与流无关的副作用。
-///
-/// 它不检查 `sink` 是否还活着——这正是旧实现泄漏后台任务的形态：
-/// 丢弃流或关闭 App 都不会让它醒来。
 struct SlowProvider {
     started: Arc<AtomicBool>,
     side_effect: Arc<AtomicBool>,
@@ -503,7 +465,6 @@ async fn wait_until(flag: &AtomicBool) {
     panic!("等待条件超时");
 }
 
-/// `App::close` 必须取消并等待原生流任务，而不是返回后让它继续跑副作用。
 #[tokio::test]
 async fn app_close_cancels_and_waits_for_a_native_stream_task() {
     let started = Arc::new(AtomicBool::new(false));
@@ -533,7 +494,6 @@ async fn app_close_cancels_and_waits_for_a_native_stream_task() {
     );
 }
 
-/// 丢弃消费者同样是取消信号：提供者不能继续跑与流无关的副作用。
 #[tokio::test]
 async fn dropping_the_stream_cancels_its_native_provider_task() {
     let started = Arc::new(AtomicBool::new(false));
@@ -562,16 +522,10 @@ async fn dropping_the_stream_cancels_its_native_provider_task() {
     app.close().await;
 }
 
-/// 一个把“结果就绪”交给测试控制的 provider。
-///
-/// 首次轮询（`call_iface_stream` 的同步预跑）必须返回 `Pending`；测试随后
-/// 丢弃流（制造取消），再放行 `oneshot`，让取消与结果在后台任务第一次轮询时
-/// **同时就绪**。
 struct CancelRaceProvider {
     gate: Arc<Mutex<Option<oneshot::Sender<()>>>>,
     side_effect: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
-    /// `true`：先让后台任务跑到自己的挂起点，再制造“取消 + 结果”同时就绪。
     enter_first: bool,
     entered: Arc<Notify>,
 }
@@ -621,12 +575,8 @@ impl ExternService for CancelRaceProvider {
         let enter_first = self.enter_first;
         let entered = self.entered.clone();
         Box::pin(async move {
-            // 这个 guard 在 future 完成或**被取消丢弃**时都会置位，测试据此
-            // 知道后台任务已经做出选择，不必靠 sleep 猜调度。
             let _finished = DropFlag(finished);
             if enter_first {
-                // 首次同步预跑停在这里；后台任务下一次轮询会走到 `entered`，
-                // 然后挂进 core 的 select。测试收到通知后再制造双分支就绪。
                 tokio::task::yield_now().await;
                 entered.notify_one();
             }
@@ -638,7 +588,6 @@ impl ExternService for CancelRaceProvider {
     }
 }
 
-/// 每个场景 1000 轮反复制造“取消 + 结果同时就绪”，断言取消永远赢。
 async fn run_cancel_race(enter_first: bool) {
     let gate = Arc::new(Mutex::new(None));
     let side_effect = Arc::new(AtomicBool::new(false));
@@ -668,17 +617,14 @@ async fn run_cancel_race(enter_first: bool) {
             .expect("call_stream 必须同步登记结果闸门");
 
         if enter_first {
-            // 先让后台任务开到 core 的 select 并挂起，再制造双分支就绪。
             tokio::time::timeout(Duration::from_secs(1), entered.notified())
                 .await
                 .expect("后台任务必须先进入等待");
         }
 
-        // 取消先发生；随后结果才就绪。
         drop(stream);
         tx.send(()).expect("业务 future 仍持有接收端");
 
-        // 等后台任务真正做出选择（不能靠 sleep 猜）。
         for _ in 0..100 {
             if finished.load(Ordering::SeqCst) {
                 break;
@@ -698,13 +644,11 @@ async fn run_cancel_race(enter_first: bool) {
     app.close().await;
 }
 
-/// 取消先于后台任务启动：即使结果随后就绪，也不得跑业务 future。
 #[tokio::test(flavor = "current_thread")]
 async fn cancel_before_task_start_wins_when_result_is_already_ready() {
     run_cancel_race(false).await;
 }
 
-/// 后台任务已经挂进 `select!`：取消与结果同时就绪时，取消分支必须固定优先。
 #[tokio::test(flavor = "current_thread")]
 async fn cancel_wins_when_waiting_task_sees_cancel_and_result_ready_together() {
     run_cancel_race(true).await;
@@ -787,7 +731,6 @@ async fn fail_error_preserves_concrete_error_type_and_drops_buffer() {
         .expect("首次 next() 必须能直接 downcast 到原始错误类型");
     assert_eq!(recovered, &typed_err);
 
-    // 再次轮询仍返回可读错误，不能静默变成 Ok(None)。
     let second = stream.next().await.expect_err("再次轮询仍须返回错误");
     assert_eq!(second.to_string(), "upstream 429");
     assert_eq!(recorder.finished.lock().unwrap().len(), 1);
@@ -862,7 +805,6 @@ async fn fail_after_drain_delivers_buffered_chunks_then_typed_error_and_reports_
     assert_eq!(sink.fail_after_drain(typed_err.clone()), PushOutcome::Sent);
     assert_eq!(sink.send(json!("c")).await, PushOutcome::Gone);
 
-    // Observer immediately sees Failed (not Closed).
     {
         let finished = recorder.finished.lock().unwrap();
         assert_eq!(finished.len(), 1);
@@ -875,7 +817,6 @@ async fn fail_after_drain_delivers_buffered_chunks_then_typed_error_and_reports_
         );
     }
 
-    // Consumer drains all buffered items before observing Err(typed_err).
     assert_eq!(stream.next().await.unwrap(), Some(json!("a")));
     assert_eq!(stream.next().await.unwrap(), Some(json!("b")));
     let err = stream
@@ -883,7 +824,6 @@ async fn fail_after_drain_delivers_buffered_chunks_then_typed_error_and_reports_
         .await
         .expect_err("buffered chunks drained; must deliver trailing error");
     assert_eq!(err.downcast_ref::<StructuredStreamErr>(), Some(&typed_err));
-    // Subsequent poll still reports error, never silently turns into Ok(None).
     assert!(stream.next().await.is_err());
 }
 
@@ -958,7 +898,6 @@ async fn custom_stream_window_and_async_stream_precheck_and_t1_tracing() {
         }
     }
 
-    // 1. call_iface without TraceSink still captures scope_correlation across task spawn.
     let app_no_trace = App::new();
     let observed_cid = Arc::new(Mutex::new(None));
     let svc_no_trace = Arc::new(CustomAsyncStreamSvc {
@@ -977,7 +916,6 @@ async fn custom_stream_window_and_async_stream_precheck_and_t1_tracing() {
             .call_iface("custom-stream@1", 1, "value", json!({}))
     })
     .await;
-    // Polled OUTSIDE scope_correlation on a spawned task: correlation_id must still be captured!
     let res = tokio::spawn(fut).await.unwrap().unwrap();
     assert_eq!(res, json!("ok-val"));
     assert_eq!(
@@ -986,7 +924,6 @@ async fn custom_stream_window_and_async_stream_precheck_and_t1_tracing() {
     );
     app_no_trace.close().await;
 
-    // 2. Custom stream_window, T1 TraceRecord emission, and pre-check rejecting disposed caller fiber.
     let app = App::new();
     let traces = Arc::new(Mutex::new(Vec::new()));
     assert!(app.set_trace_sink(Arc::new(TraceCollector(traces.clone()))));
@@ -1012,7 +949,6 @@ async fn custom_stream_window_and_async_stream_precheck_and_t1_tracing() {
         .await
         .unwrap();
 
-    // Give spawned stream task a tick to finish recording trace.
     tokio::task::yield_now().await;
     {
         let list = traces.lock().unwrap();
@@ -1028,7 +964,6 @@ async fn custom_stream_window_and_async_stream_precheck_and_t1_tracing() {
         );
     }
 
-    // 3. Disposing caller fiber before call_iface_stream must fail BEFORE invoking call_stream!
     let calls_before = calls.load(Ordering::SeqCst);
     let caller_ctx_slot: Arc<Mutex<Option<Ctx>>> = Arc::new(Mutex::new(None));
     let slot_in = caller_ctx_slot.clone();
@@ -1060,7 +995,6 @@ async fn custom_stream_window_and_async_stream_precheck_and_t1_tracing() {
         "disposed caller must never trigger call_stream side effects"
     );
 
-    // 4. AsyncStream cancel emits structured StreamError (not untyped plain string).
     let slow_app = app_with(
         "slow-structured",
         Arc::new(SlowProvider {
@@ -1135,7 +1069,6 @@ async fn c_strm_1_2_3_clean_close_trace_no_sleep_payload_no_double_box_and_panic
                 "clean_then_yield" => Box::pin(async move {
                     let _ = sink.send(json!("item-1")).await;
                     sink.close();
-                    // 模拟 close() 之后仍有异步收尾（如刷 usage / 关连接）
                     tokio::task::yield_now().await;
                     Ok(())
                 }),
@@ -1164,7 +1097,6 @@ async fn c_strm_1_2_3_clean_close_trace_no_sleep_payload_no_double_box_and_panic
         .provide_iface("strm-edge@1", Arc::new(StreamEdgeSvc))
         .unwrap();
 
-    // 1. C-STRM-1: close() + EOF 后立刻 drop(stream)，不得取消提供者也不必 sleep 即见 Outcome::Ok
     {
         let mut s = app
             .root
@@ -1181,7 +1113,6 @@ async fn c_strm_1_2_3_clean_close_trace_no_sleep_payload_no_double_box_and_panic
         assert_eq!(rec.outcome, Outcome::Ok);
     }
 
-    // 2. C-STRM-2 & C-STRM-3: fail_after_drain_payload 保留 ErrorPayload 且与 TraceSink 结局一致
     {
         let mut s = app
             .root
@@ -1201,7 +1132,6 @@ async fn c_strm_1_2_3_clean_close_trace_no_sleep_payload_no_double_box_and_panic
         assert_eq!(rec.outcome, Outcome::Err("primary_code".into()));
     }
 
-    // 3. C-STRM-3: 同步前缀 panic 必须记录 host_panic 而不是 host_cancel
     let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _ = app
             .root

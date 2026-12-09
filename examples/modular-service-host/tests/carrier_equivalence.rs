@@ -66,7 +66,6 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
     }));
     let client = EquivContractClient::new(&app.root);
 
-    // 1. Success call + TraceRecord Ok + CallInterceptor Value detail
     let before_tr = traces.lock().unwrap().len();
     assert_eq!(
         client.echo("hello".into()).await.unwrap(),
@@ -86,7 +85,6 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         "{label}"
     );
 
-    // 2. Structured ErrorPayload preservation (code, category, certainty, retry, detail) + TraceRecord
     let before_err_tr = traces.lock().unwrap().len();
     let err = client.echo("fail".into()).await.unwrap_err();
     let payload = to_error_payload(err.as_ref());
@@ -108,7 +106,6 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         );
     }
 
-    // 3. Pre-dispatch cancellation (already-cancelled CancelToken)
     let before_pre_cancel_tr = traces.lock().unwrap().len();
     let pre_cancel = CancelToken::new();
     pre_cancel.cancel();
@@ -130,7 +127,6 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         assert_eq!(rec.outcome, Outcome::Err("host_cancel".into()), "{label}");
     }
 
-    // 4. Cooperative cancellation in-flight (full ErrorPayload fields + TraceRecord)
     let before_cancel_tr = traces.lock().unwrap().len();
     let cancel = CancelToken::new();
     let cancel_trigger = cancel.clone();
@@ -157,7 +153,6 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         assert_eq!(rec.outcome, Outcome::Err("host_cancel".into()), "{label}");
     }
 
-    // 5. Deadline / timeout via CallOptions
     let before_timeout_tr = traces.lock().unwrap().len();
     let timeout_err = EquivContractClient::new(&app.root)
         .with_options(CallOptions::new().with_timeout(Duration::from_millis(60)))
@@ -183,12 +178,10 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         "{label}"
     );
 
-    // 6. Concurrent multiplexing (causal proof): fast `echo` must complete BEFORE `slow_wait` is cancelled.
     let conc_cancel = CancelToken::new();
     let slow_client = EquivContractClient::new(&app.root)
         .with_options(CallOptions::new().with_cancel(conc_cancel.clone()));
     let slow_task = tokio::spawn(async move { slow_client.slow_wait().await });
-    // Let `slow_wait` enter in-flight state (5s sleep unless cancelled), then call `echo` while it is blocked.
     tokio::time::sleep(Duration::from_millis(40)).await;
     let fast_res =
         tokio::time::timeout(Duration::from_millis(500), client.echo("concurrent".into()))
@@ -196,7 +189,6 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
             .unwrap_or_else(|_| panic!("{label}: fast echo serialized behind in-flight slow_wait"))
             .unwrap();
     assert_eq!(fast_res, "echo:concurrent", "{label}");
-    // Only cancel `slow_wait` after `echo` has already completed.
     conc_cancel.cancel();
     let slow_res = tokio::time::timeout(Duration::from_secs(1), slow_task)
         .await
@@ -208,7 +200,6 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         "{label}"
     );
 
-    // 7. Clean stream close -> all chunks + EOF + TraceRecord Outcome::Ok (not cancelled!)
     let before_stream = traces.lock().unwrap().len();
     let mut stream = client.count_stream(3, false).unwrap();
     let mut chunks = Vec::new();
@@ -234,7 +225,6 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         );
     }
 
-    // 8. Consumer mid-stream abandon (drop AsyncStream early) leaves carrier healthy
     {
         let mut abandoned = client.count_stream(5, false).unwrap();
         let first = abandoned.next().await.unwrap();
@@ -246,7 +236,6 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         "{label}"
     );
 
-    // 9. Stream fail_after_drain preserves buffered chunks before delivering ErrorPayload + TraceRecord
     let before_fail_stream = traces.lock().unwrap().len();
     let mut failing = client.count_stream(2, true).unwrap();
     let mut seen = Vec::new();
@@ -285,7 +274,6 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         );
     }
 
-    // 10. Stream producer panic surfaces identical host_panic ErrorPayload + TraceRecord on T1 and T3
     let before_panic_stream = traces.lock().unwrap().len();
     let mut panicking = client.panic_stream().unwrap();
     let mut panic_err = None;
@@ -317,7 +305,6 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
         assert_eq!(rec.outcome, Outcome::Err("host_panic".into()), "{label}");
     }
 
-    // 11. Auth hook denies both T1 and T3 identically
     let before_auth = traces.lock().unwrap().len();
     app.set_call_auth_hook(Some(Arc::new(|_caller, _svc, _m| Err("denied".into()))));
     let auth_err = client.echo("blocked".into()).await.unwrap_err();
@@ -343,7 +330,6 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
 
 #[tokio::test]
 async fn t1_and_t3_carriers_satisfy_identical_client_contract_matrix() {
-    // T1 carrier
     {
         let app = App::new();
         let traces = Arc::new(Mutex::new(Vec::new()));
@@ -353,7 +339,6 @@ async fn t1_and_t3_carriers_satisfy_identical_client_contract_matrix() {
         app.close().await;
     }
 
-    // T3 carrier (same EquivContract trait served via ExternServiceWorkerAdapter + serve_extern_service)
     {
         let app = App::new();
         let traces = Arc::new(Mutex::new(Vec::new()));

@@ -1,5 +1,3 @@
-//! Regression tests for P1/P2 findings in `corin-sdk` and `corin-macros`.
-
 use corin::core::Dyn;
 
 #[test]

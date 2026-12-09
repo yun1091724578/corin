@@ -1,12 +1,3 @@
-//! Generic NDJSON stdio transport for out-of-process T3 workers:
-//! - Single audited blocking I/O thread launcher (`spawn_io_thread`, tracked in `xtask arch`);
-//! - Non-blocking priority-queued `FrameWriter` backed by a dedicated stdin writer OS thread so
-//!   Tokio worker threads NEVER block on OS pipe `write_all` and `Ping`/`Cancel`/`Shutdown` are
-//!   never head-of-line blocked behind queued request payloads;
-//! - Bounded stdout line reader routing `Hello`, `Res`, and `Pong` frames to async waiters;
-//! - Bounded stderr drain retaining a small diagnostic ring tail (prevents pipe-buffer deadlock);
-//! - Multiplexed `PendingTable` that deterministically fails every in-flight request on disconnect.
-
 use crate::wire::{
     read_bounded_line, BoundedLine, HostToWorker, WireErrorCodes, WireErrorPayload, WorkerHello,
     WorkerToHost,
@@ -36,7 +27,6 @@ struct StreamSlot {
     remaining_credits: u32,
 }
 
-/// Multiplexed request correlation table shared between host callers and transport I/O threads.
 pub(crate) struct PendingTable {
     next_id: AtomicU64,
     next_ping: AtomicU64,
@@ -135,7 +125,6 @@ impl PendingTable {
         let tx = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let Some(slot) = guard.streams.get_mut(&id) else {
-                // Late frame for an already-cancelled or settled stream is silently ignored.
                 return Ok(());
             };
             if slot.remaining_credits == 0 {
@@ -200,7 +189,6 @@ impl PendingTable {
         if let Some(tx) = tx {
             let _ = tx.send(reply);
         }
-        // Late replies for already-cancelled or already-settled IDs are silently discarded.
     }
 
     pub(crate) fn complete_pong(&self, seq: u64) {
@@ -213,7 +201,6 @@ impl PendingTable {
         }
     }
 
-    /// Atomically mark this transport closed and settle every waiting handshake, request, and ping.
     pub(crate) fn fail_all(&self, err: WireErrorPayload) {
         let (hello, requests, streams, pongs) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -249,7 +236,6 @@ impl PendingTable {
     }
 }
 
-/// Bounded ring buffer capturing the trailing bytes of worker stderr for crash diagnostics.
 #[derive(Default)]
 pub(crate) struct StderrTail {
     state: Mutex<(VecDeque<u8>, bool)>,
@@ -304,9 +290,6 @@ struct WriterQueue {
     data: VecDeque<(Option<u64>, Vec<u8>)>,
 }
 
-/// Typed enqueue outcome distinguishing transient backpressure / caller-side protocol limits
-/// (`Overloaded`, worker stays healthy) from fatal pipe closure / control-plane wedging
-/// (`Broken`, worker must be torn down).
 #[derive(Debug, Clone)]
 pub(crate) enum SendFrameError {
     Overloaded(WireErrorPayload),
@@ -327,11 +310,6 @@ pub(crate) enum CancelDisposition {
     DispatchedToWorker,
 }
 
-/// Non-blocking, priority-queued NDJSON frame writer backed by a dedicated OS pipe writer thread.
-///
-/// Callers on Tokio worker threads never execute synchronous `ChildStdin::write_all` syscalls or
-/// block on a wedged OS pipe buffer. Control frames (`Ping`, `Cancel`, `Shutdown`) drain ahead of
-/// queued `Req`/`Configure` payloads.
 pub(crate) struct FrameWriter {
     max_frame_bytes: usize,
     error_codes: WireErrorCodes,
@@ -356,9 +334,6 @@ impl FrameWriter {
         }
     }
 
-    /// Coalesce stream flow-control credits per active `id` in O(1) memory so bursts across
-    /// many concurrent streams can never exhaust `WRITER_CONTROL_QUEUE_CAP` or tear down a
-    /// healthy worker.
     pub(crate) fn send_stream_credit(
         &self,
         id: u64,
@@ -440,9 +415,6 @@ impl FrameWriter {
             return Err(SendFrameError::Broken(err));
         }
         if let Some(target_id) = cancel_target_id {
-            // Causal ordering invariant: if `Req(target_id)` is still queued in `guard.data` and
-            // has NOT been written to the pipe yet, excise it in-place so `Cancel` can never
-            // overtake `Req` and the worker never executes a cancelled request.
             if Self::excise_unsent_request_and_clear_credits(&mut guard, target_id) {
                 return Ok(());
             }
@@ -491,9 +463,6 @@ impl FrameWriter {
         false
     }
 
-    /// Cancel a previously enqueued request: excises it in-place if still buffered in memory
-    /// (`ExcisedBeforeSend`, provably `not_executed`), otherwise enqueues a best-effort `Cancel`
-    /// control frame (`DispatchedToWorker`, `unknown`).
     pub(crate) fn cancel_request(&self, target_id: u64, reason: String) -> CancelDisposition {
         let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         if Self::excise_unsent_request_and_clear_credits(&mut guard, target_id) {
@@ -515,8 +484,6 @@ impl FrameWriter {
         CancelDisposition::DispatchedToWorker
     }
 
-    /// Non-blocking graceful close: drops queued data frames, allows already-enqueued control
-    /// frames (e.g. `Shutdown`) to flush, and then wakes the writer thread to drop `ChildStdin`.
     pub(crate) fn close_after_control(&self) {
         let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         guard.closed = true;
@@ -527,8 +494,6 @@ impl FrameWriter {
         self.ready.notify_all();
     }
 
-    /// Non-blocking emergency close: drops ALL queued frames (control + data) and wakes the
-    /// writer thread immediately so no stale frames are written to a dying pipe.
     pub(crate) fn close_immediate(&self) {
         self.mark_broken();
     }
@@ -577,7 +542,6 @@ impl FrameWriter {
     }
 }
 
-/// Single audited OS I/O thread launcher for worker stdio pipes (tracked by `xtask arch`).
 fn spawn_io_thread<F>(name: &str, f: F) -> std::io::Result<std::thread::JoinHandle<()>>
 where
     F: FnOnce() + Send + 'static,
@@ -591,8 +555,6 @@ pub(crate) struct PipeHandles {
     pub(crate) stderr: ChildStderr,
 }
 
-/// Launch the dedicated stdin writer, bounded stdout reader, and stderr drain OS threads for a
-/// live worker process.
 pub(crate) fn start_pipe_io(
     pipes: PipeHandles,
     max_frame_bytes: usize,
@@ -836,7 +798,6 @@ mod tests {
         writer
             .send_frame(&HostToWorker::Ping { seq: 1 })
             .expect("ping must still fit in control queue");
-        // Cancelling stream 99 discards its pending coalesced credits.
         let _ = writer.cancel_request(99, "host_cancel".to_string());
 
         let b1 = writer.next_batch().expect("ping first");

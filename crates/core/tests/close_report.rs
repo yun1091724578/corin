@@ -1,5 +1,3 @@
-//! 结构化关闭报告（`CloseReport`）与三段生命周期等待预算（`LifecyclePolicy`）验收测试。
-
 use corin_core::{
     plugin_fn, App, CleanupErrorKind, CloseStatus, Config, Ctx, Disposable, FiberState, Inject,
     LifecyclePolicy, ReloadDeferred,
@@ -171,7 +169,6 @@ async fn drain_timeout_ms_defers_stuck_scoped_task_and_reports_timed_out() {
         let started = started_task.clone();
         Box::pin(async move {
             ctx.spawn_scoped(move |_cancel| async move {
-                // 故意忽略取消信号，直到外部放行。
                 started.notify_one();
                 release.notified().await;
                 exited.store(true, Ordering::SeqCst);
@@ -399,7 +396,6 @@ async fn concurrent_dispose_with_report_deduplicates_errors_and_clears_hooks_aft
     let entered = Arc::new(tokio::sync::Notify::new());
     let entered_disposer = entered.clone();
 
-    // 在根上下文挂一个 hook，验证 close_with_report 超时后 wait_background_cleanups 返回时 hook 已清空。
     app.root.on("root/hook", |_| Box::pin(async { None }));
     assert_eq!(app.store.hook_count("root/hook"), 1);
 
@@ -422,7 +418,6 @@ async fn concurrent_dispose_with_report_deduplicates_errors_and_clears_hooks_aft
     });
     let fiber = app.plugin(plugin, Config::Null).await.expect("挂载成功");
 
-    // 两个调用方并发调用 dispose_with_report：应各自看到精确且不重复的两条错误。
     let f1 = fiber.clone();
     let f2 = fiber.clone();
     let t1 = tokio::spawn(async move { f1.dispose_with_report(None).await });
@@ -448,7 +443,6 @@ async fn concurrent_dispose_with_report_deduplicates_errors_and_clears_hooks_aft
         r2.errors
     );
 
-    // 再测试 App::close_with_report 超时后，wait_background_cleanups 返回时全局 hook 已确定性清空。
     let app2 = App::new();
     app2.root.on("close/hook", |_| Box::pin(async { None }));
     assert_eq!(app2.store.hook_count("close/hook"), 1);
@@ -543,7 +537,6 @@ async fn fail_dispose_effects_respects_dispose_timeout_and_preserves_lifo() {
         *order.lock().unwrap()
     );
 
-    // 放行前关闭 App：必须看到 TimedOut 且 errors 非空（带明确归因）。
     let store = app.store.clone();
     let close = app.close_with_report(None).await;
     assert_eq!(close.status, CloseStatus::TimedOut);
@@ -598,15 +591,11 @@ async fn child_prior_timeout_is_attributed_in_app_close_with_report() {
     let child_fiber = app.plugin(plugin, Config::Null).await.expect("挂载成功");
     started.notified().await;
 
-    // 子 fiber 先单独因 drain_timeout_ms 超时关闭：其 DisposeDone 已完成（已从 root 摘除），
-    // 但后台仍留有 BackgroundCleanupGuard 跟踪未退出任务。
     let child_rep = child_fiber.dispose_with_report(None).await;
     assert_eq!(child_rep.status, CloseStatus::TimedOut);
     assert!(child_rep.still_running);
     assert!(!child_rep.errors.is_empty());
 
-    // 之后再以无超时的 `App::close_with_report(None)` 关闭整个 App：
-    // 收集器晚于子 fiber 报错挂载，但仍须返回 `TimedOut` 且给出非空子 fiber 归因。
     let store = app.store.clone();
     let app_rep = tokio::time::timeout(Duration::from_secs(2), app.close_with_report(None))
         .await
@@ -713,8 +702,6 @@ async fn restart_unload_respects_dispose_timeout_and_blocks_overlapping_load() {
     let fiber = app.plugin(plugin, Config::Null).await.expect("初装成功");
     assert_eq!(apply_count.load(Ordering::SeqCst), 1);
 
-    // 触发 restart：旧代次 disposer 卡住超过 dispose_timeout_ms，必须及时返回且不得进入第 2 次 apply。
-    // 这只是暂态：返回 `ReloadDeferred`（等待清理），停在 Pending 而非 Failed。
     let err = tokio::time::timeout(Duration::from_secs(2), fiber.restart())
         .await
         .expect("restart 卸载必须受 dispose_timeout_ms 约束，不得永久挂死")
@@ -737,7 +724,6 @@ async fn restart_unload_respects_dispose_timeout_and_blocks_overlapping_load() {
     );
     assert!(fiber.pending_background_cleanups() >= 1);
 
-    // 后台清理未完成时再次 update：同样推迟，不得并发装载新一代。
     let err2 = fiber
         .update(Config::Null)
         .await
@@ -747,7 +733,6 @@ async fn restart_unload_respects_dispose_timeout_and_blocks_overlapping_load() {
         .is_some_and(ReloadDeferred::is_waiting_for_cleanup));
     assert_eq!(apply_count.load(Ordering::SeqCst), 1);
 
-    // 放行旧代次 disposer：清理归零后无需人工干预，自动装载新一代。
     release.notify_one();
     tokio::time::timeout(Duration::from_secs(2), fiber.wait_background_cleanups())
         .await
@@ -782,7 +767,6 @@ async fn wait_state(fiber: &Arc<corin_core::Fiber>, want: FiberState) {
     });
 }
 
-/// 提供者重启时消费者卸载慢于 drain 预算：提供者不得永久卡在 Failed，清理归零后自动恢复。
 #[tokio::test]
 async fn provider_restart_with_slow_consumer_auto_recovers_after_cleanup() {
     let app = App::new();
@@ -827,13 +811,11 @@ async fn provider_restart_with_slow_consumer_auto_recovers_after_cleanup() {
     release.notify_one();
     wait_state(&provider_fiber, FiberState::Active).await;
     wait_state(&consumer_fiber, FiberState::Active).await;
-    // 新一代消费者又注册了等待同一 Notify 的 disposer：关闭前先放行。
     release.notify_one();
     let close = app.close_with_report(None).await;
     assert_eq!(close.status, CloseStatus::Completed);
 }
 
-/// 提供者消失时消费者卸载慢于 dispose 预算：提供者回来后消费者应自动重新激活。
 #[tokio::test]
 async fn consumer_slow_unload_on_provider_loss_reactivates_when_provider_returns() {
     let app = App::new();
@@ -869,13 +851,11 @@ async fn consumer_slow_unload_on_provider_loss_reactivates_when_provider_returns
     wait_state(&consumer_fiber, FiberState::Pending).await;
     assert!(consumer_fiber.error().is_none(), "暂态清理超时不得记成错误");
 
-    // 清理未归零时提供者就回来：消费者等清理归零后再激活。
     app.plugin(provider, Config::Null).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(consumer_fiber.state(), FiberState::Pending);
     release.notify_one();
     wait_state(&consumer_fiber, FiberState::Active).await;
-    // 新一代消费者又注册了等待同一 Notify 的 disposer：关闭前先放行。
     release.notify_one();
     let close = app.close_with_report(None).await;
     assert_eq!(close.status, CloseStatus::Completed);

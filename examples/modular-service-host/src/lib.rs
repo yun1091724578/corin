@@ -1,9 +1,3 @@
-//! Non-agent single-process modular service host combining:
-//! - T1 `#[corin::service]` (`kv@1`, `policy@1`, `gateway@1`)
-//! - `volatile_paths` hot config update (`policy@1` `max_value_bytes`)
-//! - T3 `corin-process` supervised worker (`compute@1` + `MethodIoSchema`)
-//! - Multi-hop `scope_correlation` + `TraceSink` attribution
-
 use corin::{CallContext, ErrorPayload};
 use corin_core::{scope_correlation, BoxFuture, CallOptions, Config, Ctx, Inject, Plugin, Result};
 use corin_process::{
@@ -17,10 +11,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 pub mod carrier_equiv_contract;
-
-// ============================================================================
-// 1. T1 `kv@1` service
-// ============================================================================
 
 #[corin::service(name = "kv", version = 1, envelope = "object")]
 pub trait KvContract {
@@ -96,10 +86,6 @@ impl Plugin for KvPlugin {
         })
     }
 }
-
-// ============================================================================
-// 2. T1 `policy@1` service with `volatile_paths` hot-update
-// ============================================================================
 
 #[corin::service(name = "policy", version = 1, envelope = "object")]
 pub trait PolicyContract {
@@ -212,10 +198,6 @@ impl Plugin for PolicyPlugin {
     }
 }
 
-// ============================================================================
-// 3. T3 `compute@1` contract & plugin factory (`corin-process` + `MethodIoSchema`)
-// ============================================================================
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComputeReply {
     pub transformed: String,
@@ -278,10 +260,6 @@ pub fn compute_process_plugin(worker_path: PathBuf) -> ProcessPlugin {
         .with_method_schema("transform", transform_schema);
     ProcessPlugin::new("modular-compute", cfg)
 }
-
-// ============================================================================
-// 4. T1 `gateway@1` orchestrator (`policy@1` -> `compute@1` -> `kv@1`)
-// ============================================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GatewayReply {

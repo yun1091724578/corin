@@ -1,8 +1,3 @@
-//! Public plugin identity: version is optional metadata, never ABI.
-//!
-//! A plugin that does not declare a version must keep working. The loader and
-//! host may use this for diagnostics; it is not an authorization or ABI gate.
-
 use corin_core::{BoxFuture, Config, Ctx, Inject, Plugin, PluginKey, Result};
 use std::sync::Arc;
 

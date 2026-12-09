@@ -1,10 +1,6 @@
-//! Single audited blocking-I/O offload boundary for Corin hosts and plugins.
-
 use crate::CancelToken;
 use std::fmt;
 
-/// Outcome error of [`run_blocking_io`] distinguishing pre-start cancellation, in-flight
-/// cancellation, and task failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockingError {
     CancelledBeforeStart(String),
@@ -24,8 +20,6 @@ impl fmt::Display for BlockingError {
 
 impl std::error::Error for BlockingError {}
 
-/// Run a synchronous filesystem or OS subprocess helper on Tokio's blocking thread pool while
-/// honoring cooperative cancellation before dispatch and while awaiting completion.
 pub async fn run_blocking_io<T, F>(
     cancel: CancelToken,
     op: F,

@@ -1,14 +1,3 @@
-//! M3：intercept 消费点（G3）——**提供者侧**读 `d(k) ⊕ ι(k)`（论文 §6.3，右偏）。
-//!
-//! 语义（SDK方案.md §4 M3）：
-//! - 提供者在**被调用时**拿到一个合并后的实参：`merge(组件声明 d, context 携带的 ι)`；
-//! - **右偏**：context 携带的覆盖组件声明；链条优先级 = 最近 intercept 层 > 祖先层 > 组件声明；
-//! - `d` 来自调用者 fiber 的 `inject: { svc: <config> }` 声明，`ι` 来自 `ctx.intercept` 链；
-//! - 两条通道：① 论文的（经 `ExternService::call` 的 `caller_meta` 到达提供者）；
-//!   ② 引擎便利 `ctx.resolved_config()`（**明确不是** Def 26 的 d(k)，是消费侧自省面）。
-//!
-//! 策略留给提供者：内核只**传递**合并结果，不做访问控制裁决。
-
 use corin_core::{
     App, CallContext, Config, Ctx, ExternService, FiberState, Inject, Plugin, ResolvedConfig,
     Result,
@@ -18,9 +7,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-// ------------------------------------------------------------------ 夹具
-
-/// 回声提供者：把**提供者侧读到的**合并元数据原样回抛，断言因此能从调用点做。
 struct Echo;
 
 impl ExternService for Echo {
@@ -47,7 +33,6 @@ impl ExternService for Echo {
     }
 }
 
-/// 记账提供者：把每次调用看到的 `caller_meta`（`None` ⇒ `null`）记进**本测试自己的**槽。
 struct Recorder(&'static Mutex<Vec<Config>>);
 
 impl ExternService for Recorder {
@@ -69,7 +54,6 @@ impl ExternService for Recorder {
         _method: String,
         _args: Config,
     ) -> corin_core::BoxFuture<Result<Config>> {
-        // 先同步记账（锁立刻释放），再返回。
         self.0
             .lock()
             .unwrap()
@@ -78,7 +62,6 @@ impl ExternService for Recorder {
     }
 }
 
-/// 提供者插件：激活时把 `service` 以 `"svc"` 之名暴露出去。
 fn provider(name: &'static str, service: Arc<dyn ExternService>) -> Arc<dyn Plugin> {
     corin_core::plugin_fn(name, Inject::default(), move |ctx: Ctx, _config: Config| {
         let service = service.clone();
@@ -89,7 +72,6 @@ fn provider(name: &'static str, service: Arc<dyn ExternService>) -> Arc<dyn Plug
     })
 }
 
-/// 消费者插件：不做事，只把自己的 ctx 交出来——`inject` 声明挂在**它的**链上。
 fn consumer(
     name: &'static str,
     slot: &'static Mutex<Option<Ctx>>,
@@ -107,7 +89,6 @@ fn captured(slot: &Mutex<Option<Ctx>>) -> Ctx {
     slot.lock().unwrap().clone().expect("消费者应已装载")
 }
 
-/// 从给定调用点调一次服务，取回提供者回抛的 `meta`。
 async fn meta_at(ctx: &Ctx) -> Config {
     let answer = ctx
         .call_iface("svc", 1, "hello", json!({}))
@@ -126,11 +107,8 @@ async fn until(what: &str, mut ready: impl FnMut() -> bool) {
     panic!("等待超时：{what}");
 }
 
-// ------------------------------------------------------------------ 测试 1
-
 static T1_CTX: Mutex<Option<Ctx>> = Mutex::new(None);
 
-/// M3-1：提供者看到的是**声明与上下文两路合并**的结果（论文的单一实参形态）。
 #[tokio::test]
 async fn providers_see_the_merged_metadata_of_declaration_and_context() {
     let app = App::new();
@@ -138,7 +116,6 @@ async fn providers_see_the_merged_metadata_of_declaration_and_context() {
         .await
         .unwrap();
 
-    // 祖先层 = context 携带的 ι；消费者自己声明 d = { a: 1 }。
     let site = app.root.intercept("svc", json!({ "b": 2 }));
     let consumer = consumer(
         "t1-consumer",
@@ -154,11 +131,8 @@ async fn providers_see_the_merged_metadata_of_declaration_and_context() {
     );
 }
 
-// ------------------------------------------------------------------ 测试 2
-
 static T2_CTX: Mutex<Option<Ctx>> = Mutex::new(None);
 
-/// M3-2：**右偏**——同键冲突时 context 携带的 ι 覆盖组件声明的 d（其余键保留）。
 #[tokio::test]
 async fn context_carried_metadata_overrides_the_component_declaration() {
     let app = App::new();
@@ -181,11 +155,8 @@ async fn context_carried_metadata_overrides_the_component_declaration() {
     );
 }
 
-// ------------------------------------------------------------------ 测试 3
-
 static T3_CTX: Mutex<Option<Ctx>> = Mutex::new(None);
 
-/// M3-3：链条优先级 = **最近 intercept 层 > 祖先层 > 组件声明**。
 #[tokio::test]
 async fn nearest_intercept_layer_wins_over_an_ancestor() {
     let app = App::new();
@@ -212,13 +183,10 @@ async fn nearest_intercept_layer_wins_over_an_ancestor() {
     );
 }
 
-// ------------------------------------------------------------------ 测试 4
-
 static T4_SEEN: Mutex<Vec<Config>> = Mutex::new(Vec::new());
 static T4_CTX: Mutex<Option<Ctx>> = Mutex::new(None);
 static T4_APPLIES: AtomicUsize = AtomicUsize::new(0);
 
-/// M3-4：元数据**在调用时**计算——调用点再叠一层 intercept 不重挂、不重启任何 fiber。
 #[tokio::test]
 async fn changing_intercept_does_not_restart_the_fiber() {
     let app = App::new();
@@ -247,7 +215,6 @@ async fn changing_intercept_does_not_restart_the_fiber() {
 
     let ctx = captured(&T4_CTX);
     ctx.call_iface("svc", 1, "hello", json!({})).await.unwrap();
-    // 调用点上再叠一层：只对这一条链生效。
     let deeper = ctx.intercept("svc", json!({ "b": 2 }));
     deeper
         .call_iface("svc", 1, "hello", json!({}))
@@ -273,12 +240,8 @@ async fn changing_intercept_does_not_restart_the_fiber() {
     assert_eq!(consumer_fiber.state(), FiberState::Active);
 }
 
-// ------------------------------------------------------------------ 测试 5
-
 static T5_SEEN: Mutex<Option<ResolvedConfig>> = Mutex::new(None);
 
-/// M3-5：引擎便利通道——插件经 `ctx.resolved_config()` 拿到自己的已解析配置与
-/// 每个已声明依赖在**调用点**上的合并结果。
 #[tokio::test]
 async fn service_config_reaches_the_plugin_through_resolved_config() {
     let app = App::new();
@@ -318,15 +281,11 @@ async fn service_config_reaches_the_plugin_through_resolved_config() {
     );
 }
 
-// ------------------------------------------------------------------ 测试 6
-
 static T6_FIRST: Mutex<Vec<Config>> = Mutex::new(Vec::new());
 static T6_SECOND: Mutex<Vec<Config>> = Mutex::new(Vec::new());
 static T6_CTX: Mutex<Option<Ctx>> = Mutex::new(None);
 static T6_APPLIES: AtomicUsize = AtomicUsize::new(0);
 
-/// M3-6：元数据挂在**调用点的链**上，与提供者是谁无关——提供者换代后照旧送达，
-/// 而且消费者不需要被重新装配（行级声明在 fiber 上，卸载/重装一趟依旧在）。
 #[tokio::test]
 async fn intercept_metadata_survives_a_provider_replacement() {
     let app = App::new();
@@ -354,8 +313,6 @@ async fn intercept_metadata_survives_a_provider_replacement() {
     let ctx = captured(&T6_CTX);
     ctx.call_iface("svc", 1, "hello", json!({})).await.unwrap();
 
-    // 换提供者：同名服务不覆盖（`Store::provide` 会报冲突），所以先卸旧的再挂新的。
-    // 依赖消失会让消费者卸载、回来再重装——这正是 corin 的语义，不是重挂整棵树。
     first.dispose().await;
     let second = app
         .plugin(

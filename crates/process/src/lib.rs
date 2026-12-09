@@ -1,14 +1,3 @@
-//! `corin-process`: Out-of-process Tier-3 supervised subprocess carrier for Corin.
-//!
-//! Built strictly on top of `corin-core` (zero core-layer hacks), providing:
-//! - Generic NDJSON stdio framing (`wire` / `transport`) with bounded line reads and priority
-//!   control-plane frames (`Ping`/`Cancel`/`Shutdown`);
-//! - Supervised child lifecycle (`WorkerSupervisor`) with cleared env + secret filtering,
-//!   Windows Job Object / Unix process-group tree kill & resource caps (`os_job`), SHA-256
-//!   binary pinning, exponential backoff, and circuit breaking;
-//! - Generic `ExternService` + `Plugin` wrappers (`ProcessService` / `ProcessPlugin`) with
-//!   optional zero-dependency IO JSON Schema validation (`MethodIoSchema`).
-
 #![allow(clippy::result_large_err)]
 
 #[cfg(feature = "tokio-worker")]

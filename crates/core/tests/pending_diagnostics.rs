@@ -1,5 +1,3 @@
-//! 阶段 3：Pending 诊断必须给出精确 key 和原因，不靠日志猜。
-
 use corin_core::{plugin_fn, App, Check, Config, Dyn, FiberState, Inject, PendingReason};
 use std::sync::Arc;
 

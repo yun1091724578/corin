@@ -1,5 +1,3 @@
-//! 独立外部消费者契约测试：仅使用公开路径依赖验证 T1 强类型 Client、统一治理与 MethodAllowList。
-
 use corin::core::{
     plugin_fn, App, CallInterceptor, CallInvocation, Config, Ctx, InterceptDecision,
     MethodUnauthorized, Outcome, TraceRecord, TraceSink,

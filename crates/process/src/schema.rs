@@ -1,10 +1,7 @@
-//! Zero-dependency lightweight JSON Schema subset validator for optional service / T3 IO gates.
-
 use serde_json::Value;
 
 const MAX_SCHEMA_DEPTH: usize = 64;
 
-/// Optional input/output JSON Schema pair attached to a single service method.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MethodIoSchema {
     pub input: Option<Value>,
@@ -33,7 +30,6 @@ impl MethodIoSchema {
         }
     }
 
-    /// Pre-validate both input and output schema definitions against the supported subset.
     pub fn validate_definition(&self) -> std::result::Result<(), String> {
         if let Some(input) = self.input.as_ref() {
             validate_json_schema_definition(input).map_err(|e| format!("input schema: {e}"))?;
@@ -88,8 +84,6 @@ fn is_supported_type_name(ty: &str) -> bool {
     )
 }
 
-/// Pre-validate a JSON Schema definition so unsupported keywords or malformed sub-schemas
-/// fail fast at mount/configuration time instead of waiting until the first call.
 pub fn validate_json_schema_definition(schema: &Value) -> std::result::Result<(), String> {
     validate_definition_at(schema, schema, "$", 0)
 }
@@ -271,13 +265,11 @@ fn validate_definition_at(
     Ok(())
 }
 
-/// Validate `instance` against a JSON Schema (validates schema definition first).
 pub fn validate_json_schema(schema: &Value, instance: &Value) -> std::result::Result<(), String> {
     validate_json_schema_definition(schema)?;
     validate_at(schema, schema, instance, "$", 0)
 }
 
-/// Fast-path validation for schemas already pre-validated at mount/service construction time.
 pub fn validate_json_schema_prevalidated(
     schema: &Value,
     instance: &Value,

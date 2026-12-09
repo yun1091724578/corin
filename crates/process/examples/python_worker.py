@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Minimal zero-dependency Python 3 stdio worker speaking `corin-process/1`."""
 
 import json
 import os

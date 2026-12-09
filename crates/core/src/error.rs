@@ -1,34 +1,18 @@
-//! 平台统一结构化错误载荷、分类与转换（ADR 0003 / ADR 0009 / ADR 0013）。
-//!
-//! [`ErrorPayload`] 直接内置于零 `unsafe` 的 `corin-core`，线格式为 JSON 对象，
-//! `error` 是人类可读消息，其余为开放字符串/JSON 兄弟字段。
-
 use serde_json::{json, Value};
 use std::borrow::Cow;
 
-/// 一条结构化错误。字段值本身是开放字符串：本层只负责传输与归类，不替调用方裁决重试。
-///
-/// `#[non_exhaustive]` 保留未来追加字段的空间；外部调用方用 [`ErrorPayload::new`]
-/// 和 `with_*` 构造，不直接写结构体字面量。
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ErrorPayload {
-    /// 人类可读消息。必须保留，即使结构化字段全部缺失。
     pub error: String,
-    /// 稳定错误码；未知值原样保留。
     pub code: String,
-    /// 错误类别（解析/协议/业务/超时/取消/生命周期/未知）。
     pub category: String,
-    /// 执行认知（`not_executed` / `reported` / `unknown`）。
     pub certainty: String,
-    /// 重试事实（`never` / `safe` / `unknown`）；不是重试许可。
     pub retry: String,
-    /// 可选细节；可以是任意 JSON。
     pub detail: Value,
 }
 
 impl ErrorPayload {
-    /// 只带消息的错误；其余字段显式为 `unknown`。
     pub fn new(error: impl Into<String>) -> Self {
         Self {
             error: error.into(),
@@ -65,7 +49,6 @@ impl ErrorPayload {
         self
     }
 
-    /// 编码为线格式；永远包含 `error`。
     pub fn to_json(&self) -> String {
         json!({
             "error": self.error,
@@ -78,7 +61,6 @@ impl ErrorPayload {
         .to_string()
     }
 
-    /// 解析线格式。不是 JSON 对象、或缺 `error` 字符串 ⇒ `None`（调用方保留原文）。
     pub fn from_json(text: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(text).ok()?;
         let object = value.as_object()?;
@@ -109,17 +91,6 @@ impl std::fmt::Display for ErrorPayload {
 
 impl std::error::Error for ErrorPayload {}
 
-/// 沿 `std::error::Error::source()` 链提取稳定的机器可读错误码。
-///
-/// 识别顺序：
-/// 1. [`ErrorPayload`]（`code` 非空且不为 `"unknown"` 时原样透传；否则继续沿链查找或回落 `fallback`）；
-/// 2. [`crate::StreamError`]（`corin.stream.*`）；
-/// 3. [`crate::MethodUnauthorized`]（`"host_unauthorized"`）；
-/// 4. [`crate::ResolveError`]（`"resolve_failed"`）；
-/// 5. [`crate::IfaceVersionMismatch`]（`"iface_version_mismatch"`）；
-/// 6. [`crate::ValidationError`]（`"invalid_config"`）。
-///
-/// 全链均无结构化码时返回 `fallback`（例如 `"iface_error"` / `"stream_failed"`）。
 pub fn classify_error_code<'a>(
     err: &'a (dyn std::error::Error + 'static),
     fallback: &'a str,
@@ -157,10 +128,6 @@ pub fn classify_error_code<'a>(
     Cow::Borrowed(fallback)
 }
 
-/// 将任意内核/插件错误统一转换为结构化 [`ErrorPayload`]。
-///
-/// 沿 `source()` 链查找最内层的结构化载体，同时保留最外层的可读错误消息（`err.to_string()`），
-/// 供跨载体传输与上层编排消费复用。
 pub fn to_error_payload(err: &(dyn std::error::Error + 'static)) -> ErrorPayload {
     let outer_message = err.to_string();
     let mut fallback_payload: Option<ErrorPayload> = None;

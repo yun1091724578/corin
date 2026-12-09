@@ -1,9 +1,3 @@
-//! Shared zero-dependency OS process-tree, environment-filtering, and resource-limit primitives
-//! reused by both the `shell` tool and the generic T3 out-of-process worker supervisor.
-//!
-//! Intentionally free of any `tools@1` domain coupling so this module can move verbatim into a
-//! standalone `corin-process` crate alongside `remote/{wire,transport,supervisor}.rs`.
-
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,7 +7,6 @@ use std::process::{Child, Command, ExitStatus};
 #[cfg(unix)]
 use std::time::Duration;
 
-/// Default cross-platform environment variable allowlist excluding credentials/secrets.
 pub fn default_safe_env_allowlist() -> Vec<String> {
     #[cfg(windows)]
     let vars = [
@@ -35,12 +28,9 @@ pub fn default_safe_env_allowlist() -> Vec<String> {
     vars.iter().map(|s| (*s).to_string()).collect()
 }
 
-/// Optional OS-enforced resource caps applied to a Windows Job Object (best-effort on Unix).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct JobLimits {
-    /// Combined virtual/committed memory cap in bytes across all processes in the job.
     pub job_memory_limit_bytes: Option<usize>,
-    /// Maximum number of simultaneously active processes in the job (worker + descendants).
     pub active_process_limit: Option<u32>,
 }
 
@@ -121,17 +111,12 @@ mod win_job {
         fn CloseHandle(h_object: *mut c_void) -> i32;
     }
 
-    /// RAII wrapper around a Win32 Job Object configured with `KILL_ON_JOB_CLOSE` plus optional
-    /// memory and active-process caps.
     pub(crate) struct WinJobHandle(*mut c_void);
 
-    // SAFETY: Win32 kernel HANDLEs are process-global opaque handles safe to transfer across
-    // threads; exclusive ownership is enforced by the containing RAII guard.
     unsafe impl Send for WinJobHandle {}
 
     impl WinJobHandle {
         pub(crate) fn create(limits: JobLimits) -> io::Result<Self> {
-            // SAFETY: NULL attributes and NULL name create an unnamed private Job Object.
             let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
             if handle.is_null() {
                 return Err(io::Error::last_os_error());
@@ -152,7 +137,6 @@ mod win_job {
                 }
             }
             info.basic_limit_information.limit_flags = flags;
-            // SAFETY: `info` matches Win32 `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` layout exactly.
             let ok = unsafe {
                 SetInformationJobObject(
                     job.0,
@@ -169,7 +153,6 @@ mod win_job {
 
         pub(crate) fn assign(&self, child: &Child) -> io::Result<()> {
             let proc_handle = child.as_raw_handle();
-            // SAFETY: Both handles are valid live kernel handles.
             let ok = unsafe { AssignProcessToJobObject(self.0, proc_handle) };
             if ok == 0 {
                 return Err(io::Error::last_os_error());
@@ -178,7 +161,6 @@ mod win_job {
         }
 
         pub(crate) fn terminate(&self) {
-            // SAFETY: Terminates every process (including detached descendants) assigned to the job.
             unsafe {
                 let _ = TerminateJobObject(self.0, 1);
             }
@@ -188,7 +170,6 @@ mod win_job {
             let ui = JobObjectBasicUiRestrictions {
                 ui_restrictions_class: JOB_OBJECT_UILIMIT_ALL,
             };
-            // SAFETY: `ui` matches Win32 `JOBOBJECT_BASIC_UI_RESTRICTIONS` layout exactly.
             let ok = unsafe {
                 SetInformationJobObject(
                     self.0,
@@ -207,7 +188,6 @@ mod win_job {
     impl Drop for WinJobHandle {
         fn drop(&mut self) {
             if !self.0.is_null() {
-                // SAFETY: Releases owned Job Object handle; `KILL_ON_JOB_CLOSE` kills remaining members.
                 unsafe {
                     let _ = CloseHandle(self.0);
                 }
@@ -225,13 +205,6 @@ mod win_job {
 #[cfg(windows)]
 pub(crate) use win_job::WinJobHandle;
 
-/// Unified RAII child-process guard shared by `shell` and `WorkerSupervisor`:
-/// - Binds child + all detached descendants to a Windows Job Object (`KILL_ON_JOB_CLOSE` +
-///   optional [`JobLimits`]) or a Unix process group;
-/// - Fails closed on Windows when explicit [`JobLimits`] were requested but the OS rejected
-///   Job Object creation or assignment;
-/// - Supports both non-blocking `terminate_fast()` (safe to invoke without waiting on `child.wait`)
-///   and full `terminate_and_reap()` (invoked on OS/blocking threads or on `Drop`).
 pub struct ManagedChild {
     child: Option<Child>,
     #[cfg(windows)]
@@ -239,16 +212,11 @@ pub struct ManagedChild {
 }
 
 impl ManagedChild {
-    /// Wrap a freshly spawned `Child` with a Windows Job Object enforcing `limits`.
-    /// If `limits.has_explicit_limits()` is `true` and Windows rejects Job Object creation or
-    /// assignment, terminates the child and fails closed with an I/O error.
     pub fn attach(child: Child, limits: JobLimits) -> io::Result<Self> {
         let (managed, _) = Self::attach_with_ui_restrictions(child, limits, false)?;
         Ok(managed)
     }
 
-    /// Wrap a freshly spawned `Child` with a Windows Job Object enforcing `limits` and optional
-    /// Win32 `JOB_OBJECT_UILIMIT_ALL` UI isolation. Returns `(managed, ui_applied)`.
     pub fn attach_with_ui_restrictions(
         child: Child,
         limits: JobLimits,
@@ -259,11 +227,6 @@ impl ManagedChild {
         #[cfg(windows)]
         let (job, ui_applied) = match WinJobHandle::create(limits) {
             Ok(j) => {
-                // Configure UI restrictions on the Job Object before assigning the child handle.
-                // Note: `std::process::Command::spawn()` starts the child running immediately, so a
-                // brief post-spawn attach window exists; zero-window confinement requires a custom
-                // `ProcessLauncher` (`CREATE_SUSPENDED` / AppContainer).
-                // Whether UI failure is fatal is decided solely by `SandboxPolicy::validate_against`.
                 let ui_ok = if deny_ui_access {
                     j.apply_ui_restrictions().is_ok()
                 } else {
@@ -322,7 +285,6 @@ impl ManagedChild {
             let Ok(pid) = i32::try_from(child.id()) else {
                 return false;
             };
-            // SAFETY: POSIX `getpgid(pid)` is read-only and returns `-1` on error.
             unsafe { getpgid(pid) == pid }
         }
         #[cfg(not(any(windows, unix)))]
@@ -346,7 +308,6 @@ impl ManagedChild {
         self.child.as_mut()
     }
 
-    /// Returns `true` once the child process has exited and been reaped (`self.child` cleared).
     pub fn is_reaped(&self) -> bool {
         self.child.is_none()
     }
@@ -360,12 +321,9 @@ impl ManagedChild {
                     Some(status) => {
                         #[cfg(unix)]
                         {
-                            // Note: wait has reaped `pid`, only signal if group was isolated.
                             let _ = pid;
                         }
                         self.child = None;
-                        // Drop the Windows Job Object right away so any lingering background descendant
-                        // holding redirected stdout/stderr handles is terminated immediately.
                         #[cfg(windows)]
                         {
                             self.job.take();
@@ -379,9 +337,6 @@ impl ManagedChild {
         }
     }
 
-    /// Non-blocking emergency termination of the process tree (safe to invoke from async/sync paths
-    /// without waiting for `child.wait()`). Leaves `child` in place so a subsequent
-    /// `terminate_and_reap()` (or `Drop`) can reap the OS process entry cleanly.
     pub fn terminate_fast(&mut self) {
         #[cfg(windows)]
         {
@@ -397,8 +352,6 @@ impl ManagedChild {
         }
     }
 
-    /// Terminate the entire process tree and synchronously reap the OS child handle.
-    /// Must only be invoked on a dedicated OS/blocking thread or inside `Drop`.
     pub fn terminate_and_reap(&mut self) {
         #[cfg(windows)]
         {
@@ -431,7 +384,6 @@ fn signal_process_group(pid: u32, sig: i32) {
     }
     if let Ok(pgid) = i32::try_from(pid) {
         if pgid > 0 {
-            // SAFETY: Standard POSIX `kill(-pgid, sig)` targeting the dedicated child process group.
             unsafe {
                 let _ = kill(-pgid, sig);
             }
@@ -470,7 +422,6 @@ pub fn kill_process_tree(child: &mut Child) {
     let pid = child.id();
     signal_process_group(pid, POSIX_SIGTERM);
     for _ in 0..10 {
-        // Send SIGKILL to the process group BEFORE `try_wait()` reaps the leader PID (avoids PGID reuse).
         if let Ok(Some(_)) = child.try_wait() {
             return;
         }
@@ -519,7 +470,6 @@ const SAFE_LOCALE_ENV_VARS: &[&str] = &[
     "LC_TELEPHONE",
 ];
 
-/// Returns `true` for environment variable names likely to hold credentials or secrets.
 pub fn is_sensitive_env_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     [
@@ -543,10 +493,6 @@ pub fn is_sensitive_env_name(name: &str) -> bool {
     .any(|kw| upper.contains(kw))
 }
 
-/// Returns `true` when an env var is safe to forward to a child worker.
-/// Always rejects sensitive names (including `LC_SECRET_TOKEN`) before checking `LC_*` or `allowlist`.
-/// Explicitly allowlisted benign variables (e.g. `TOKENIZERS_PARALLELISM`, `XAUTHORITY`,
-/// `TIKTOKEN_CACHE_DIR`) are permitted unless they match a hard secret pattern.
 pub fn is_allowed_env_name(name: &OsStr, allowlist: &[String]) -> bool {
     let Some(s) = name.to_str() else {
         return false;
@@ -567,10 +513,6 @@ pub fn is_allowed_env_name(name: &OsStr, allowlist: &[String]) -> bool {
     false
 }
 
-/// Clear inherited parent environment by default and forward only safe allowlisted variables.
-///
-/// Setting `inherit_all = true` is an explicit opt-in bypass that forwards the entire host
-/// environment without secret filtering; leave `false` for untrusted or RSI worker processes.
 pub fn apply_filtered_env(cmd: &mut Command, inherit_all: bool, allowlist: &[String]) {
     if inherit_all {
         return;
@@ -583,18 +525,14 @@ pub fn apply_filtered_env(cmd: &mut Command, inherit_all: bool, allowlist: &[Str
     }
 }
 
-/// Strip Windows extended-length verbatim path prefixes (`\\?\` / `\\?\UNC\`) for compatibility
-/// with subprocesses and shells that reject verbatim current directories.
 #[cfg(windows)]
 pub fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
     let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    // `\\?\` = [92, 92, 63, 92]
     if wide.len() >= 4 && wide[0] == 92 && wide[1] == 92 && wide[2] == 63 && wide[3] == 92 {
         let rest = &wide[4..];
-        // Case-insensitive `UNC\` = [85/117, 78/110, 67/99, 92]
         if rest.len() >= 4
             && (rest[0] == b'U' as u16 || rest[0] == b'u' as u16)
             && (rest[1] == b'N' as u16 || rest[1] == b'n' as u16)

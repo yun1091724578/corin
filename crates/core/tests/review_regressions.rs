@@ -1,5 +1,3 @@
-//! Regression tests for P0/P1/P2 findings in `corin-core`.
-
 use corin_core::{
     declare_volatile, equal_except_volatile, plugin_fn, with_provision, without_volatile, App,
     Config, Ctx, Disposable, Dyn, FiberState, Inject, LifecyclePolicy, Plugin, ResolveError,
@@ -10,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
 
-// P0-1: CancelToken::cancelled() with >= 2 concurrent waiters must never lose wakeup.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_token_multi_waiter_no_lost_wakeup() {
     for _ in 0..300 {
@@ -34,7 +31,6 @@ async fn cancel_token_multi_waiter_no_lost_wakeup() {
     }
 }
 
-// P1-1: Disposing a fiber while `apply` is awaiting must NOT transition Disposed -> Active.
 #[tokio::test]
 async fn fiber_load_disposed_mid_apply_does_not_become_active() {
     let app = App::new();
@@ -106,7 +102,6 @@ async fn fiber_load_disposed_mid_apply_does_not_become_active() {
     app.close().await;
 }
 
-// P1-2: dispose() must wait for prior timed-out background cleanups before clearing committed/ctx.
 #[tokio::test]
 async fn fiber_dispose_waits_for_prior_timed_out_background_cleanup() {
     let app = App::new();
@@ -187,7 +182,6 @@ async fn fiber_dispose_waits_for_prior_timed_out_background_cleanup() {
     app.close().await;
 }
 
-// P1-4: Panic in on_plugin observer during begin_dispose must not deadlock dispose().
 #[tokio::test]
 async fn begin_dispose_survives_panicking_on_plugin_observer() {
     let app = App::new();
@@ -212,7 +206,6 @@ async fn begin_dispose_survives_panicking_on_plugin_observer() {
     app.close().await;
 }
 
-// P1-6: Disposed plugin Ctx must NOT receive unchecked root access in Store::resolve.
 #[tokio::test]
 async fn disposed_plugin_ctx_resolve_is_fail_closed() {
     let app = App::new();
@@ -242,7 +235,6 @@ async fn disposed_plugin_ctx_resolve_is_fail_closed() {
     app.close().await;
 }
 
-// P1-5: Context::once manual dispose prevents execution of already-snapshotted or subsequent dispatches.
 #[tokio::test]
 async fn context_once_manual_dispose_sets_fired_and_cleans_up() {
     let app = App::new();
@@ -262,7 +254,6 @@ async fn context_once_manual_dispose_sets_fired_and_cleans_up() {
     app.close().await;
 }
 
-// P2-2: without_volatile must NOT mask keys inside JSON arrays.
 #[test]
 fn without_volatile_does_not_mask_keys_inside_arrays() {
     let paths = vec![vec!["a".to_string(), "b".to_string()]];
@@ -275,7 +266,6 @@ fn without_volatile_does_not_mask_keys_inside_arrays() {
     );
 }
 
-// P2-5: VolatilePlugin and Provisioned wrappers must forward config_schema().
 #[test]
 fn wrappers_forward_config_schema() {
     struct SchemaPlugin;
@@ -302,7 +292,6 @@ fn wrappers_forward_config_schema() {
     assert_eq!(p.config_schema().as_deref(), Some(r#"{"type":"object"}"#));
 }
 
-// P2-6: update_with with panicking on_commit observer must not advance committed_rev while leaving config stale.
 #[tokio::test]
 async fn update_with_on_commit_panic_does_not_leave_stale_config() {
     let app = App::new();
@@ -325,7 +314,6 @@ async fn update_with_on_commit_panic_does_not_leave_stale_config() {
     app.close().await;
 }
 
-// P1-3: Concurrent unregister_fiber and plugin mount for the same PluginKey must not orphan fiber.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_unregister_and_mount_does_not_orphan_fiber() {
     let app = App::new();
@@ -356,7 +344,6 @@ async fn concurrent_unregister_and_mount_does_not_orphan_fiber() {
     app.close().await;
 }
 
-// P2-1: Reentrant App::close must not drop self.root prematurely and clear hooks before dispose finishes.
 #[tokio::test]
 async fn reentrant_app_close_preserves_hooks_until_disposed() {
     let app = App::new();
@@ -406,7 +393,6 @@ async fn reentrant_app_close_preserves_hooks_until_disposed() {
     );
 }
 
-// Problem 6: Multi-threaded interleaving stress test for Fiber absorbing Disposed invariant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fiber_lifecycle_absorbing_disposed_invariant_under_concurrent_races() {
     let app = App::new();
@@ -482,7 +468,6 @@ async fn fiber_lifecycle_absorbing_disposed_invariant_under_concurrent_races() {
     app.close().await;
 }
 
-// Direct test for Store::on_commit_async: runs after sync on_commit and is awaited before update() returns.
 #[tokio::test]
 async fn store_on_commit_async_runs_after_sync_and_is_awaited_by_update() {
     let app = App::new();
@@ -517,9 +502,6 @@ async fn store_on_commit_async_runs_after_sync_and_is_awaited_by_update() {
     app.close().await;
 }
 
-// Regression: once a fiber has completed `dispose()`, a late/stray `settle()` that was
-// queued on `driver` (or called afterwards) must NOT re-enter `unload()` and bounce
-// `Disposed -> Unloading -> Disposed`.
 #[tokio::test]
 async fn stray_settle_after_dispose_does_not_bounce_back_to_unloading() {
     let app = App::new();
@@ -552,7 +534,6 @@ async fn stray_settle_after_dispose_does_not_bounce_back_to_unloading() {
         })
     });
 
-    // Simulate a stray `settle()` running after `dispose()` has already completed.
     fiber.settle().await;
     assert_eq!(fiber.state(), FiberState::Disposed);
     assert!(
@@ -562,8 +543,6 @@ async fn stray_settle_after_dispose_does_not_bounce_back_to_unloading() {
     app.close().await;
 }
 
-// Regression: disposing an already-quiescent Pending fiber (never loaded, no effects/tasks/
-// committed view) must stay in `Disposed` without needlessly bouncing through `Unloading`.
 #[tokio::test]
 async fn dispose_empty_pending_fiber_does_not_bounce_through_unloading() {
     let app = App::new();
@@ -599,7 +578,6 @@ async fn dispose_empty_pending_fiber_does_not_bounce_through_unloading() {
 
     fiber.dispose().await;
     fiber.settle().await;
-    // Allow any spawned internal/status handler to run.
     tokio::task::yield_now().await;
     assert_eq!(fiber.state(), FiberState::Disposed);
     assert_eq!(
@@ -610,9 +588,6 @@ async fn dispose_empty_pending_fiber_does_not_bounce_through_unloading() {
     app.close().await;
 }
 
-// Regression: after `dispose()` completes on an Active fiber with effects + scoped task +
-// provided service, subsequent `dispose()`, `settle()`, `update()`, and `restart()` calls
-// must all be idempotent no-ops/errors with zero status bounces out of `Disposed`.
 #[tokio::test]
 async fn repeated_lifecycle_calls_after_dispose_are_idempotent() {
     let app = App::new();
@@ -685,9 +660,6 @@ async fn repeated_lifecycle_calls_after_dispose_are_idempotent() {
     app.close().await;
 }
 
-// Regression: when a prior reload timed out and moved effect cleanup to background
-// (`effect_bg_cleanups > 0`), `unload()` on `dispose()` must NOT treat the fiber as
-// quiescent until the background cleanup completes, and only then become a no-op.
 #[tokio::test]
 async fn dispose_waits_for_bg_cleanups_before_becoming_quiescent() {
     let app = App::new();
@@ -728,7 +700,6 @@ async fn dispose_waits_for_bg_cleanups_before_becoming_quiescent() {
     fiber.settle().await;
     assert_eq!(fiber.state(), FiberState::Active);
 
-    // Reload times out and hands the slow effect disposer to background (`effect_bg_cleanups == 1`).
     let _ = fiber.restart().await;
     assert!(!bg_finished.load(Ordering::SeqCst));
 
@@ -751,7 +722,6 @@ async fn dispose_waits_for_bg_cleanups_before_becoming_quiescent() {
     assert!(bg_finished.load(Ordering::SeqCst));
     assert_eq!(fiber.state(), FiberState::Disposed);
 
-    // Now quiescent: stray settle() must not bounce out of Disposed.
     let bounced = Arc::new(AtomicBool::new(false));
     let bounced_c = bounced.clone();
     let target_ptr = Arc::as_ptr(&fiber) as usize;
@@ -777,9 +747,6 @@ async fn dispose_waits_for_bg_cleanups_before_becoming_quiescent() {
     app.close().await;
 }
 
-// #2 [P1]: Three-node transitive ancestor consumer `A(owns P) -> U(third-party) -> P`
-// and cross-subtree ownership+dep cycles `A1(owns P1, injects p2) / A2(owns P2, injects p1)`
-// must never deadlock on close/dispose/restart.
 #[tokio::test]
 async fn transitive_ancestor_and_cross_subtree_teardown_cycles_do_not_deadlock() {
     async fn wait_active(fibers: &[&Arc<corin_core::Fiber>]) {
@@ -801,7 +768,6 @@ async fn transitive_ancestor_and_cross_subtree_teardown_cycles_do_not_deadlock()
         );
     }
 
-    // 1. 三节点 A(owns P) -> U -> P：App::close() 不得死锁且记录告警。
     {
         let app = App::new();
         let warnings = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -855,7 +821,6 @@ async fn transitive_ancestor_and_cross_subtree_teardown_cycles_do_not_deadlock()
         );
     }
 
-    // 2. 三节点下单独执行 child_p.restart() 不得死锁（祖先卸载可能顺带处置 child_p，返回 Err 或 Ok 均可，绝不挂死或 panic）。
     {
         let app = App::new();
         let ancestor_a = app.root.plugin(
@@ -895,7 +860,6 @@ async fn transitive_ancestor_and_cross_subtree_teardown_cycles_do_not_deadlock()
             .expect("app.close 不得死锁");
     }
 
-    // 2b. 三节点全 Active 状态下直接执行 ancestor_a.dispose() 不得死锁。
     {
         let app = App::new();
         let ancestor_a = app.root.plugin(
@@ -934,7 +898,6 @@ async fn transitive_ancestor_and_cross_subtree_teardown_cycles_do_not_deadlock()
             .expect("app.close 不得死锁");
     }
 
-    // 3. 跨子树环 A1(owns P1, injects p2) / A2(owns P2, injects p1)：close 不得死锁。
     {
         let app = App::new();
         let a1 = app.root.plugin(
@@ -979,11 +942,8 @@ async fn transitive_ancestor_and_cross_subtree_teardown_cycles_do_not_deadlock()
     }
 }
 
-// #3 [P1]: `update_with` / `restart` racing with `dispose()` across await points must never
-// panic on `self.ctx()` or falsely report `Ok(...)`.
 #[tokio::test]
 async fn update_with_and_restart_during_concurrent_dispose_return_err_without_panic() {
-    // 1. `update()` 在 `on_commit_async().await` 期间被并发 `dispose()`。
     {
         let app = App::new();
         let fiber = app.root.plugin(
@@ -998,7 +958,6 @@ async fn update_with_and_restart_during_concurrent_dispose_return_err_without_pa
         let _obs = app.store.on_commit_async(&app.root, |f, _cfg, _no_save| {
             let f = f.clone();
             Box::pin(async move {
-                // 在 async commit 观察者中完整 dispose 该 fiber（清掉 ctx）。
                 f.dispose().await;
             })
         });
@@ -1014,7 +973,6 @@ async fn update_with_and_restart_during_concurrent_dispose_return_err_without_pa
         app.close().await;
     }
 
-    // 2. `restart()` 卸载旧 effect 期间被并发 `dispose()`：不得误报 `Ok(())`。
     {
         let app = App::new();
         let entered = Arc::new(Notify::new());
@@ -1050,7 +1008,6 @@ async fn update_with_and_restart_during_concurrent_dispose_return_err_without_pa
 
         let f_dispose = fiber.clone();
         let dispose_task = tokio::spawn(async move { f_dispose.dispose().await });
-        // 等 begin_dispose 生效后再放行 effect 清理。
         for _ in 0..100 {
             if fiber.is_disposed() {
                 break;
@@ -1074,13 +1031,10 @@ async fn update_with_and_restart_during_concurrent_dispose_return_err_without_pa
     }
 }
 
-// #18 [P1] & #19 [P2]: `Store::set` on stale disposed `Ctx` returns `Err` without poisoning
-// `Store.impls`, and drops replaced values outside the `impls` mutex lock.
 #[tokio::test]
 async fn store_set_on_stale_ctx_fails_closed_and_drops_replaced_value_outside_lock() {
     let app = App::new();
 
-    // 1. 陈旧已释放 Ctx 调 Store::set / Store::provide 返回 Err，不 panic、不中毒 impls 锁。
     let captured: Arc<std::sync::Mutex<Option<Ctx>>> = Arc::new(std::sync::Mutex::new(None));
     let cap_c = captured.clone();
     let fiber = app.root.plugin(
@@ -1113,7 +1067,6 @@ async fn store_set_on_stale_ctx_fails_closed_and_drops_replaced_value_outside_lo
         "已释放 fiber 的陈旧 Ctx 调 Store::provide 必须返回 Err"
     );
 
-    // 2. Drop 重入 Store::try_get / Store::set 不得死锁（证明旧值在锁外析构）。
     struct ReenterOnDrop {
         ctx: Ctx,
         ran: Arc<AtomicBool>,
@@ -1139,8 +1092,6 @@ async fn store_set_on_stale_ctx_fails_closed_and_drops_replaced_value_outside_lo
         )
         .unwrap();
 
-    // 等 provide 触发的异步 `internal/service` 广播任务跑完并释放它持有的 Dyn 克隆，
-    // 确保 Store::set 置换时持有的是最后一枚强引用，从而在 set 内部同步触发 ReenterOnDrop::drop。
     for _ in 0..20 {
         tokio::task::yield_now().await;
     }
@@ -1164,8 +1115,6 @@ async fn store_set_on_stale_ctx_fails_closed_and_drops_replaced_value_outside_lo
     app.close().await;
 }
 
-// #4 [P2]: A panicking `Check` predicate during `set_state(Active)` / `check_impl` must be caught
-// (fail closed to `false`) without unwinding or blocking other dependents.
 #[tokio::test]
 async fn panicking_check_predicate_is_caught_and_fails_closed() {
     let app = App::new();
@@ -1219,8 +1168,6 @@ async fn panicking_check_predicate_is_caught_and_fails_closed() {
     app.close().await;
 }
 
-// #5 [P2]: Root fiber (`runtime == None`) must never enter an infinite settle loop on
-// `restart()` / `update()` / `settle()` after provide disposal.
 #[tokio::test]
 async fn root_fiber_lifecycle_calls_do_not_infinite_loop() {
     let app = App::new();
@@ -1245,8 +1192,6 @@ async fn root_fiber_lifecycle_calls_do_not_infinite_loop() {
     app.close().await;
 }
 
-// #17 [P2]: `Store::provide` disposer must bound waiting on a stuck `Loading` consumer when
-// `drain_timeout_ms` is configured (no unbounded second `settle().await`).
 #[tokio::test]
 async fn provide_disposer_respects_drain_timeout_for_loading_consumer() {
     let app = App::new();
@@ -1293,7 +1238,6 @@ async fn provide_disposer_respects_drain_timeout_for_loading_consumer() {
     consumer_entered.notified().await;
     assert_eq!(consumer.state(), FiberState::Loading);
 
-    // 消费者卡在 Loading 态时释放提供者：必须受 drain_timeout_ms 约束在有界时间内返回。
     tokio::time::timeout(Duration::from_secs(1), provider.dispose())
         .await
         .expect("provide disposer 的第二次 settle().await 逃出 drain_timeout_ms 导致永久等待");
@@ -1305,17 +1249,10 @@ async fn provide_disposer_respects_drain_timeout_for_loading_consumer() {
         .expect("释放消费者后 App::close 必须完成");
 }
 
-// ============================================================================
-// Round-2 Review TDD Regression Tests (Core)
-// ============================================================================
-
-// R2 P1-1: Concurrent `Fiber::update_with` + veto must roll back `config` alongside
-// `(resolved, volatile)` and preserve the running plugin's `VolatileRef` table when all veto.
 #[tokio::test]
 async fn concurrent_update_with_veto_preserves_config_and_volatile_refs() {
     use corin_core::{UpdateOutcome, VolatileRef};
 
-    // Subcase A: U1 accepted, U2 vetoed -> plugin must reload with C1 (never vetoed C2).
     {
         let app = App::new();
         let applied_configs = Arc::new(std::sync::Mutex::new(Vec::<Config>::new()));
@@ -1348,7 +1285,7 @@ async fn concurrent_update_with_veto_preserves_config_and_volatile_refs() {
                         u1_r.notified().await;
                         call.next.call(call.args.clone()).await
                     }
-                    Some(2) => None, // veto C2
+                    Some(2) => None,
                     _ => call.next.call(call.args.clone()).await,
                 }
             })
@@ -1379,7 +1316,6 @@ async fn concurrent_update_with_veto_preserves_config_and_volatile_refs() {
         app.close().await;
     }
 
-    // Subcase B: Both U2 and U1 vetoed -> config stays C0 AND cached VolatileRef from V0 stays live.
     {
         let app = App::new();
         let cached_ref: Arc<std::sync::Mutex<Option<Arc<VolatileRef>>>> =
@@ -1420,9 +1356,9 @@ async fn concurrent_update_with_veto_preserves_config_and_volatile_refs() {
                             u1_e.notify_one();
                             u1_r.notified().await;
                         }
-                        None // veto U1
+                        None
                     }
-                    Some(2) => None, // veto U2
+                    Some(2) => None,
                     _ => call.next.call(call.args.clone()).await,
                 }
             })
@@ -1463,7 +1399,6 @@ async fn concurrent_update_with_veto_preserves_config_and_volatile_refs() {
             Arc::ptr_eq(&orig_ref, &live_ref),
             "否决回滚不得破坏运行中插件缓存的 V0 VolatileRef 身份"
         );
-        // Subsequent volatile-only commit must STILL write into `orig_ref`!
         let changed = fiber.commit_volatile(json!({ "static": 0, "vol": "v-live" }));
         assert_eq!(changed, vec!["vol".to_string()]);
         assert_eq!(
@@ -1475,8 +1410,6 @@ async fn concurrent_update_with_veto_preserves_config_and_volatile_refs() {
     }
 }
 
-// R2 P1-2: Stale `Ctx` from a disposed fiber whose `Arc<Fiber>` is still held must fail closed
-// in `Store::resolve` and return `Err` (not panic) in `Store::provide`.
 #[tokio::test]
 async fn stale_ctx_with_live_arc_fiber_fails_closed_in_resolve_and_provide() {
     let app = App::new();
@@ -1502,7 +1435,6 @@ async fn stale_ctx_with_live_arc_fiber_fails_closed_in_resolve_and_provide() {
     );
     child.settle().await;
 
-    // Dispose child while STILL holding `child: Arc<Fiber>`!
     child.dispose().await;
     assert_eq!(child.state(), FiberState::Disposed);
 
@@ -1521,13 +1453,10 @@ async fn stale_ctx_with_live_arc_fiber_fails_closed_in_resolve_and_provide() {
         "已处置 fiber 的陈旧 Ctx 调 provide 必须返回 Err 而不是 panic"
     );
 
-    // Keep `child` alive until after assertions.
     drop(child);
     app.close().await;
 }
 
-// R2 P1-3: Clearing `self.committed` during unload/dispose must drop `Arc<Impl>`/`Dyn`
-// outside the `committed` mutex lock so re-entrant `Drop` cannot deadlock.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clearing_committed_on_unload_drops_impl_outside_committed_lock() {
     struct ReenterCommittedOnDrop {
@@ -1578,7 +1507,6 @@ async fn clearing_committed_on_unload_drops_impl_outside_committed_lock() {
     consumer.settle().await;
     assert_eq!(consumer.state(), FiberState::Active);
 
-    // Replace value with ReenterCommittedOnDrop while consumer holds Arc<Impl> in its `committed`.
     let c_ctx = consumer_ctx_slot.lock().unwrap().clone().unwrap();
     let p_ctx = provider_ctx_slot.lock().unwrap().clone().unwrap();
     p_ctx
@@ -1594,17 +1522,8 @@ async fn clearing_committed_on_unload_drops_impl_outside_committed_lock() {
         tokio::task::yield_now().await;
     }
 
-    // Hold consumer in unloading while provider drops its refs, OR dispose consumer after
-    // provider replaces the impl with a dummy so `consumer.committed` holds the last Arc<Impl>.
-    // Replacing the `Impl` entry via provider dispose while consumer keeps a clone in committed:
-    // Actually `provider.dispose()` waits for `consumer` to unload first; to have `consumer.committed`
-    // hold the last `Arc<Impl>`, use `drain_timeout_ms` OR a second `provider.dispose()` after
-    // `consumer` enters unload. Even simpler: put `ReenterCommittedOnDrop` inside an `Impl` where
-    // `provider` is a child of `consumer` (ancestor consumer skips waiting!) so `provider` drops
-    // `store.impls` + `provider.committed` FIRST, leaving `consumer.committed` holding the LAST `Arc<Impl>`!
     app.close().await;
 
-    // Clean deterministic construction: `consumer` is ancestor of `provider_child`.
     let app2 = App::new();
     let drop_ran2 = Arc::new(AtomicBool::new(false));
     let dr2 = drop_ran2.clone();
@@ -1640,7 +1559,6 @@ async fn clearing_committed_on_unload_drops_impl_outside_committed_lock() {
     child_prov.settle().await;
     ancestor_consumer.settle().await;
     assert_eq!(ancestor_consumer.state(), FiberState::Active);
-    // Point `ReenterCommittedOnDrop.consumer_ctx` to the real `ancestor_consumer` ctx via `set`.
     let real_c_ctx = c_slot2.lock().unwrap().clone().unwrap();
     let drop_ran3 = Arc::new(AtomicBool::new(false));
     child_prov
@@ -1657,10 +1575,6 @@ async fn clearing_committed_on_unload_drops_impl_outside_committed_lock() {
         tokio::task::yield_now().await;
     }
 
-    // Disposing `ancestor_consumer`:
-    // 1. `ancestor_consumer` disposes its effects -> `child_prov.dispose()` drops `store.impls` & `child_prov.committed`.
-    // 2. Now `ancestor_consumer.committed` holds the LAST `Arc<Impl>`!
-    // 3. `ancestor_consumer.unload()` clears `self.committed` -> MUST drop outside the `committed` lock!
     tokio::time::timeout(Duration::from_secs(2), ancestor_consumer.dispose())
         .await
         .expect("在持 committed 锁期间析构 Arc<Impl> 导致同线程死锁");
@@ -1673,8 +1587,6 @@ async fn clearing_committed_on_unload_drops_impl_outside_committed_lock() {
     app2.close().await;
 }
 
-// R2 P2-1: `Fiber::new` racing with concurrent parent `dispose()` must not leak a disposed
-// fiber into `Store::runtimes`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fiber_new_racing_with_parent_dispose_does_not_leak_in_runtimes() {
     for _ in 0..100 {
@@ -1713,8 +1625,6 @@ async fn fiber_new_racing_with_parent_dispose_does_not_leak_in_runtimes() {
     }
 }
 
-// R2 P2-2: Hooks registered on derived root contexts (`filter_subtree`, `extend`, `isolate`)
-// must NOT form a strong reference cycle preventing `Store` drop when `App` is dropped.
 #[tokio::test]
 async fn derived_root_context_hook_does_not_leak_store_on_app_drop() {
     let fired = Arc::new(AtomicUsize::new(0));
@@ -1724,7 +1634,6 @@ async fn derived_root_context_hook_does_not_leak_store_on_app_drop() {
         weak_store = Arc::downgrade(&app.store);
 
         let f1 = fired.clone();
-        // Register on temporary derived root contexts and drop those temporary Ctx handles.
         let _h1 = app.root.filter_subtree().on("derived/evt", move |_| {
             f1.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { None })
@@ -1753,8 +1662,6 @@ async fn derived_root_context_hook_does_not_leak_store_on_app_drop() {
     );
 }
 
-// R2 P2-3: Async `ExternService::call_stream` panicking in the spawned native task must
-// surface an `Err(...)` to `AsyncStream::next()`, NOT silent `Ok(None)` EOF.
 #[tokio::test]
 async fn async_call_iface_stream_provider_panic_reports_err_not_silent_eof() {
     struct PanickingStreamSvc;
@@ -1811,8 +1718,6 @@ async fn async_call_iface_stream_provider_panic_reports_err_not_silent_eof() {
     app.close().await;
 }
 
-// R2 P2-4: `Store::delete_plugin` must keep returned active fibers registered in `Store::runtimes`
-// until their `dispose()` completes.
 #[tokio::test]
 async fn delete_plugin_keeps_active_fibers_visible_until_disposed() {
     let app = App::new();
@@ -1850,7 +1755,6 @@ async fn delete_plugin_keeps_active_fibers_visible_until_disposed() {
     app.close().await;
 }
 
-// R2 P3-1: `Context::call_iface_stream` must bind `CALLER_UID` during synchronous `call_stream(...)`.
 #[tokio::test]
 async fn call_iface_stream_propagates_caller_uid_during_sync_call_stream() {
     struct SyncCallerUidProbe(Arc<std::sync::atomic::AtomicU64>);
@@ -1879,7 +1783,6 @@ async fn call_iface_stream_propagates_caller_uid_during_sync_call_stream() {
             _args: Config,
             sink: corin_core::StreamSink,
         ) -> corin_core::BoxFuture<corin_core::Result<()>> {
-            // Read caller uid SYNCHRONOUSLY inside `call_stream(...)` before returning the future.
             self.0
                 .store(corin_core::current_caller_uid(), Ordering::SeqCst);
             Box::pin(async move {
@@ -2009,12 +1912,10 @@ async fn r3_p1_concurrent_update_accept_before_veto_never_applies_vetoed_config_
     let t2 = tokio::spawn(async move { f2.update_with(json!({ "flag": "v2" }), false).await });
     c2_entered.notified().await;
 
-    // U1 accepts FIRST while U2 is still in-flight (unapproved).
     release_c1.notify_one();
     let r1 = t1.await.unwrap().unwrap();
     assert_eq!(r1, corin_core::UpdateOutcome::Restarted);
 
-    // Then U2 vetoes.
     release_c2.notify_one();
     let r2 = t2.await.unwrap().unwrap();
     assert_eq!(r2, corin_core::UpdateOutcome::Vetoed);
@@ -2029,7 +1930,6 @@ async fn r3_p1_concurrent_update_accept_before_veto_never_applies_vetoed_config_
     assert_eq!(fiber.config(), json!({ "flag": "v1" }));
     assert_eq!(fiber.resolved(), json!({ "flag": "v1" }));
 
-    // Live VolatileRef held by the running plugin must still be connected to `fiber.volatile`.
     let applied_before = applied.lock().unwrap().len();
     let changed = fiber.commit_volatile(json!({ "flag": "v1-hot" }));
     assert_eq!(changed, vec!["flag".to_string()]);
@@ -2076,17 +1976,14 @@ async fn r3_p1_update_veto_never_clobbers_newer_unloaded_commit() {
     let t1 = tokio::spawn(async move { f1.update_with(json!({ "v": 1 }), false).await });
     u1_entered.notified().await;
 
-    // Revoke dependency so fiber transitions to unloaded (`running == None`).
     gate.run().await;
     fiber.settle().await;
     assert_eq!(fiber.state(), FiberState::Pending);
 
-    // Commit U2 while `loaded == false`.
     let r2 = fiber.update_with(json!({ "v": 2 }), false).await.unwrap();
     assert_eq!(r2, corin_core::UpdateOutcome::Restarted);
     assert_eq!(fiber.config(), json!({ "v": 2 }));
 
-    // Now U1 vetoes: must NOT clobber newer U2 (`v: 2`) back to `v: 0`.
     release_u1.notify_one();
     let r1 = t1.await.unwrap().unwrap();
     assert_eq!(r1, corin_core::UpdateOutcome::Vetoed);
@@ -2114,7 +2011,6 @@ async fn r3_p1_manual_provide_dispose_racing_with_provider_dispose_still_waits_f
                 let log = log.clone();
                 let provide_handle = provide_handle.clone();
                 Box::pin(async move {
-                    // Register underlying resource disposer FIRST (runs LAST in LIFO).
                     let _res = ctx.effect({
                         let log = log.clone();
                         move |_| {
@@ -2165,14 +2061,12 @@ async fn r3_p1_manual_provide_dispose_racing_with_provider_dispose_still_waits_f
     consumer.settle().await;
     assert_eq!(consumer.state(), FiberState::Active);
 
-    // Manually dispose the `provide` handle; consumer starts async teardown.
     let p_disp = provide_handle.lock().unwrap().take().unwrap();
     let revoke_task = tokio::spawn(async move {
         p_disp.run().await;
     });
     consumer_disposing.notified().await;
 
-    // While consumer disposer is still running, dispose the provider fiber.
     let prov = provider.clone();
     let dispose_task = tokio::spawn(async move {
         prov.dispose().await;
@@ -2200,8 +2094,6 @@ async fn r3_p1_manual_provide_dispose_racing_with_provider_dispose_still_waits_f
 async fn r3_p1_drop_outside_lock_topology_and_hooks_never_deadlock() {
     let app = App::new();
 
-    // 1. `ScopeAnchor::bind_parent` must drop old parent (and its predicate closure)
-    //    OUTSIDE `TOPOLOGY` write lock and `self.parent` lock.
     struct ReenterTopologyOnDrop {
         probe_a: corin_core::Ctx,
         probe_b: corin_core::Ctx,
@@ -2224,7 +2116,6 @@ async fn r3_p1_drop_outside_lock_topology_and_hooks_never_deadlock() {
         }));
         child.bind_scope_parent(&s_old).unwrap();
     }
-    // Rebinding drops `s_old` + `guard`; deadlocks if `TOPOLOGY` write lock is still held.
     let (tx1, rx1) = std::sync::mpsc::channel();
     let child_bg = child.clone();
     let s_new_bg = s_new.clone();
@@ -2235,7 +2126,6 @@ async fn r3_p1_drop_outside_lock_topology_and_hooks_never_deadlock() {
     rx1.recv_timeout(Duration::from_secs(2))
         .expect("bind_scope_parent 不得在持有 TOPOLOGY 锁时 drop 旧父作用域");
 
-    // 2. `Store::on` disposer must drop handler closure OUTSIDE `Store.hooks` lock.
     struct ReenterHooksOnDrop {
         store: Arc<corin_core::Store>,
     }
@@ -2312,7 +2202,6 @@ async fn r3_p2_delete_plugin_retires_runtime_so_remount_runs_v2_apply() {
     f1.settle().await;
     assert_eq!(*hits.lock().unwrap(), vec![1]);
 
-    // Begin hot replacement: delete_plugin while f1 is still disposing.
     let old_fibers = app.store.delete_plugin("r3-hot-plugin");
     assert_eq!(old_fibers.len(), 1);
     let dispose_task = tokio::spawn(async move {
@@ -2322,7 +2211,6 @@ async fn r3_p2_delete_plugin_retires_runtime_so_remount_runs_v2_apply() {
     });
     entered.notified().await;
 
-    // Mount v2 with the same PluginKey while v1's fiber is still disposing.
     let v2 = Arc::new(VersionedPlugin {
         version: 2,
         hits: hits.clone(),
@@ -2366,7 +2254,6 @@ async fn r3_p2_resolve_raw_and_resolve_config_fail_closed_on_disposed_fiber() {
             .is_err(),
         "陈旧 Ctx 的 resolve_config 必须返回 Err 而非 panic"
     );
-    // Builtin `internal/update` splice hook must also not panic on stale Ctx.
     let res = stale_ctx
         .waterfall("internal/update", vec![], None, None)
         .await;
@@ -2423,7 +2310,6 @@ async fn r3_p2_run_replay_handler_panic_does_not_hang_when_updates_settled() {
     let t1 = tokio::spawn(async move { f1.update_with(json!({ "v": 1 }), false).await });
     u1_entered.notified().await;
 
-    // U2 finishes while U1 is still in-flight -> sets `replay_owed = true` when U1 ends.
     let _ = fiber.update_with(json!({ "v": 2 }), false).await;
     release_u1.notify_one();
     let _ = t1.await;
@@ -2496,7 +2382,6 @@ async fn r3_p3_once_waterfall_does_not_short_circuit_after_fired() {
         move |call| {
             hits.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
-                // Keep handler suspended briefly so concurrent second dispatch snapshots it too.
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 call.next.call(call.args).await
             })
@@ -2633,7 +2518,6 @@ async fn r3_p3_call_iface_stream_nested_root_and_correlated_call_iface_caller_ui
     caller.settle().await;
     assert_ne!(caller.uid(), 0);
 
-    // 1. Nested `root.call_iface_stream` inside non-root provider must see UID_ROOT (0).
     let mut s = caller
         .ctx()
         .call_iface_stream("outer-uid@1", 1, "nested", json!([]))
@@ -2645,7 +2529,6 @@ async fn r3_p3_call_iface_stream_nested_root_and_correlated_call_iface_caller_ui
         "嵌套 root.call_iface_stream 首 poll 不得泄漏外层非根 CALLER_UID"
     );
 
-    // 2. Untraced correlated `call_iface` from plugin must report caller's uid, not hardcoded 0.
     inner_uid.store(999, Ordering::SeqCst);
     let corr_ctx = caller.ctx().with_correlation("req-r3");
     corr_ctx
@@ -2673,7 +2556,6 @@ async fn r3_p3_store_set_fails_closed_on_disposed_fiber() {
                 let disposing = disposing.clone();
                 let release = release.clone();
                 Box::pin(async move {
-                    // Register provide FIRST so the blocking effect runs BEFORE provide's disposer.
                     ctx.provide("r3-set-svc", Dyn::new(1u32))?;
                     let _ = ctx.effect(move |_| {
                         let disposing = disposing.clone();
@@ -2698,7 +2580,6 @@ async fn r3_p3_store_set_fails_closed_on_disposed_fiber() {
     let dispose_task = tokio::spawn(async move { f.dispose().await });
     disposing.notified().await;
 
-    // Fiber is already marked Disposed while `r3-set-svc` is still in `store.impls`.
     let err = stale_ctx.set("r3-set-svc", Dyn::new(2u32));
     assert!(
         err.is_err(),
@@ -2716,7 +2597,6 @@ async fn r3_p3_notify_realm_broadcast_uses_realm_override() {
     let isolated = app.root.isolate("r3-realm-svc", None);
     let _p_def = app.root.provide("r3-realm-svc", Dyn::new(1u32)).unwrap();
     let _p_iso = isolated.provide("r3-realm-svc", Dyn::new(2u32)).unwrap();
-    // 让 provide 触发的后台 `internal/service` 广播先结算，避免与下方显式 `notify_realm` 混在一起。
     tokio::time::sleep(Duration::from_millis(20)).await;
     let iso_realm = app.store.realm_of(&isolated, "r3-realm-svc");
 
@@ -2776,7 +2656,6 @@ async fn r4_p1_when_updates_settled_does_not_hang_on_dispose_or_replay_panic() {
     use tokio::sync::Notify;
     const INTERNAL_UPDATE: &str = "internal/update";
 
-    // Path A: concurrent updates set `replay_owed = true`, then `dispose()` runs before chains exit.
     let app = App::new();
     let c1_entered = Arc::new(Notify::new());
     let c2_entered = Arc::new(Notify::new());
@@ -2832,11 +2711,9 @@ async fn r4_p1_when_updates_settled_does_not_hang_on_dispose_or_replay_panic() {
     let u2 = tokio::spawn(async move { f2.update_with(json!({"v": 2}), true).await });
     c2_entered.notified().await;
 
-    // u1 finishes while live_rev == 2 => arms `replay_owed = true`.
     release_c1.notify_one();
     let _ = u1.await.unwrap();
 
-    // Dispose fiber while u2 is still active; u2 finishes afterwards.
     let f_disp = f.clone();
     let disp = tokio::spawn(async move { f_disp.dispose().await });
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -2849,7 +2726,6 @@ async fn r4_p1_when_updates_settled_does_not_hang_on_dispose_or_replay_panic() {
         .expect("dispose 与并发 update 竞态后 when_updates_settled 不得永久挂死");
     app.close().await;
 
-    // Path B: `run_replay()` panics while a new update re-armed `replay_owed = true`.
     let app2 = App::new();
     let u1_in = Arc::new(Notify::new());
     let u2_in = Arc::new(Notify::new());
@@ -2924,17 +2800,13 @@ async fn r4_p1_when_updates_settled_does_not_hang_on_dispose_or_replay_panic() {
     rel_u2.notify_one();
     let _ = t2.await.unwrap();
 
-    // Replay is now running (idx == 2) and waiting on `rel_replay`.
     replay_in.notified().await;
-    // Two quick overlapping updates re-arm `replay_owed = true` while replay is still running.
     let f3 = f.clone();
     let f4 = f.clone();
     let _ = tokio::join!(
         f3.update_with(json!({"v": 3}), true),
         f4.update_with(json!({"v": 4}), true)
     );
-    // Even if only one ran or both ran, explicitly ensure a slower one finished < live_rev by
-    // letting replay panic after new update bumped `update_rev`.
     rel_replay.notify_one();
 
     tokio::time::timeout(Duration::from_secs(2), f.when_updates_settled())
@@ -3018,7 +2890,6 @@ async fn r4_p1_delete_plugin_does_not_drop_user_plugin_under_runtimes_lock() {
     }
     impl Drop for ReentrantDropPlugin {
         fn drop(&mut self) {
-            // Re-entering `store.runtime_count()` inside `Plugin::drop` must not deadlock!
             let _ = self.store.runtime_count();
         }
     }
@@ -3031,9 +2902,6 @@ async fn r4_p1_delete_plugin_does_not_drop_user_plugin_under_runtimes_lock() {
     f.settle().await;
     f.dispose().await;
     drop(f);
-    // Re-register a plugin whose runtime has 0 fibers? Instead mount + fail on disposed parent or delete while empty:
-    // Actually trigger delete_plugin while runtime is alive with 0 fibers isn't reachable via normal drop,
-    // so stress concurrent `plugin` + `delete_plugin` to verify no retired runtime resurrection & no deadlock!
     let store = app.store.clone();
     let root = app.root.clone();
     let mut handles = Vec::new();
@@ -3127,7 +2995,6 @@ async fn r4_p1_parallel_handler_from_scoped_task_can_dispose_without_deadlock() 
 
 #[tokio::test]
 async fn r4_p1_reentrant_lifecycle_calls_in_apply_and_disposer_do_not_deadlock() {
-    // Case A: plugin calls `ctx.fiber().dispose().await` directly inside `apply()`.
     let app = App::new();
     let f = app.root.plugin(
         plugin_fn("r4-self-dispose-apply", Inject::default(), |ctx, _| {
@@ -3146,7 +3013,6 @@ async fn r4_p1_reentrant_lifecycle_calls_in_apply_and_disposer_do_not_deadlock()
         .expect("apply() 自处置后的 fiber.dispose() 必须收敛");
     app.close().await;
 
-    // Case B: effect disposer calls `fiber.dispose().await` and `parent.dispose().await`.
     let app2 = App::new();
     let f2 = app2.root.plugin(
         plugin_fn("r4-self-dispose-effect", Inject::default(), |ctx, _| {
@@ -3278,7 +3144,7 @@ async fn r4_p1_concurrent_load_and_update_with_never_splits_volatile_or_bypasses
                     Box::pin(async move {
                         veto_ready.notify_one();
                         release_veto.notified().await;
-                        None // veto!
+                        None
                     })
                 });
                 Ok(())
@@ -3309,9 +3175,6 @@ async fn r4_p1_concurrent_load_and_update_with_never_splits_volatile_or_bypasses
             let load_in_cfg = load_in_cfg.clone();
             let release_load_cfg = release_load_cfg.clone();
             Box::pin(async move {
-                // phase 0: initial load (pass through)
-                // phase 1: update_with(C1) resolve_config
-                // phase 2: restart() load() resolve_config
                 if phase == 1 {
                     u_in_cfg.notify_one();
                     release_u_cfg.notified().await;
@@ -3335,25 +3198,21 @@ async fn r4_p1_concurrent_load_and_update_with_never_splits_volatile_or_bypasses
     f.settle().await;
     assert_eq!(f.state(), FiberState::Active);
 
-    // 1. Start update_with(C1) while Active; let it commit and pause inside the veto hook.
     release_u_cfg.notify_one();
     let f_u = f.clone();
     let u_task = tokio::spawn(async move { f_u.update_with(json!({"dir": "v1"}), true).await });
     u_in_cfg.notified().await;
     veto_ready.notified().await;
 
-    // 2. While C1 is in-flight in INTERNAL_UPDATE, restart() unloads and runs load() -> V_live.
     let f_r = f.clone();
     let r_task = tokio::spawn(async move { f_r.restart().await });
     load_in_cfg.notified().await;
     release_load_cfg.notify_one();
     r_task.await.unwrap().unwrap();
 
-    // 3. Now veto C1! Rollback MUST restore V_live (not dead V0).
     release_veto.notify_one();
     let _ = u_task.await.unwrap();
 
-    // Subsequent volatile commit MUST reach the active plugin's `latest_ref`!
     f.commit_volatile(json!({"dir": "v2"}));
     let observed = latest_ref
         .lock()
@@ -3373,8 +3232,6 @@ async fn r4_p1_concurrent_load_and_update_with_never_splits_volatile_or_bypasses
 async fn r5_p1_fail_closed_fiber_cannot_be_resurrected_by_update_and_sync_filter_panic_is_caught() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    // 1. Fail-closed fiber on disposed parent MUST be terminal (UID_DISPOSED) so `update()`
-    //    cannot resurrect it into an untracked Active zombie escaping `App::close()`.
     let app = App::new();
     let parent = app.root.plugin(
         plugin_fn("r5-parent", Inject::default(), |_ctx, _| {
@@ -3419,9 +3276,6 @@ async fn r5_p1_fail_closed_fiber_cannot_be_resurrected_by_update_and_sync_filter
     );
     app.close().await;
 
-    // 2. Synchronous panic inside a `ScopePredicate` (`ctx.filter(...)`) is caught inside
-    //    `hook_scope` (never crashing `resolve_config` or stranding the fiber in `Loading`),
-    //    and a panic inside an `internal/config` handler itself transitions cleanly to `Failed`.
     let app2 = App::new();
     let filtered = app2
         .root
@@ -3473,7 +3327,6 @@ async fn c_life_4_disposed_plugin_and_await_try_effect_restart_and_multi_realm_d
     let dead_ctx = pf.ctx();
     pf.dispose().await;
 
-    // 1. plugin_and_await / try_effect on disposed ctx must return Err, not panic.
     let child = plugin_fn("child", Inject::default(), |_, _| {
         Box::pin(async { Ok(()) })
     });
@@ -3485,7 +3338,6 @@ async fn c_life_4_disposed_plugin_and_await_try_effect_restart_and_multi_realm_d
         .try_effect(|_| corin_core::Disposable::sync(|| {}))
         .is_err());
 
-    // 2. Fiber::restart recovers from Failed + restart_and_settle settles dependents.
     let should_fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let sf = should_fail.clone();
     let flaky = plugin_fn("flaky-prov", Inject::default(), move |ctx: Ctx, _| {
@@ -3520,7 +3372,6 @@ async fn c_life_4_disposed_plugin_and_await_try_effect_restart_and_multi_realm_d
     assert_eq!(flaky_f.state(), FiberState::Active);
     assert_eq!(dep_applies.load(Ordering::SeqCst), 1);
 
-    // 3. Store::set flips provide_checked predicate and wakes dependent.
     let threshold = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let setter = plugin_fn("checked-setter", Inject::default(), move |ctx: Ctx, _| {
         Box::pin(async move {
@@ -3548,7 +3399,6 @@ async fn c_life_4_disposed_plugin_and_await_try_effect_restart_and_multi_realm_d
     gc_f.settle().await;
     assert_eq!(gc_f.state(), FiberState::Active);
 
-    // 4. Multi-realm same-name deps isolation on same fiber.
     let alt_realm = app.store.named_realm("shared", "alt");
     let multi = plugin_fn("multi-realm-prov", Inject::default(), move |ctx: Ctx, _| {
         Box::pin(async move {
@@ -3635,7 +3485,6 @@ async fn c_trc_1_parallel_span_correlation_precedence_and_c_vol_1_in_place_updat
         )
         .unwrap();
 
-    // 1. C-TRC-1: Mode::Parallel propagates CURRENT_SPAN_ID + scope_correlation overrides with_correlation.
     let child_parent_id = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let cpi = child_parent_id.clone();
     let _sub = app.root.on("evt/par", move |call| {
@@ -3681,7 +3530,6 @@ async fn c_trc_1_parallel_span_correlation_precedence_and_c_vol_1_in_place_updat
         assert_eq!(inner_rec.parent_call_id, 777);
     }
 
-    // 2. C-VOL-1: equal_except_volatile on {} vs {"tok": "a"} + Fiber::update_with in-place without restart.
     let segs = vec![split_path("tok")];
     assert!(equal_except_volatile(
         &json!({}),

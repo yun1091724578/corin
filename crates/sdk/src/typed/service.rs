@@ -1,19 +1,7 @@
-//! typed 服务的 **JSON 线协议信封**（M6 / ADR 0015）：`#[corin::service]` 生成的客户端与适配器共用的编解码胶水。
-//!
-//! 支持两种线协议信封形态：
-//! - **`envelope = "object"`（推荐主路径）**：方法调用的负载为按参数名键控的 JSON 对象
-//!   `{ "param1": v1, ... }`（支持 `#[flatten]`），适用于 T1/T3 对等调用与 `MethodIoSchema` 校验；
-//! - **默认位置数组（兼容形态）**：负载为 JSON 数组 `[a1, a2, ...]`，位置 = 参数位置。
-//!
-//! 两种形态的参数解包与形状校验均**在这里统一完成**（宿主侧对任意 JSON 服务值的形状校验属于领域契约，不在这层）。
-
 use corin_core::{Config, Error};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-/// 一次方法调用的参数信封游标。
-///
-/// 方法体按声明顺序 `take` 参数；参数名只进诊断消息（"第几个参数解不出来"）。
 pub struct Envelope {
     service: &'static str,
     method: String,
@@ -21,7 +9,6 @@ pub struct Envelope {
 }
 
 impl Envelope {
-    /// 取下一个参数（按方法声明顺序调用）。
     pub fn take<A: DeserializeOwned>(&mut self, name: &str) -> Result<A, Error> {
         let Some(raw) = self.args.next() else {
             return Err(message(
@@ -40,7 +27,6 @@ impl Envelope {
     }
 }
 
-/// 校验信封形状并开一个游标：必须是**长度等于方法元数**的 JSON 数组。
 pub fn open(
     service: &'static str,
     method: &str,
@@ -69,7 +55,6 @@ pub fn open(
     }
 }
 
-/// 对象参数信封游标（`#[corin::service(envelope = "object")]` 使用）。
 pub struct ObjectEnvelope {
     service: &'static str,
     method: String,
@@ -77,7 +62,6 @@ pub struct ObjectEnvelope {
 }
 
 impl ObjectEnvelope {
-    /// 按字段名取出参数；字段缺失时对 `Option<T>` 等可空类型回退 `Value::Null`，否则报错。
     pub fn take<A: DeserializeOwned>(&mut self, name: &str) -> Result<A, Error> {
         let raw = match self.fields.remove(name) {
             Some(v) => v,
@@ -102,7 +86,6 @@ impl ObjectEnvelope {
     }
 }
 
-/// 校验对象信封形状并开一个游标（0 参数方法也接受 `Null` 或 `{}`）。
 pub fn open_object(
     service: &'static str,
     method: &str,
@@ -127,7 +110,6 @@ pub fn open_object(
     }
 }
 
-/// 校验并解出单个 `#[flatten]` DTO 参数。
 pub fn open_flatten<A: DeserializeOwned>(
     service: &'static str,
     method: &str,
@@ -138,7 +120,6 @@ pub fn open_flatten<A: DeserializeOwned>(
         .map_err(|err| message(service, method, format!("参数 `{name}` 解不出来: {err}")))
 }
 
-/// 客户端编码单个参数为 JSON。
 pub fn encode_arg<T: Serialize>(
     service: &str,
     method: &str,
@@ -149,7 +130,6 @@ pub fn encode_arg<T: Serialize>(
         .map_err(|err| message(service, method, format!("参数 `{name}` 无法序列化: {err}")))
 }
 
-/// 客户端解码服务返回值。
 pub fn decode_reply<T: DeserializeOwned>(
     service: &str,
     method: &str,
@@ -159,18 +139,15 @@ pub fn decode_reply<T: DeserializeOwned>(
         .map_err(|err| protocol_error(service, method, format!("返回值无法反序列化: {err}")))
 }
 
-/// 方法返回值 → JSON。
 pub fn reply<T: Serialize>(service: &str, method: &str, value: T) -> Result<Config, Error> {
     serde_json::to_value(value)
         .map_err(|err| protocol_error(service, method, format!("返回值无法序列化: {err}")))
 }
 
-/// 方法自己的错误（`E: Display`）→ 内核的错误类型。**错误照原话带出去**，不改写。
 pub fn returned_error<E: std::fmt::Display>(service: &str, method: &str, err: E) -> Error {
     format!("service \"{service}\" 的方法 \"{method}\" 返回错误: {err}").into()
 }
 
-/// 保留错误链的 typed 服务业务错误包装（用于 `E: std::error::Error + Send + Sync + 'static`）。
 #[derive(Debug)]
 struct ServiceReturnedError<E> {
     message: String,
@@ -189,7 +166,6 @@ impl<E: std::error::Error + 'static> std::error::Error for ServiceReturnedError<
     }
 }
 
-/// 保留装箱动态错误内层具体类型的包装（用于 `E = corin_core::Error`）。
 #[derive(Debug)]
 struct BoxedServiceReturnedError {
     message: String,
@@ -208,8 +184,6 @@ impl std::error::Error for BoxedServiceReturnedError {
     }
 }
 
-/// `#[corin::service]` 宏使用的 autoref 特化载体：不收紧 `E: Display` 约束，
-/// 同时无损保留 `ErrorPayload`、`corin_core::Error` 以及任意 `std::error::Error` 的 source 链。
 pub struct ErrorAdapter<E>(std::cell::RefCell<Option<E>>);
 
 impl<E> ErrorAdapter<E> {
@@ -286,7 +260,6 @@ impl<E: std::fmt::Display> IntoServiceDisplayError for ErrorAdapter<E> {
     }
 }
 
-/// 方法名不存在：**列出可用方法**（可执行的诊断，与 `Ctx::call_iface` 同一口径，并携带结构化 `ErrorPayload`）。
 pub fn unknown_method(service: &str, method: &str, known: &[&str]) -> Error {
     Box::new(
         corin_core::ErrorPayload::new(format!(
@@ -299,7 +272,6 @@ pub fn unknown_method(service: &str, method: &str, known: &[&str]) -> Error {
     )
 }
 
-/// 流式方法被 `call_iface`（单值调用）调用时明确报错。
 pub fn stream_only_method(service: &str, method: &str) -> Error {
     message(
         service,
@@ -308,7 +280,6 @@ pub fn stream_only_method(service: &str, method: &str) -> Error {
     )
 }
 
-/// 将单值 `call` 返回值包装为“长度 1 的流”（供 `#[corin::service]` 生成的 `call_stream` 回退分支复用）。
 pub fn deliver_single_value_stream(
     value: corin_core::BoxFuture<corin_core::Result<Config>>,
     sink: corin_core::StreamSink,

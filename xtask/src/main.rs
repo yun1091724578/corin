@@ -1,12 +1,8 @@
-//! 跨平台构建入口：`cargo xtask <command>`。
-//!
-//! 仓库里不保存代理、绝对 target 目录或平台专用链接参数；本机差异放在
-//! `cargo.cmd`（本地便利包装）或用户级 Cargo 配置里。
-
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 mod arch;
+mod compile_fail;
 mod contract;
 mod inventory;
 mod matrix;
@@ -22,8 +18,9 @@ cargo xtask <命令>
   test             cargo test --workspace --all-targets --locked
   consumer         测试独立服务消费者（只使用公开 path 依赖）
   ci               fmt + inventory + docs + matrix + arch + clippy(--all-features)
-                   + check(--all-features) + test + doctest + consumer
-  arch             检查架构分层 DAG、工具链锁版与 GitHub Actions SHA/权限门禁
+                   + check(--all-features) + test + compile-fail + consumer
+  arch             检查架构分层 DAG、工具链锁版、GitHub Actions SHA/权限、unsafe 边界与无代码注释硬门禁
+  compile-fail     以正例基线 + 7 个编译期负例校验可见性、!Send 与过程宏硬约束
   verify-toolchain <ver>
                    运行期校验当前生效的 `rustc --version` 前缀是否精确匹配 `<ver>`
   docs [path]      检查支持契约的保证索引（默认 docs/support-contract.md）
@@ -65,6 +62,7 @@ fn main() -> ExitCode {
         "consumer" => consumer_check(),
         "ci" => ci(),
         "arch" => arch_check(),
+        "compile-fail" => compile_fail_check(),
         "verify-toolchain" => verify_toolchain_command(std::env::args().skip(2).collect()),
         "docs" => docs_check(std::env::args().nth(2)),
         "inventory" => inventory_command(std::env::args().skip(2).collect()),
@@ -92,7 +90,6 @@ fn fmt_check() -> i32 {
     if code != 0 {
         return code;
     }
-    // 独立消费者 workspace，`cargo fmt --all` 不会覆盖它。
     run(&[
         "fmt",
         "--manifest-path",
@@ -142,13 +139,15 @@ fn ci() -> i32 {
             "--locked",
         ][..],
         &["test", "--workspace", "--all-targets", "--locked"][..],
-        // `--all-targets` 不含 doctest：文档示例必须单独跑，否则 `ignore`/改坏都无声。
-        &["test", "--workspace", "--doc", "--locked"][..],
     ] {
         let code = run(args);
         if code != 0 {
             return code;
         }
+    }
+    let code = compile_fail_check();
+    if code != 0 {
+        return code;
     }
     consumer_check()
 }
@@ -173,6 +172,26 @@ fn arch_check() -> i32 {
             eprintln!("  - {violation}");
         }
         1
+    }
+}
+
+fn compile_fail_check() -> i32 {
+    let root = workspace_root();
+    match compile_fail::check_repo(&root) {
+        Ok(count) => {
+            println!(
+                "编译期负例门禁通过（1 正例 + {count} 负例）：{}",
+                root.display()
+            );
+            0
+        }
+        Err(failures) => {
+            eprintln!("编译期负例门禁失败（{} 条）：", failures.len());
+            for failure in &failures {
+                eprintln!("  - {failure}");
+            }
+            1
+        }
     }
 }
 
@@ -345,7 +364,6 @@ fn matrix_check(support: Option<PathBuf>, platform: Option<PathBuf>) -> i32 {
     }
 }
 
-/// 一个必须存在的 `#[ignore]` 集成测试目标。
 struct IgnoredTarget {
     package: &'static str,
     target: &'static str,
@@ -523,7 +541,6 @@ fn soak_command(args: Vec<String>) -> i32 {
     }
 }
 
-/// 独立服务消费者：独立 workspace，只通过公开 path 依赖使用 SDK。
 fn consumer_check() -> i32 {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let status = Command::new(&cargo)

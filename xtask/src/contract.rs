@@ -1,15 +1,5 @@
-//! 支持契约的“保证索引”检查。
-//!
-//! `docs/support-contract.md` 里的每一行要么是**有测试兜底的保证**，要么明确标为
-//! 待验证 / 声明 / 非目标。这个模块把“保证”与测试的对应关系变成可执行检查，
-//! 避免文档悄悄引用一个不存在的测试。
-//!
-//! 只做一件事：解析表、校验状态与证据。不做代码生成，也不改 CI。
-
-/// 索引里允许出现的四种状态。
 pub const STATUSES: [&str; 4] = ["保证", "待验证", "声明", "非目标"];
 
-/// `## 保证索引` 表格里的一行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub line: usize,
@@ -18,15 +8,12 @@ pub struct Row {
     pub evidence: String,
 }
 
-/// 解析 `## 保证索引` 一节。返回的每一行都必须是四列。
 pub fn parse_index(text: &str) -> Result<Vec<Row>, String> {
     let mut in_section = false;
     let mut header_seen = false;
     let mut in_fence = false;
     let mut rows = Vec::new();
 
-    // 先扫描整篇：只要出现第二个 `## 保证索引` 就报错，即使中间隔着别的标题。
-    // 解析循环在遇到任意标题时会结束本节，不能只靠循环里的相邻检查。
     let mut fenced = false;
     let mut sections = Vec::new();
     for (index, raw) in text.lines().enumerate() {
@@ -47,8 +34,6 @@ pub fn parse_index(text: &str) -> Result<Vec<Row>, String> {
         let line_no = index + 1;
         let line = raw.trim();
 
-        // 围栏在“找到真实标题”之前也要跟踪：标题前可能放一个格式示例，
-        // 里面的 `## 保证索引` 不能提前把 `in_section` 置真。
         if line.starts_with("```") || line.starts_with("~~~") {
             in_fence = !in_fence;
             continue;
@@ -66,7 +51,6 @@ pub fn parse_index(text: &str) -> Result<Vec<Row>, String> {
         if line == "## 保证索引" {
             return Err(format!("第 {line_no} 行：重复的 `## 保证索引` 一节"));
         }
-        // 任何标题都结束本节：`###` 下的表不是保证索引。
         if line.starts_with('#') {
             break;
         }
@@ -122,12 +106,6 @@ pub fn parse_index(text: &str) -> Result<Vec<Row>, String> {
     Ok(rows)
 }
 
-/// 按**未转义、代码跨度之外**的 `|` 切分一行表格。
-///
-/// - `\|` → 字面 `|`；
-/// - 反引号内的 `|` 不切分（备注里写 `a | b` 很常见）；
-/// - 只去掉首尾各一个空单元（表格边界），不用 `trim_matches`——
-///   那会把 `|| a | b | c | d |` 的 5 列悄悄收成 4 列。
 pub(crate) fn split_row(line: &str) -> Vec<String> {
     let mut cells = Vec::new();
     let mut current = String::new();
@@ -162,9 +140,6 @@ pub(crate) fn split_row(line: &str) -> Vec<String> {
     cells
 }
 
-/// 校验已经解析出来的行。
-///
-/// `exists(path, test_name)` 由调用方注入：生产用文件系统，测试用闭包。
 pub fn validate_rows(rows: &[Row], exists: impl Fn(&str, &str) -> bool) -> Vec<String> {
     let mut violations = Vec::new();
 
@@ -189,7 +164,6 @@ pub fn validate_rows(rows: &[Row], exists: impl Fn(&str, &str) -> bool) -> Vec<S
             ));
         }
         for reference in references {
-            // 非“保证”行允许引用文档/示例路径；只有形如 `path::test` 的证据才校验。
             if row.status != "保证" && !reference.contains("::") {
                 continue;
             }
@@ -212,7 +186,6 @@ pub fn validate_rows(rows: &[Row], exists: impl Fn(&str, &str) -> bool) -> Vec<S
     violations
 }
 
-/// 生产入口：解析 + 校验，返回所有违规。空 = 通过。
 pub fn check_contract(text: &str) -> Vec<String> {
     match parse_index(text) {
         Ok(rows) => validate_rows(&rows, test_exists),
@@ -220,12 +193,10 @@ pub fn check_contract(text: &str) -> Vec<String> {
     }
 }
 
-/// 支持契约的默认路径（与 `cargo xtask` 的当前目录无关）。
 pub fn default_contract_path() -> std::path::PathBuf {
     repo_root().join("docs").join("support-contract.md")
 }
 
-/// 读取并检查一份契约文档；返回违规（空 = 通过）。
 pub fn check_path(path: &std::path::Path) -> Vec<String> {
     match std::fs::read_to_string(path) {
         Ok(text) => check_contract(&text),
@@ -237,7 +208,6 @@ fn is_separator(cell: &str) -> bool {
     !cell.is_empty() && cell.chars().all(|ch| ch == '-' || ch == ':')
 }
 
-/// 取出反引号包住的片段：证据列只允许 `path::test`。
 fn backticked(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut rest = text;
@@ -252,7 +222,6 @@ fn backticked(text: &str) -> Vec<&str> {
     out
 }
 
-/// 仓库根目录。`cargo xtask` 可能在任意子目录里跑，不能依赖 CWD。
 fn repo_root() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -260,16 +229,10 @@ fn repo_root() -> std::path::PathBuf {
         .to_path_buf()
 }
 
-/// 测试是否存在：文件可读，且目标函数带 `#[test]` / `#[tokio::test]`。
 fn test_exists(path: &str, name: &str) -> bool {
     test_exists_at(&repo_root(), path, name)
 }
 
-/// 可注入仓库根的版本，便于直接测试。
-///
-/// 当前实现只做文本包含；红档用例会要求它同时满足：
-/// 目标行的 `fn` 必须是**测试函数**（带 `#[test]` / `#[tokio::test]`），
-/// 不能是注释、`#[ignore]` 或普通 helper。
 pub fn test_exists_at(root: &std::path::Path, path: &str, name: &str) -> bool {
     let normalized = path.replace('\\', "/");
     if normalized.is_empty() || normalized.starts_with('/') || normalized.contains(':') {
@@ -300,8 +263,6 @@ pub fn test_exists_at(root: &std::path::Path, path: &str, name: &str) -> bool {
             continue;
         }
 
-        // 只认**紧邻**的测试属性。空行、普通语句都会终止回溯，
-        // 避免把上一个 item 的 `#[test]` 借给一个 helper。
         let mut saw_test = false;
         let mut saw_ignore = false;
         for previous in lines[..index].iter().rev().take(8) {

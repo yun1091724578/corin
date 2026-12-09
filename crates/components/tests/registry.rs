@@ -1,14 +1,3 @@
-//! M7 红测试：`components::registry`——provider **原地替换**（G7 的最小版）。
-//!
-//! 契约（§6.2 的 broker 只是*提议*，这里只做最小版，不做加权/轮询/drain）：
-//!
-//! - 槽位在服务表里的**提供者身份是注册表自己**（不是注册它的插件）⇒ `replace` 能过
-//!   `Store::set` 的提供者守卫，而槽位的 `provider_uid` **不变**；
-//! - 于是依赖者的 epoch 一动不动（A7：换适配器 ≠ 重启消费方），但它在自己的**提交视图**上
-//!   读到的是**当下**的值——冻结的是身份，不是值；
-//! - `put` 返回的 disposer 真的把条目从服务表里摘掉（依赖者跟着回到 Pending）；
-//! - 空表、以及**已卸载**的注册表都必须优雅降级（可读错误，不是 panic，也不是"空值实现"）。
-
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
@@ -16,7 +5,6 @@ use corin_components::registry;
 use corin_core::{plugin_fn, App, Config, Ctx, Dyn, ExternValue, FiberState, Inject};
 use serde_json::json;
 
-/// 读槽位里的 `model` 字段（读不到就是 `"?"`）。
 fn read_model(ctx: &Ctx) -> String {
     ctx.require_as::<ExternValue>("llm@1")
         .ok()
@@ -37,9 +25,6 @@ fn value(model: &str) -> Dyn {
 static T1_APPLIES: AtomicU32 = AtomicU32::new(0);
 static T1_READS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// M7-1（**A7**）：换适配器不改依赖者的 epoch，但新值必须可见。
-///
-/// 两个断言缺一不可：只断言 epoch 不变，空实现（什么都不做）也能过。
 #[tokio::test]
 async fn consumer_epoch_is_unchanged_when_a_named_impl_is_replaced() {
     let app = App::new();
@@ -48,7 +33,6 @@ async fn consumer_epoch_is_unchanged_when_a_named_impl_is_replaced() {
     let handle = registry::handle(&app.root).expect("注册表必须已挂载");
     let disposer = handle.put("llm@1", value("a")).expect("槽位注册必须成功");
 
-    // 消费方：声明 `inject("llm@1")`，并用自己的 ctx（提交视图）反复读值。
     let consumer = plugin_fn("agent-loop", Inject::of(&["llm@1"]), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             T1_APPLIES.fetch_add(1, Ordering::SeqCst);
@@ -72,11 +56,10 @@ async fn consumer_epoch_is_unchanged_when_a_named_impl_is_replaced() {
 
     app.root.emit("t1/read", vec![]).await;
 
-    // **原地换值**：一次同步写，没有任何注册/卸载动作。
     handle
         .replace("llm@1", value("b"))
         .expect("已注册的槽位必须能原地换值");
-    consumer_fiber.settle().await; // 就算给它时间收敛，也不该重启
+    consumer_fiber.settle().await;
 
     assert_eq!(
         consumer_fiber.running_epoch(),
@@ -100,7 +83,6 @@ async fn consumer_epoch_is_unchanged_when_a_named_impl_is_replaced() {
     disposer.run().await;
 }
 
-/// M7-2：`replace` 是**一次同步写**（`Store::set`），不是重新注册。
 #[tokio::test]
 async fn replacing_is_a_single_synchronous_write() {
     let app = App::new();
@@ -110,11 +92,9 @@ async fn replacing_is_a_single_synchronous_write() {
     let epoch = registry_fiber.running_epoch();
     let effects = registry_fiber.effect_count();
 
-    // 签名即证据：`replace` 是同步函数（没有 await 点）；同一 tick 内就能读到新值。
     handle.replace("llm@1", value("b")).unwrap();
     assert_eq!(read_model(&app.root), "b", "同步写 ⇒ 返回即可见");
 
-    // 连写 5 次：不该累积出任何重建 —— 注册表自己既不重挂，effect 表也不长。
     for index in 0..5 {
         handle
             .replace("llm@1", value(&format!("m{index}")))
@@ -137,7 +117,6 @@ async fn replacing_is_a_single_synchronous_write() {
         vec!["llm@1".to_string()],
         "表里也不该多出条目"
     );
-    // 原生句柄读到的同样是**当下**的值（不是注册时的快照）。
     let via_handle = handle
         .get("llm@1")
         .and_then(|value| value.downcast::<ExternValue>())
@@ -145,14 +124,12 @@ async fn replacing_is_a_single_synchronous_write() {
     assert_eq!(via_handle.0["model"], json!("m4"));
 }
 
-/// M7-3：`put` 返回的 disposer **真的摘掉条目**（依赖者跟着回到 Pending）。
 #[tokio::test]
 async fn disposer_removes_the_entry() {
     let app = App::new();
     app.plugin(registry::plugin(), Config::Null).await.unwrap();
     let handle = registry::handle(&app.root).unwrap();
 
-    // 先挂消费方：槽位还没注册 ⇒ 依赖未齐、停在 Pending。
     let consumer = plugin_fn("consumer", Inject::of(&["llm@1"]), |_ctx: Ctx, _cfg| {
         Box::pin(async { Ok(()) })
     });
@@ -195,14 +172,12 @@ async fn disposer_removes_the_entry() {
     );
 }
 
-/// M7-4：空表与已卸载的注册表都要**优雅降级**。
 #[tokio::test]
 async fn empty_registry_degrades_gracefully() {
     let app = App::new();
     let registry_fiber = app.plugin(registry::plugin(), Config::Null).await.unwrap();
     let handle = registry::handle(&app.root).expect("注册表必须已挂载");
 
-    // 空表：三个入口都给出"没有"的可读答案，而不是 panic。
     assert!(handle.names().is_empty());
     assert!(handle.get("nope").is_none());
     let err = handle.replace("nope", value("a")).unwrap_err().to_string();
@@ -211,7 +186,6 @@ async fn empty_registry_degrades_gracefully() {
         "换一个没注册过的槽位要说清怎么办：{err}"
     );
 
-    // 卸载注册表：句柄还在调用方手里（`Arc`），也必须优雅降级——它只持 `Weak<Context>`。
     registry_fiber.dispose().await;
     assert!(handle.names().is_empty(), "卸载之后不得再报出槽位");
     assert!(handle.get("llm@1").is_none());
@@ -219,7 +193,6 @@ async fn empty_registry_degrades_gracefully() {
     assert!(err.contains("注册表"), "卸载之后注册要说清原因：{err}");
 }
 
-/// M7-附加：typed/JSON 面（跨载体走的那条路）与原生句柄**共用同一张表**。
 #[tokio::test]
 async fn typed_registry_face_shares_the_table_with_the_native_handle() {
     let app = App::new();
@@ -227,7 +200,6 @@ async fn typed_registry_face_shares_the_table_with_the_native_handle() {
     let handle = registry::handle(&app.root).unwrap();
     let _disposer = handle.put("llm@1", value("native")).unwrap();
 
-    // JSON 面读得到原生侧注册的槽位。
     let got = app
         .root
         .call_iface("registry@1", 1, "get", json!(["llm@1"]))
@@ -235,7 +207,6 @@ async fn typed_registry_face_shares_the_table_with_the_native_handle() {
         .unwrap();
     assert_eq!(got["model"], json!("native"));
 
-    // JSON 面换值 ⇒ 原生侧立刻看到（同一张表、同一个实现）。
     app.root
         .call_iface(
             "registry@1",
@@ -247,7 +218,6 @@ async fn typed_registry_face_shares_the_table_with_the_native_handle() {
         .unwrap();
     assert_eq!(read_model(&app.root), "json");
 
-    // 空表查询在 JSON 面上是 `null`（不是错误）。
     let missing = app
         .root
         .call_iface("registry@1", 1, "get", json!(["mcp@1"]))
@@ -255,7 +225,6 @@ async fn typed_registry_face_shares_the_table_with_the_native_handle() {
         .unwrap();
     assert!(missing.is_null());
 
-    // JSON 面注册的槽位，原生侧同样看得见。
     let put = app
         .root
         .call_iface(
@@ -279,7 +248,6 @@ async fn typed_registry_face_shares_the_table_with_the_native_handle() {
         .unwrap();
     assert_eq!(names, json!(["llm@1", "mcp@1"]));
 
-    // 方法不存在 ⇒ 列出可用方法（M6 的适配器合同，这里顺带验收）。
     let err = app
         .root
         .call_iface("registry@1", 1, "nope", json!([]))
@@ -299,7 +267,6 @@ async fn r3_p2_registry_handle_retired_after_restart_no_split_brain() {
     let _d = handle_v1.put("llm@1", Dyn::new(1u32)).unwrap();
     assert_eq!(handle_v1.names(), vec!["llm@1".to_string()]);
 
-    // Restart registry fiber: generation 2 reuses the same Context, so handle_v1 must retire.
     reg_fiber.restart().await.unwrap();
     let handle_v2 = registry::handle(&app.root).expect("v2 handle");
 
@@ -362,10 +329,8 @@ async fn r4_p1_concurrent_registry_put_replace_and_restart_no_cross_generation_s
             }
         });
 
-        // Restart registry while Gen-1 handle is actively hammering `put` and `replace`.
         reg_fiber.restart().await.unwrap();
         let h2 = registry::handle(&app.root).expect("gen-2 handle");
-        // Register Gen-2 values right after restart while old threads may still be mid-call.
         let d_shared = h2
             .put("shared", Dyn::new(200u32 + round))
             .expect("Gen-2 must be able to put `shared` without collision");
@@ -408,9 +373,7 @@ async fn r5_p1_registry_replace_drop_reentrancy_during_teardown_never_deadlocks(
     impl Drop for ReentrantDrop {
         fn drop(&mut self) {
             self.entered_drop.wait();
-            // Give teardown thread time to enter `retire()` and block waiting for in-flight readers.
             std::thread::sleep(Duration::from_millis(40));
-            // Re-entering `handle.get()` / `handle.names()` on the same thread MUST NOT deadlock!
             let _ = self.handle.get("reentrant");
             let _ = self.handle.names();
         }
@@ -423,8 +386,6 @@ async fn r5_p1_registry_replace_drop_reentrancy_during_teardown_never_deadlocks(
 
     let entered_drop = Arc::new(Barrier::new(2));
     let _disposer = handle.put("reentrant", Dyn::new(0u32)).unwrap();
-    // Put `ReentrantDrop` via `replace` so its only strong reference lives in `impl_.value`
-    // and is dropped synchronously inside the next `replace()` -> `Store::set`.
     handle
         .replace(
             "reentrant",
@@ -438,10 +399,8 @@ async fn r5_p1_registry_replace_drop_reentrancy_during_teardown_never_deadlocks(
     let h_rep = handle.clone();
     let rep_thread = std::thread::spawn(move || h_rep.replace("reentrant", Dyn::new(42u32)));
 
-    // Wait until `Store::set` has begun dropping the old `ReentrantDrop` inside `replace()`.
     entered_drop.wait();
 
-    // Concurrently dispose the registry fiber (calling `retire()`).
     tokio::time::timeout(Duration::from_secs(2), reg_fiber.dispose())
         .await
         .expect("replace() 旧值 Drop 重入 handle.* 与 teardown 并发时发生死锁");

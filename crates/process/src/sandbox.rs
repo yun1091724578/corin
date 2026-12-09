@@ -1,24 +1,15 @@
-//! Explicit fail-closed execution boundary (`SandboxPolicy`) and pluggable `ProcessLauncher`
-//! for Tier-3 subprocess workers (ADR 0005 + ADR 0014 Plane 4).
-
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 
-/// Enforcement mode for requested sandbox capabilities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SandboxEnforcement {
-    /// Apply every capability supported by the active launcher/OS and report truthful
-    /// [`SandboxCapabilities`] without failing if an unsupported OS isolation primitive is absent.
     #[default]
     Advisory,
-    /// Fail closed BEFORE spawning (or immediately terminate on post-spawn mismatch) if ANY
-    /// requested capability cannot be enforced by the active launcher/OS.
     Strict,
 }
 
-/// Declarative execution boundary requested for a T3 worker process.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SandboxPolicy {
     pub enforcement: SandboxEnforcement,
@@ -65,7 +56,6 @@ impl SandboxPolicy {
         self
     }
 
-    /// Validate that `caps` satisfies every requested restriction when `enforcement == Strict`.
     pub fn validate_against(&self, caps: SandboxCapabilities) -> Result<(), String> {
         if self.enforcement == SandboxEnforcement::Advisory {
             return Ok(());
@@ -97,7 +87,6 @@ impl SandboxPolicy {
     }
 }
 
-/// Truthful report of OS/launcher isolation primitives actually enforced on a live T3 worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SandboxCapabilities {
     pub env_filtered: bool,
@@ -109,14 +98,11 @@ pub struct SandboxCapabilities {
     pub fs_isolated: bool,
 }
 
-/// Result of [`ProcessLauncher::spawn`], pairing the OS [`Child`] with truthfully enforced caps.
 pub struct LaunchedProcess {
     pub child: Child,
     pub capabilities: SandboxCapabilities,
 }
 
-/// Pluggable subprocess launcher allowing hosts to inject OS sandboxes (AppContainer, seccomp,
-/// bubblewrap, namespaces) without altering `WorkerSupervisor`.
 pub trait ProcessLauncher: Send + Sync + fmt::Debug {
     fn name(&self) -> &str;
 
@@ -125,12 +111,6 @@ pub trait ProcessLauncher: Send + Sync + fmt::Debug {
     fn spawn(&self, cmd: &mut Command, policy: &SandboxPolicy) -> io::Result<LaunchedProcess>;
 }
 
-/// Default zero-dependency [`ProcessLauncher`]:
-/// - Linux: enforces `PR_SET_NO_NEW_PRIVS` via `pre_exec` when `deny_privilege_escalation` is set.
-/// - Unix: places the child in its own process group (`process_tree_isolated = cfg!(unix)`).
-/// - Leaves `env_filtered`, Windows Job `resource_limits_applied`, and Windows `ui_isolated` to
-///   `WorkerSupervisor` (composed symmetrically by `merge_host_sandbox_capabilities`), and honestly
-///   reports `network_isolated = false` and `fs_isolated = false` so `Strict` fails closed.
 #[derive(Debug, Default)]
 pub struct DefaultProcessLauncher;
 
@@ -164,8 +144,6 @@ impl ProcessLauncher for DefaultProcessLauncher {
             extern "C" {
                 fn prctl(option: i32, arg2: usize, arg3: usize, arg4: usize, arg5: usize) -> i32;
             }
-            // SAFETY: `pre_exec` runs in the forked child before `execve`; `prctl(PR_SET_NO_NEW_PRIVS)`
-            // is async-signal-safe and takes no heap/lock resources.
             unsafe {
                 cmd.pre_exec(|| {
                     if prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {

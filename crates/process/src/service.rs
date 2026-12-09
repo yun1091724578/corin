@@ -1,5 +1,3 @@
-//! Generic `ExternService` and `Plugin` wrappers for out-of-process T3 workers.
-
 use crate::schema::{
     validate_json_schema_definition, validate_json_schema_prevalidated, MethodIoSchema,
 };
@@ -13,7 +11,6 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// Configuration describing a generic T3 worker-backed Corin service (`<service>@<version>`).
 #[derive(Debug, Clone)]
 pub struct ProcessServiceConfig {
     pub service: String,
@@ -93,7 +90,6 @@ struct CompiledMethodIoSchema {
     output: Option<Arc<Value>>,
 }
 
-/// Generic T3 `ExternService` delegating `call(...)` over NDJSON stdio to [`WorkerSupervisor`].
 pub struct ProcessService {
     service: String,
     version: u32,
@@ -319,7 +315,6 @@ impl ExternService for ProcessService {
     }
 }
 
-/// Generic Corin [`Plugin`] mounting a [`ProcessService`] for a [`WorkerSupervisor`] subprocess.
 pub struct ProcessPlugin {
     plugin_name: String,
     cfg: ProcessServiceConfig,

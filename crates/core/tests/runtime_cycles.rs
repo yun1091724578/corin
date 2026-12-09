@@ -1,9 +1,3 @@
-//! 运行时 `provide` / `inject` 形成的服务依赖环必须在建边时被拒绝，
-//! 且挂载阶段封板后严禁运行期追加 `inject` / `optional_inject`。
-//!
-//! 声明级环由 loader 报告；这里覆盖的是两个静态声明依赖的 fiber 在上游提供者切换窗口
-//! 发生动态延迟 `provide` 时形成的运行时环。若允许插入，卸载会变成“双方互相等待 settle”的死锁。
-
 use corin_core::{
     plugin_fn, App, Config, Ctx, Disposable, Dyn, FiberState, Inject, Level, PendingReason,
 };
@@ -25,8 +19,6 @@ async fn runtime_service_cycle_is_rejected_before_it_can_deadlock() {
             }
         }));
 
-    // P0 初始提供 cycle-x，使静态声明 inject(["cycle-x"]) 的 B 可以激活并提供 cycle-y；
-    // 保留 provide 返回的 Disposable 句柄，模拟运行期撤回服务（先摘全局表、再通知依赖者卸载）。
     let p0_withdraw: Arc<Mutex<Option<Disposable>>> = Arc::new(Mutex::new(None));
     let p0_withdraw_capture = p0_withdraw.clone();
     let p0 = app
@@ -45,8 +37,6 @@ async fn runtime_service_cycle_is_rejected_before_it_can_deadlock() {
         .unwrap();
     assert_eq!(p0.state(), FiberState::Active);
 
-    // D0 同样依赖 cycle-x（且在 B 之前注册），其卸载屏障会拦住 P0 撤回服务的串行等待循环，
-    // 使 B 的异步卸载任务尚未被轮询，因此 B 与 A 仍处于 Active 且保留 A -> B 依赖边。
     let (d0_tx, d0_rx) = oneshot::channel::<()>();
     let d0_rx = Arc::new(Mutex::new(Some(d0_rx)));
     let d0 = app
@@ -77,7 +67,6 @@ async fn runtime_service_cycle_is_rejected_before_it_can_deadlock() {
         .unwrap();
     assert_eq!(d0.state(), FiberState::Active);
 
-    // B 静态声明依赖 cycle-x，激活后提供 cycle-y。
     let b = app
         .plugin(
             plugin_fn("cycle-b", Inject::of(&["cycle-x"]), |ctx: Ctx, _cfg| {
@@ -92,7 +81,6 @@ async fn runtime_service_cycle_is_rejected_before_it_can_deadlock() {
         .unwrap();
     assert_eq!(b.state(), FiberState::Active);
 
-    // A 静态声明依赖 cycle-y：形成 A -> B -> P0 链，且保存 A 的 ctx 供切换窗口动态 provide。
     let a_ctx_slot: Arc<Mutex<Option<Ctx>>> = Arc::new(Mutex::new(None));
     let a_ctx_capture = a_ctx_slot.clone();
     let a = app
@@ -114,8 +102,6 @@ async fn runtime_service_cycle_is_rejected_before_it_can_deadlock() {
         .unwrap();
     assert_eq!(a.state(), FiberState::Active);
 
-    // 推进 P0 撤回服务的第一步：全局表里的 cycle-x 被立刻摘除，等待循环先停在 D0 的卸载屏障上；
-    // 此时 B 尚未开始卸载（仍为 Active），A 也仍为 Active 且保留 A -> B 依赖边。
     let withdraw_handle = p0_withdraw.lock().unwrap().take().expect("provide handle");
     let mut withdraw_fut = Box::pin(withdraw_handle.run());
     let mut cx = TaskContext::from_waker(Waker::noop());
@@ -126,8 +112,6 @@ async fn runtime_service_cycle_is_rejected_before_it_can_deadlock() {
     assert_eq!(b.state(), FiberState::Active);
     assert!(a.dep("cycle-y").is_some());
 
-    // 就在该切换窗口内，仍持有 A -> B 边的 Active A 动态提供 cycle-x：
-    // B 收到 notify 执行 check_impl("cycle-x")，试图建立 B -> A 边，与既有 A -> B 成环而被拒绝。
     let a_ctx = a_ctx_slot.lock().unwrap().clone().expect("A ctx");
     a_ctx
         .provide("cycle-x", Dyn::new(1u32))
@@ -153,7 +137,6 @@ async fn runtime_service_cycle_is_rejected_before_it_can_deadlock() {
         "环拒绝必须出现在 Pending 诊断里：{pending:?}"
     );
 
-    // 放行并等待收敛：拒绝成环边后 D0 / B / A / P0 均必须在超时内无死锁收敛。
     let _ = d0_tx.send(());
     tokio::time::timeout(Duration::from_secs(2), withdraw_fut)
         .await

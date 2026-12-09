@@ -1,14 +1,3 @@
-//! M6 红测试：`#[corin::plugin]` 与 `#[corin::config]`（G6/G8/G12 的声明面）。
-//!
-//! `#[corin::plugin]` 把插件的**声明**（name / inject / provision / volatile / config）
-//! 收进语法树，并生成 `impl Plugin`——`apply` 由作者写成普通 `async fn`。
-//!
-//! 两条必须写死的契约：
-//! - **`Clone`**：`Plugin::apply` 返回 `'static` future，不能借用 `&self` ⇒ 宏在调用前克隆
-//!   一份（共享状态请放 `Arc`，与既有示例/夹具的写法一致）；
-//! - **声明照字面写**：`inject(tools)` 是裸名 `"tools"`，需要命名空间时写 `inject("tools@1")`
-//!   （宏不替你猜 major——那是 `#[corin::service]` 的 `KEY` 的职责）。
-
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -34,7 +23,6 @@ pub struct LoopConfig {
 )]
 #[derive(Clone)]
 pub struct AgentLoop {
-    /// 被克隆的那一份仍然共享同一个计数器：证明 `apply` 确实跑到了（且状态放 `Arc`）。
     pub applied: Arc<AtomicU32>,
 }
 
@@ -79,7 +67,6 @@ fn plugin_macro_emits_inject_provision_and_volatile() {
 #[tokio::test]
 async fn plugin_macro_apply_hook_runs_and_config_is_validated() {
     let app = App::new();
-    // 依赖先就位：裸名与 `@major` 键都走同一张服务表。
     let deps = corin::core::plugin_fn("deps", Inject::default(), |ctx: Ctx, _cfg| {
         Box::pin(async move {
             ctx.provide("llm", Dyn::new(ExternValue(json!({}))))?;
@@ -92,7 +79,6 @@ async fn plugin_macro_apply_hook_runs_and_config_is_validated() {
     });
     app.plugin(deps, Config::Null).await.unwrap();
 
-    // 1) 配置不合 schema ⇒ **挂载期**就失败（`Plugin::validate`），不是 apply 里的运行期惊喜。
     let loop_plugin = Arc::new(agent_loop());
     let bad = app
         .plugin(
@@ -114,7 +100,6 @@ async fn plugin_macro_apply_hook_runs_and_config_is_validated() {
         "校验失败不得跑 apply"
     );
 
-    // 2) 合规配置 ⇒ apply 跑到、服务装上。
     let fiber = app
         .plugin(
             loop_plugin.clone(),
@@ -126,7 +111,6 @@ async fn plugin_macro_apply_hook_runs_and_config_is_validated() {
     assert_eq!(loop_plugin.applied.load(Ordering::SeqCst), 1);
     assert!(app.root.require("agentLoop@1").is_ok());
 
-    // 3) `#[corin::config]` 自己的往返与可读错误。
     assert_eq!(
         LoopConfig::parse(json!({ "concurrency": 1, "prompt": "p" })).unwrap(),
         LoopConfig {
@@ -193,7 +177,6 @@ impl DefaultedPlugin {
 async fn r3_p3_macros_keyword_event_raw_ident_method_and_config_defaults() {
     let app = App::new();
 
-    // 1. Keyword variant `Type` in `#[corin::events]` compiles and dispatches.
     let seen = Arc::new(std::sync::Mutex::new(None::<String>));
     let _h = KeywordEvents::on_type(&app.root, {
         let seen = seen.clone();
@@ -208,7 +191,6 @@ async fn r3_p3_macros_keyword_event_raw_ident_method_and_config_defaults() {
     KeywordEvents::r#type(&app.root, "hello".to_string()).await;
     assert_eq!(*seen.lock().unwrap(), Some("hello".to_string()));
 
-    // 2. Raw-identifier method `r#type` exposes wire method name `"type"` (without `"r#"`).
     let _svc = RawIdentServiceService::provide(&app.root, Arc::new(RawIdentImpl)).unwrap();
     let res = app
         .root
@@ -217,8 +199,6 @@ async fn r3_p3_macros_keyword_event_raw_ident_method_and_config_defaults() {
         .unwrap();
     assert_eq!(res, json!("ok-type"));
 
-    // 3. `#[corin::plugin(volatile("flag"), config(DefaultedConfig))]` preserves serde defaults
-    //    in `fiber.resolved()` and creates the `VolatileRef`.
     let saw_volatile = Arc::new(std::sync::Mutex::new(None));
     let fiber = app
         .plugin(

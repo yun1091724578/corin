@@ -1,5 +1,3 @@
-//! 内核级调用方身份（`CallerIdentity`）与调用授权钩子（`CallAuthHook`）契约测试。
-
 use corin_core::{
     plugin_fn, App, BoxFuture, CallContext, CallerIdentity, Config, Ctx, ExternService, Inject,
     MethodUnauthorized, Result, StreamSink, UID_DISPOSED, UID_ROOT,
@@ -188,7 +186,6 @@ async fn call_auth_hook_blocks_call_iface_and_stream_before_provider_and_fails_c
     fiber.settle().await;
     let client_ctx = fiber.ctx();
 
-    // 放行的方法：call_iface 与 call_iface_stream 均正常执行。
     let ok = client_ctx
         .call_iface("kv", 1, "read", Config::Null)
         .await
@@ -205,7 +202,6 @@ async fn call_auth_hook_blocks_call_iface_and_stream_before_provider_and_fails_c
     );
     assert_eq!(stream_calls.load(Ordering::SeqCst), 1);
 
-    // 拒绝的方法：在解析与提供者执行之前拦截，返回 MethodUnauthorized。
     let err = client_ctx
         .call_iface("kv", 1, "write", Config::Null)
         .await
@@ -232,7 +228,6 @@ async fn call_auth_hook_blocks_call_iface_and_stream_before_provider_and_fails_c
         "被拒流式调用不得进入提供者"
     );
 
-    // 授权钩子内部 panic 必须按 fail-closed 拒绝，绝不放行。
     app.set_call_auth_hook(Some(Arc::new(
         |_caller: &CallerIdentity, _service: &str, _method: &str| {
             panic!("auth policy bug");
@@ -289,7 +284,6 @@ async fn c_sec_1_composable_auth_disposed_get_and_version_zero_check() {
     assert!(app.set_trace_sink(Arc::new(Collector(traces.clone()))));
     app.root.provide_iface("echo@1", Arc::new(EchoSvc)).unwrap();
 
-    // 1. version == 0 rejected with iface_version_mismatch trace code.
     let err = app
         .root
         .call_iface("echo@1", 0, "ping", json!([]))
@@ -304,7 +298,6 @@ async fn c_sec_1_composable_auth_disposed_get_and_version_zero_check() {
         );
     }
 
-    // 2. Composable add_call_auth_hook + Disposable removal.
     let deny_guard = app.add_call_auth_hook(Arc::new(|_caller, _svc, method| {
         if method == "ping" {
             Err("blocked by extra hook".into())
@@ -326,7 +319,6 @@ async fn c_sec_1_composable_auth_disposed_get_and_version_zero_check() {
         json!("pong")
     );
 
-    // 3. ctx.get fail-closed on disposed context & failing Impl.check.
     let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ready_c = ready.clone();
     app.root
@@ -387,7 +379,6 @@ async fn method_allow_list_enforces_host_bound_identity_and_declared_injects() {
     set_method_allow_list_for(&app, Some(policy.clone()));
     assert_eq!(method_allow_list_for(&app.root), Some(policy.clone()));
 
-    // 插件通过公开 Store::set_extension::<MethodAllowList> 写入不得污染或伪造回读槽位。
     app.root.store.set_extension(MethodAllowList::deny_all());
     assert_eq!(method_allow_list_for(&app.root), Some(policy));
 
@@ -404,7 +395,6 @@ async fn method_allow_list_enforces_host_bound_identity_and_declared_injects() {
     row_fiber.settle().await;
     let row_ctx = row_fiber.ctx();
 
-    // row-reader 仅放行 read，拒绝 write。
     assert_eq!(
         row_ctx
             .call_iface("kv", 1, "read", Config::Null)
@@ -419,7 +409,6 @@ async fn method_allow_list_enforces_host_bound_identity_and_declared_injects() {
     assert!(denied.downcast_ref::<MethodUnauthorized>().is_some());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-    // allow_plugin_declared_injects 放行 reader-plugin 调用其声明的 kv。
     let plugin_fiber = app.plugin(reader_plugin, Config::Null).await.unwrap();
     let plugin_ctx = plugin_fiber.ctx();
     assert_eq!(
@@ -431,14 +420,12 @@ async fn method_allow_list_enforces_host_bound_identity_and_declared_injects() {
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-    // UID_DISPOSED 上下文即使 root 也必须被拒绝。
     row_fiber.dispose().await;
     let disposed_err = MethodAllowList::new()
         .check(&row_ctx.caller_identity(), "kv", "read")
         .expect_err("UID_DISPOSED must fail closed");
     assert!(disposed_err.contains("UID_DISPOSED"));
 
-    // 清除策略后恢复默认放行。
     set_method_allow_list_for(&app, None);
     assert!(method_allow_list_for(&app.root).is_none());
 

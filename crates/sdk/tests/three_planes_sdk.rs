@@ -1,8 +1,3 @@
-//! 三平面底座回归测试（SDK & 过程宏层）：
-//! - 平面 1：`#[corin::plugin(inject(...), optional_inject(...))]` 声明式可选依赖；
-//! - 平面 2：`#[corin::service]` 通过 autoref 专化保留 `ErrorPayload`、`std::error::Error`、
-//!   `corin::core::Error`，同时保持纯 `Display`（`String`）零破坏兼容。
-
 use corin::core::{App, Config, Ctx, Outcome, Plugin, TraceRecord, TraceSink};
 use corin::ErrorPayload;
 use serde_json::json;
@@ -115,7 +110,6 @@ async fn service_macro_preserves_error_payload_std_error_boxed_error_and_display
     assert!(app.set_trace_sink(Arc::new(TraceCollector(traces.clone()))));
     ErrSvcService::provide(&app.root, Arc::new(ErrSvcImpl)).unwrap();
 
-    // 1. ErrorPayload 原样保留（可直接 downcast_ref 且分类码精确）
     let err = app
         .root
         .call_iface("errsvc@1", 1, "fail_payload", json!([]))
@@ -130,7 +124,6 @@ async fn service_macro_preserves_error_payload_std_error_boxed_error_and_display
         "provider.rate_limited"
     );
 
-    // 2. 自定义 std::error::Error 通过 source() 链保留具体类型
     let err = app
         .root
         .call_iface("errsvc@1", 1, "fail_std", json!([]))
@@ -144,7 +137,6 @@ async fn service_macro_preserves_error_payload_std_error_boxed_error_and_display
         Some(&CustomDomainError("bad_state"))
     );
 
-    // 3. Box<dyn Error + Send + Sync> 中的 ErrorPayload 同样可穿透 source() 被识别
     let err = app
         .root
         .call_iface("errsvc@1", 1, "fail_boxed", json!([]))
@@ -157,7 +149,6 @@ async fn service_macro_preserves_error_payload_std_error_boxed_error_and_display
     let converted = corin::core::to_error_payload(err.as_ref());
     assert_eq!(converted.code, "engine.session_busy");
 
-    // 4. 普通 String（仅 Display，不实现 std::error::Error）继续零破坏工作
     let err = app
         .root
         .call_iface("errsvc@1", 1, "fail_display", json!([]))
@@ -165,7 +156,6 @@ async fn service_macro_preserves_error_payload_std_error_boxed_error_and_display
         .unwrap_err();
     assert!(err.to_string().contains("plain display error"), "{err}");
 
-    // 5. 正常调用
     let ok = app
         .root
         .call_iface("errsvc@1", 1, "ok_echo", json!(["hi"]))
@@ -274,13 +264,11 @@ async fn service_macro_supports_call_context_stream_trace_and_window() {
     });
     CtxSvcService::provide(&app.root, svc_impl.clone()).unwrap();
 
-    // 验证 ExternService 元数据：stream_window / trace_native_calls / is_async_stream
     let adapter = CtxSvcService::adapter(svc_impl);
     assert_eq!(adapter.stream_window(), 16);
     assert!(adapter.trace_native_calls());
     assert!(adapter.is_async_stream());
 
-    // 1. CallContext 透传（caller_meta via intercept、correlation_id、caller().plugin、未取消）
     let caller_seen = Arc::new(Mutex::new(Config::Null));
     let caller_seen_slot = caller_seen.clone();
     let caller_plugin = corin::core::plugin_fn(
@@ -308,7 +296,6 @@ async fn service_macro_supports_call_context_stream_trace_and_window() {
     assert_eq!(seen["correlation_id"], "corr-42");
     assert_eq!(seen["cancelled"], false);
 
-    // 2. #[ctx] 类型别名 + 非首位置 + JSON 参数元数不含 CallContext（仅 1 个参数）
     let aliased_ok = app
         .root
         .with_correlation("corr-alias")
@@ -324,7 +311,6 @@ async fn service_macro_supports_call_context_stream_trace_and_window() {
         .to_string();
     assert!(bad_arity.contains("参数信封长度不符"), "{bad_arity}");
 
-    // 3. CallOptions::with_cancel 取消在飞值调用
     let token = corin::core::CancelToken::new();
     let root_ctx = app.root.clone();
     let call_token = token.clone();
@@ -347,7 +333,6 @@ async fn service_macro_supports_call_context_stream_trace_and_window() {
         "svc.cancelled"
     );
 
-    // 4. #[stream] 流式方法端到端、ErrorPayload 透传、call_iface 拒调、单值方法仍走 length-1 流
     let mut stream = app
         .root
         .with_correlation("corr-stream")
@@ -406,7 +391,6 @@ async fn service_macro_supports_call_context_stream_trace_and_window() {
     );
     assert_eq!(second_stream.next().await.unwrap(), None);
 
-    // 5. T1 typed 直调（CallContext::detached）
     let typed = CtxSvcService::local_direct(&app.root).unwrap();
     let typed_out = typed
         .aliased("typed".to_string(), corin::CallContext::detached(None))
@@ -414,7 +398,6 @@ async fn service_macro_supports_call_context_stream_trace_and_window() {
         .unwrap();
     assert_eq!(typed_out, "typed:none");
 
-    // 6. TraceSink 记录了原生值调用与流调用及精确 ErrorPayload 错误码
     {
         let recorded = traces.lock().unwrap();
         assert!(
@@ -454,15 +437,12 @@ fn service_level_is_async_stream_gates_all_stream_calls_outside_tokio() {
     )
     .unwrap();
 
-    // 不含 #[stream] 方法的服务：is_async_stream() == false，无 Tokio 运行时也可走单值流回退。
     assert!(!ErrSvcService::adapter(Arc::new(ErrSvcImpl)).is_async_stream());
     assert!(app
         .root
         .call_iface_stream("errsvc@1", 1, "ok_echo", json!(["sync"]))
         .is_ok());
 
-    // 含任一 #[stream] 方法的服务：is_async_stream() == true（服务级粒度），
-    // 即使调用的是同一服务上的非流式方法，在 Tokio 运行时之外走 call_iface_stream 也会被先验拦下。
     let err = match app
         .root
         .call_iface_stream("ctx_svc@1", 1, "aliased", json!(["p"]))

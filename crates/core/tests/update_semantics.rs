@@ -1,15 +1,3 @@
-//! M3-1：`internal/update` / `internal/commit` 的对齐规格。
-//!
-//! 上游参照：
-//! - `corin/packages/core/src/fiber.ts:486-506`（`update`：先 `_resolve` → commit → 赋值 → waterfall）
-//! - `corin/packages/core/src/events.ts:54-73`（内置 listener 路由 + global prepend 拼接）
-//! - vendor 修改：`deepseek-harness/vendor/corin/src/fiber.ts:736-753`
-//!
-//! 有意偏离（附录 A）：① `internal/commit` **总是**发出（上游 `noSave` 不发），
-//! 让 loader 用单一通道区分"推进记录"与"写盘"；② `Ret=Option<Dyn>` 合并 null/undefined
-//! ⇒ "调了 next 但显式返回 None"与"未调 next"无法区分，统一按否决
-//! （上游只把 `undefined` 当否决）。
-
 use corin_core::{App, Config, Ctx, Disposable, Dyn, Fiber, Inject, UpdateOutcome};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,14 +6,11 @@ fn json(value: &str) -> Config {
     serde_json::from_str(value).unwrap()
 }
 
-/// 一个"活着的"插件：apply 里数一次数，提供 `svc`；可选地在 apply 里注册一个
-/// per-fiber 的 `internal/update` 钩子。
 fn counting_plugin(
     name: &'static str,
     applies: Arc<AtomicUsize>,
     hook: Option<Arc<dyn Fn(corin_core::Call) + Send + Sync>>,
 ) -> Arc<dyn corin_core::Plugin> {
-    // 服务名带插件名：两个 fiber 挂同一个 App 时不得相撞（同一域里一个服务名一个实现）。
     let svc = format!("svc.{name}");
     Arc::new(corin_core::FnPlugin {
         name,
@@ -57,10 +42,6 @@ fn plain_plugin(name: &'static str) -> Arc<dyn corin_core::Plugin> {
     })
 }
 
-/// M3-1（红→绿）：`ctx.on('internal/update', …)` 是**行内钩子**——只对该 fiber 生效。
-///
-/// 上游 `events.ts:54-58`：内置的 `internal/listener` 会把 `internal/update` 的
-/// 非全局注册路由进 `fiber._hooks['internal/update']`，而不是事件总表。
 #[tokio::test]
 async fn per_fiber_update_hook_only_runs_for_its_fiber() {
     let app = App::new();
@@ -94,7 +75,6 @@ async fn per_fiber_update_hook_only_runs_for_its_fiber() {
     );
 }
 
-/// M3-1（红→绿）：带 `global: true` 注册的 `internal/update` 钩子对**每个** fiber 都运行。
 #[tokio::test]
 async fn global_update_hooks_run_for_every_fiber() {
     let app = App::new();
@@ -141,10 +121,6 @@ async fn global_update_hooks_run_for_every_fiber() {
     );
 }
 
-/// M3-1（红→绿）：`internal/update` 的实参 = `[fiber, resolved, no_save]`。
-///
-/// "resolved" 是过了 `internal/config` 瀑布之后的配置（M3-1 起 `update_with` 会先解析），
-/// 不是调用方传进来的 raw。
 #[tokio::test]
 async fn update_args_carry_fiber_resolved_config_and_no_save() {
     let app = App::new();
@@ -158,7 +134,6 @@ async fn update_args_carry_fiber_resolved_config_and_no_save() {
                 let config_runs = config_runs.clone();
                 Box::pin(async move {
                     config_runs.fetch_add(1, Ordering::SeqCst);
-                    // M3-2：首实参是 fiber，raw 在第二位。
                     let raw = call.args[1].downcast::<Config>().expect("raw config");
                     let mut object = raw.as_object().cloned().unwrap_or_default();
                     object.insert("resolved_by_hook".to_string(), serde_json::json!(true));
@@ -202,8 +177,6 @@ async fn update_args_carry_fiber_resolved_config_and_no_save() {
             "raw 的字段必须还在"
         );
         assert!(recorded[0].2, "第三个实参必须原样带出 no_save");
-        // 解析路径必须真的跑过。注意它会跑**两次**：update 自己解析一次，
-        // 重启后的装载路径再解析一次——上游同样如此（`fiber.ts:490` 与 `:150`）。
         assert!(
             config_runs.load(Ordering::SeqCst) >= 1,
             "解析路径必须真的跑过"
@@ -211,11 +184,6 @@ async fn update_args_carry_fiber_resolved_config_and_no_save() {
     }
 }
 
-/// M3-2（红→绿）：`internal/config` 的首实参必须是**正在解析的那个 fiber**，
-/// 第二实参才是 raw config（上游 `fiber.ts:230`：`waterfall('internal/config', this, () => config)`）。
-///
-/// 现状（红）：派发实参是 `[raw]` —— 首实参根本不是 fiber，
-/// 监听者拿不到"这是谁的配置"，也就无法做 per-fiber 的插值/改写。
 #[tokio::test]
 async fn internal_config_listener_receives_fiber() {
     let app = App::new();
@@ -240,9 +208,8 @@ async fn internal_config_listener_receives_fiber() {
     }
 
     let fiber = app.root.plugin(plain_plugin("cfg"), Config::Null);
-    fiber.settle().await; // 装载路径必须解析一次
+    fiber.settle().await;
 
-    // update 路径再解析（装载路径与 update 路径都要带上 fiber）。
     fiber.update_with(json(r#"{"v":1}"#), false).await.unwrap();
 
     let recorded = recorded.lock().unwrap().clone();
@@ -257,7 +224,6 @@ async fn internal_config_listener_receives_fiber() {
     );
 }
 
-/// M3-1（红→绿）：commit 收到 **raw**，waterfall 收到 **resolved**。
 #[tokio::test]
 async fn commit_receives_raw_config_waterfall_receives_resolved() {
     let app = App::new();
@@ -275,7 +241,6 @@ async fn commit_receives_raw_config_waterfall_receives_resolved() {
     {
         app.root.on("internal/config", |call: corin_core::Call| {
             Box::pin(async move {
-                // M3-2：raw 在第二位（首位是 fiber）。
                 let raw = call.args[1].downcast::<Config>().expect("raw config");
                 let mut object = raw.as_object().cloned().unwrap_or_default();
                 object.insert("resolved_by_hook".to_string(), serde_json::json!(true));
@@ -316,7 +281,6 @@ async fn commit_receives_raw_config_waterfall_receives_resolved() {
     );
 }
 
-/// M3-1（红→绿）：commit **先于** waterfall 发生，且被否决也不缺席。
 #[tokio::test]
 async fn commit_fires_before_waterfall_and_survives_veto() {
     let app = App::new();
@@ -352,7 +316,6 @@ async fn commit_fires_before_waterfall_and_survives_veto() {
     assert_eq!(applies.load(Ordering::SeqCst), 1, "否决后不得重启");
 }
 
-/// 与 `counting_plugin` 相同，但注册的钩子**不**批准（waterfall 返回 None）。
 fn counting_plugin_vetoing(
     name: &'static str,
     applies: Arc<AtomicUsize>,
@@ -381,8 +344,6 @@ fn counting_plugin_vetoing(
     })
 }
 
-/// M3-1（红→绿）：派发 `internal/update` 时，`fiber.config` **已经是新 raw 配置**
-/// （上游 `fiber.ts:492` 的赋值在 waterfall 之前）。
 #[tokio::test]
 async fn fiber_config_set_before_dispatch() {
     let app = App::new();
@@ -391,7 +352,6 @@ async fn fiber_config_set_before_dispatch() {
     {
         app.root.on("internal/config", |call: corin_core::Call| {
             Box::pin(async move {
-                // M3-2：raw 在第二位（首位是 fiber）。
                 let raw = call.args[1].downcast::<Config>().expect("raw config");
                 let mut object = raw.as_object().cloned().unwrap_or_default();
                 object.insert("resolved_by_hook".to_string(), serde_json::json!(true));
@@ -426,7 +386,6 @@ async fn fiber_config_set_before_dispatch() {
     assert_ne!(current, resolved, "raw 与 resolved 必须可区分");
 }
 
-/// M3-1（红→绿）：否决 = `Vetoed` + 不报错 + fiber 与服务原地不动。
 #[tokio::test]
 async fn veto_prevents_restart_and_reports_vetoed() {
     let app = App::new();
@@ -449,9 +408,6 @@ async fn veto_prevents_restart_and_reports_vetoed() {
     );
 }
 
-/// 否决必须把 `resolved` 与 volatile 引用表一起回滚：
-/// 插件缓存的 `Arc<VolatileRef>` 不能被换成一份新的（否则后续 volatile-only
-/// 提交写的是新表，插件永远读不到）。
 #[tokio::test]
 async fn veto_restores_resolved_and_volatile_reference() {
     let app = App::new();
@@ -492,8 +448,6 @@ async fn veto_restores_resolved_and_volatile_reference() {
     assert!(Arc::ptr_eq(&old, &current), "否决后必须保留原来的引用身份");
 }
 
-/// M3-1（红→绿）：**同步监听器钩子链**可以接管一次 `ctx.on` 注册——
-/// 返回 `Some(disposable)` 后，core 不再把 handler 放进事件表。
 #[tokio::test]
 async fn listener_hook_can_take_over_registration() {
     let app = App::new();
@@ -544,8 +498,6 @@ async fn listener_hook_can_take_over_registration() {
     );
 }
 
-/// M3-1（红→绿）：已知偏差钉住——"调了 next 但显式返回 None"统一按否决
-/// （`Ret=Option<Dyn>` 合并了 null 与 undefined；上游只把 undefined 当否决）。
 #[tokio::test]
 async fn waterfall_null_is_treated_as_veto() {
     let app = App::new();
@@ -564,8 +516,8 @@ async fn waterfall_null_is_treated_as_veto() {
                     applies.fetch_add(1, Ordering::SeqCst);
                     ctx.on("internal/update", |call: corin_core::Call| {
                         Box::pin(async move {
-                            let _ = call.next.call(call.args.clone()).await; // 明确放行了下游……
-                            None // ……但自己返回 None
+                            let _ = call.next.call(call.args.clone()).await;
+                            None
                         })
                     });
                     Ok(())
@@ -585,8 +537,6 @@ async fn waterfall_null_is_treated_as_veto() {
     assert_eq!(applies.load(Ordering::SeqCst), 1, "否决 ⇒ 不重启");
 }
 
-/// M3-1（红→绿）：校验失败 ⇒ `update_with` 直接返回 Err，**fiber 保持原样**
-/// （不再是"重启 → apply 失败 → fiber FAILED"）。
 #[tokio::test]
 async fn update_validation_failure_returns_err_and_fiber_stays() {
     let app = App::new();
