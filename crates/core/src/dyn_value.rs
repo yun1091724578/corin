@@ -183,6 +183,7 @@ impl Disposable {
 
     pub async fn run(self) {
         if let Some(f) = self.0 {
+            crate::sync::enter_foreign();
             f().await
         }
     }

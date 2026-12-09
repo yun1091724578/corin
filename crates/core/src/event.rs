@@ -142,6 +142,7 @@ pub async fn dispatch(
                     next: Next::none(),
                     cancel: cancel.clone(),
                 };
+                crate::sync::enter_foreign();
                 let _ = handler(call).await;
             }
             None
@@ -171,6 +172,7 @@ pub async fn dispatch(
                             next: Next::none(),
                             cancel,
                         };
+                        crate::sync::enter_foreign();
                         let _ = handler(call).await;
                     }),
                 ));
@@ -197,6 +199,7 @@ pub async fn dispatch(
                     next: Next::none(),
                     cancel: cancel.clone(),
                 };
+                crate::sync::enter_foreign();
                 let ret = handler(call).await;
                 if is_bailed(&ret) {
                     return ret;

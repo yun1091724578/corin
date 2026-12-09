@@ -1,0 +1,23 @@
+[package]
+name = "corin-rsi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Corin Tier-3 RSI 控制面：加权金丝雀路由、变体归因追踪、持久化血缘审计、Fail-Closed 审批与声明式对账（零 unsafe）"
+publish = false
+
+[lib]
+name = "corin_rsi"
+
+[dependencies]
+corin-core = { workspace = true }
+corin-process = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }

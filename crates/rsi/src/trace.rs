@@ -1,3 +1,4 @@
+use corin_core::sync::Mutex;
 use corin_core::{Outcome, TraceRecord, TraceSink};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -7,7 +8,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
-use std::sync::Mutex;
 use std::thread::JoinHandle;
 
 fn record_to_json(record: &TraceRecord) -> Value {
@@ -58,10 +58,7 @@ impl JsonlSink {
     }
 
     fn write(&self, value: Value) {
-        let mut file = self
-            .file
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut file = self.file.lock();
         let _ = writeln!(file, "{value}");
         let _ = file.flush();
     }
@@ -193,12 +190,7 @@ impl Drop for AsyncJsonlSink {
     fn drop(&mut self) {
         self.emit_dropped_summary();
         let _ = self.tx.send(AsyncMsg::Shutdown);
-        if let Some(worker) = self
-            .worker
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-        {
+        if let Some(worker) = self.worker.lock().take() {
             let _ = worker.join();
         }
     }

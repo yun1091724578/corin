@@ -1,869 +1,14 @@
-use crate::dyn_value::{BoxFuture, Config, Disposable, Dyn, Result};
-use crate::event::{Args, Filter, Mode, Ret};
-use crate::fiber::{Fiber, FiberState};
-use crate::scope::Scope;
-use crate::store::{Inject, Level, RealmId, ResolveError, Store};
-use crate::sync::Mutex;
-use crate::Plugin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
-
-pub type Ctx = Arc<Context>;
-
-fn merge_layer(acc: &mut Option<Config>, layer: Config) {
-    if layer.is_null() {
-        return;
-    }
-    if let Config::Object(head) = &layer {
-        if let Some(Config::Object(base)) = acc {
-            for (key, value) in head {
-                base.insert(key.clone(), value.clone());
-            }
-            return;
-        }
-    }
-    *acc = Some(layer);
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CallerIdentity {
-    pub fiber_uid: u64,
-    pub plugin: String,
-    pub row_label: Option<String>,
-    pub is_root: bool,
-}
-
-impl std::fmt::Display for CallerIdentity {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(label) = &self.row_label {
-            write!(f, "row={label} ({}#{})", self.plugin, self.fiber_uid)
-        } else {
-            write!(f, "{}#{}", self.plugin, self.fiber_uid)
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MethodUnauthorized {
-    pub caller: CallerIdentity,
-    pub service: String,
-    pub method: String,
-    pub reason: String,
-}
-
-impl std::fmt::Display for MethodUnauthorized {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "调用被宿主方法白名单拒绝（caller={}, target={}.{}）: {}",
-            self.caller, self.service, self.method, self.reason
-        )
-    }
-}
-
-impl std::error::Error for MethodUnauthorized {}
-
-#[derive(Clone, Debug, Default)]
-pub struct CallOptions {
-    cancel: Option<crate::CancelToken>,
-    timeout: Option<std::time::Duration>,
-    correlation_id: Option<Arc<str>>,
-}
-
-impl CallOptions {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn with_cancel(mut self, cancel: crate::CancelToken) -> Self {
-        self.cancel = Some(cancel);
-        self
-    }
-
-    pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
-        self.timeout = Some(timeout);
-        self
-    }
-
-    pub fn with_deadline_ms(mut self, deadline_ms: u64) -> Self {
-        self.timeout = Some(std::time::Duration::from_millis(deadline_ms));
-        self
-    }
-
-    pub fn with_correlation_id(mut self, correlation_id: impl Into<Arc<str>>) -> Self {
-        self.correlation_id = Some(correlation_id.into());
-        self
-    }
-
-    pub fn cancel(&self) -> Option<&crate::CancelToken> {
-        self.cancel.as_ref()
-    }
-
-    pub fn timeout(&self) -> Option<std::time::Duration> {
-        self.timeout
-    }
-
-    pub fn deadline_ms(&self) -> Option<u64> {
-        self.timeout
-            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-    }
-
-    pub fn correlation_id(&self) -> Option<&str> {
-        self.correlation_id.as_deref()
-    }
-}
-
-pub(crate) struct CallCancelSlot {
-    dropped: AtomicBool,
-    explicit: Option<crate::CancelToken>,
-    callee_gen: Option<crate::CancelToken>,
-    caller_token: std::sync::OnceLock<crate::CancelToken>,
-    full_token: std::sync::OnceLock<crate::CancelToken>,
-}
-
-impl CallCancelSlot {
-    pub(crate) fn new(
-        explicit: Option<crate::CancelToken>,
-        callee_gen: Option<crate::CancelToken>,
-    ) -> Self {
-        Self {
-            dropped: AtomicBool::new(false),
-            explicit,
-            callee_gen,
-            caller_token: std::sync::OnceLock::new(),
-            full_token: std::sync::OnceLock::new(),
-        }
-    }
-
-    pub(crate) fn has_caller_cancel_source(&self) -> bool {
-        self.explicit.is_some()
-    }
-
-    pub(crate) fn cancel_on_drop(&self) {
-        self.dropped.store(true, Ordering::SeqCst);
-        std::sync::atomic::fence(Ordering::SeqCst);
-        if let Some(token) = self.caller_token.get() {
-            token.cancel();
-        }
-        if let Some(token) = self.full_token.get() {
-            token.cancel();
-        }
-    }
-
-    pub(crate) fn is_cancelled(&self) -> bool {
-        if self.dropped.load(Ordering::SeqCst) {
-            return true;
-        }
-        if let Some(token) = self.full_token.get() {
-            if token.is_cancelled() {
-                return true;
-            }
-        }
-        if let Some(token) = self.caller_token.get() {
-            if token.is_cancelled() {
-                return true;
-            }
-        }
-        self.explicit
-            .as_ref()
-            .is_some_and(crate::CancelToken::is_cancelled)
-            || self
-                .callee_gen
-                .as_ref()
-                .is_some_and(crate::CancelToken::is_cancelled)
-    }
-
-    pub(crate) fn caller_token(&self) -> &crate::CancelToken {
-        let token = self.caller_token.get_or_init(|| {
-            if self.dropped.load(Ordering::SeqCst) {
-                return crate::CancelToken::already_cancelled();
-            }
-            let combined = match &self.explicit {
-                None => crate::CancelToken::new(),
-                Some(explicit) => explicit.child(),
-            };
-            if self.dropped.load(Ordering::SeqCst) {
-                combined.cancel();
-            }
-            combined
-        });
-        std::sync::atomic::fence(Ordering::SeqCst);
-        if self.dropped.load(Ordering::SeqCst) {
-            token.cancel();
-        }
-        token
-    }
-
-    pub(crate) fn full_token(&self) -> &crate::CancelToken {
-        let token = self.full_token.get_or_init(|| {
-            if self.dropped.load(Ordering::SeqCst) {
-                return crate::CancelToken::already_cancelled();
-            }
-            let parents = [self.explicit.as_ref(), self.callee_gen.as_ref()];
-            let mut active = parents.into_iter().flatten();
-            let combined = match active.next() {
-                None => crate::CancelToken::new(),
-                Some(first) => crate::CancelToken::link_all(std::iter::once(first).chain(active)),
-            };
-            if self.dropped.load(Ordering::SeqCst) {
-                combined.cancel();
-            }
-            combined
-        });
-        std::sync::atomic::fence(Ordering::SeqCst);
-        if self.dropped.load(Ordering::SeqCst) {
-            token.cancel();
-        }
-        token
-    }
-}
-
-#[derive(Clone)]
-pub struct CallContext {
-    caller_meta: Option<Config>,
-    caller: CallerIdentity,
-    correlation_id: Option<Arc<str>>,
-    deadline_ms: Option<u64>,
-    call_id: u64,
-    parent_call_id: u64,
-    cancel_slot: Arc<CallCancelSlot>,
-    variant_sha256: Arc<std::sync::OnceLock<Arc<str>>>,
-}
-
-impl CallContext {
-    pub fn detached(caller_meta: Option<Config>) -> Self {
-        Self {
-            caller_meta,
-            caller: CallerIdentity {
-                fiber_uid: crate::fiber::UID_ROOT,
-                plugin: "root".to_string(),
-                row_label: None,
-                is_root: true,
-            },
-            correlation_id: None,
-            deadline_ms: None,
-            call_id: 0,
-            parent_call_id: 0,
-            cancel_slot: Arc::new(CallCancelSlot::new(None, None)),
-            variant_sha256: Arc::new(std::sync::OnceLock::new()),
-        }
-    }
-
-    pub fn with_cancel(mut self, cancel: crate::CancelToken) -> Self {
-        self.cancel_slot = Arc::new(CallCancelSlot::new(Some(cancel), None));
-        self
-    }
-
-    pub fn with_caller(mut self, caller: CallerIdentity) -> Self {
-        self.caller = caller;
-        self
-    }
-
-    pub fn with_correlation_id(mut self, correlation_id: impl Into<Arc<str>>) -> Self {
-        self.correlation_id = Some(correlation_id.into());
-        self
-    }
-
-    pub fn with_deadline_ms(mut self, deadline_ms: u64) -> Self {
-        self.deadline_ms = Some(deadline_ms);
-        self
-    }
-
-    pub fn with_span_ids(mut self, call_id: u64, parent_call_id: u64) -> Self {
-        self.call_id = call_id;
-        self.parent_call_id = parent_call_id;
-        self
-    }
-
-    pub fn caller_meta(&self) -> Option<&Config> {
-        self.caller_meta.as_ref()
-    }
-
-    pub fn into_caller_meta(self) -> Option<Config> {
-        self.caller_meta
-    }
-
-    pub fn caller(&self) -> &CallerIdentity {
-        &self.caller
-    }
-
-    pub fn correlation_id(&self) -> Option<&str> {
-        self.correlation_id.as_deref()
-    }
-
-    pub fn call_id(&self) -> u64 {
-        self.call_id
-    }
-
-    pub fn parent_call_id(&self) -> u64 {
-        self.parent_call_id
-    }
-
-    pub fn correlation_id_arc(&self) -> Option<Arc<str>> {
-        self.correlation_id.clone()
-    }
-
-    pub fn deadline_ms(&self) -> Option<u64> {
-        self.deadline_ms
-    }
-
-    pub fn cancel(&self) -> &crate::CancelToken {
-        self.cancel_slot.full_token()
-    }
-
-    pub fn caller_cancel(&self) -> &crate::CancelToken {
-        self.cancel_slot.caller_token()
-    }
-
-    pub fn has_caller_cancel_source(&self) -> bool {
-        self.cancel_slot.has_caller_cancel_source()
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.cancel_slot.is_cancelled()
-    }
-
-    pub fn record_variant_sha256(&self, sha: impl Into<Arc<str>>) {
-        let _ = self.variant_sha256.set(sha.into());
-    }
-
-    pub fn variant_sha256(&self) -> Option<Arc<str>> {
-        self.variant_sha256.get().cloned()
-    }
-}
-
-impl std::fmt::Debug for CallContext {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CallContext")
-            .field("caller", &self.caller)
-            .field("correlation_id", &self.correlation_id)
-            .field("has_caller_meta", &self.caller_meta.is_some())
-            .field("cancelled", &self.is_cancelled())
-            .finish()
-    }
-}
-
-struct CancellableCallFuture {
-    slot: Arc<CallCancelSlot>,
-    completed: bool,
-    inner: BoxFuture<Result<Config>>,
-}
-
-impl std::future::Future for CancellableCallFuture {
-    type Output = Result<Config>;
-
-    fn poll(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Self::Output> {
-        match self.inner.as_mut().poll(cx) {
-            std::task::Poll::Ready(out) => {
-                self.completed = true;
-                std::task::Poll::Ready(out)
-            }
-            std::task::Poll::Pending => std::task::Poll::Pending,
-        }
-    }
-}
-
-impl Drop for CancellableCallFuture {
-    fn drop(&mut self) {
-        if !self.completed {
-            self.slot.cancel_on_drop();
-        }
-    }
-}
-
-fn pre_dispatch_cancel_error(service: &str, method: &str) -> crate::Error {
-    Box::new(
-        crate::ErrorPayload::new(format!("调用 {service}.{method} 在执行前已取消"))
-            .with_code("host_cancel")
-            .with_category("cancel")
-            .with_certainty("not_executed"),
-    )
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ResolvedConfig {
-    pub plugin: Config,
-    pub services: std::collections::BTreeMap<String, Config>,
-}
-
-pub struct Context {
-    pub store: Arc<Store>,
-    pub parent: Option<Ctx>,
-    fiber: Mutex<Option<Weak<Fiber>>>,
-    pub isolate: Arc<Scope<Box<str>, RealmId>>,
-    pub intercept: Arc<Scope<Box<str>, Config>>,
-    declare: Arc<Scope<Box<str>, Config>>,
-    hook_scope: Option<Arc<crate::ScopeAnchor>>,
-    correlation_id: Option<Arc<str>>,
-    pub base_url: Option<String>,
-    root_keepalive: Mutex<Option<RootKeepalive>>,
-}
-
-struct RootKeepalive {
-    _fiber: Arc<Fiber>,
-    store: Arc<Store>,
-}
-
-impl Drop for RootKeepalive {
-    fn drop(&mut self) {
-        self.store.abort_on_root_drop(&self._fiber);
-    }
-}
-
-struct CallProgress {
-    entered_interceptors: std::sync::atomic::AtomicUsize,
-    entered_provider: std::sync::atomic::AtomicBool,
-}
-
-impl CallProgress {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            entered_interceptors: std::sync::atomic::AtomicUsize::new(0),
-            entered_provider: std::sync::atomic::AtomicBool::new(false),
-        })
-    }
-
-    fn entered_interceptors(&self) -> usize {
-        self.entered_interceptors
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    fn mark_provider_entered(&self) {
-        self.entered_provider
-            .store(true, std::sync::atomic::Ordering::Release);
-    }
-
-    fn entered_provider(&self) -> bool {
-        self.entered_provider
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-}
-
-fn stream_panic_payload(message: impl Into<String>) -> crate::ErrorPayload {
-    crate::ErrorPayload::new(message)
-        .with_code("host_panic")
-        .with_category("internal")
-        .with_certainty("unknown")
-        .with_retry("never")
-}
-
-pub(crate) struct InFlightCallGuard(Option<Arc<Fiber>>);
-
-impl InFlightCallGuard {
-    fn new(fiber: Option<Arc<Fiber>>) -> Self {
-        if let Some(f) = &fiber {
-            f.begin_in_flight_call();
-        }
-        Self(fiber)
-    }
-}
-
-impl Drop for InFlightCallGuard {
-    fn drop(&mut self) {
-        if let Some(f) = self.0.take() {
-            f.end_in_flight_call();
-        }
-    }
-}
-
-struct PreparedIfaceCall {
-    started: std::time::Instant,
-    traced: bool,
-    has_interceptors: bool,
-    correlation_id: Option<Arc<str>>,
-    timeout: Option<std::time::Duration>,
-    caller_uid: u64,
-    callee_uid: u64,
-    callee_plugin: String,
-    call_id: u64,
-    parent_call_id: u64,
-    iface: Arc<dyn crate::ExternService>,
-    cancel_slot: Arc<CallCancelSlot>,
-    call_variant_slot: Arc<std::sync::OnceLock<Arc<str>>>,
-    call_ctx: CallContext,
-    invocation: Option<crate::CallInvocation>,
-    in_flight_guard: InFlightCallGuard,
-}
-
-impl PreparedIfaceCall {
-    fn active_span_id(&self) -> u64 {
-        if (self.traced || self.has_interceptors) && self.iface.trace_native_calls() {
-            self.call_id
-        } else {
-            0
-        }
-    }
-}
+use crate::dyn_value::{BoxFuture, Config, Result};
+use crate::fiber::Fiber;
+use crate::store::Store;
+use std::sync::Arc;
+
+use super::types::{
+    pre_dispatch_cancel_error, stream_panic_payload, CallCancelSlot, CallContext, CallOptions,
+    CallProgress, CancellableCallFuture, Context, Ctx, InFlightCallGuard, PreparedIfaceCall,
+};
 
 impl Context {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn assemble(
-        store: Arc<Store>,
-        parent: Option<Ctx>,
-        isolate: Arc<Scope<Box<str>, RealmId>>,
-        intercept: Arc<Scope<Box<str>, Config>>,
-        declare: Arc<Scope<Box<str>, Config>>,
-        hook_scope: Option<Arc<crate::ScopeAnchor>>,
-        correlation_id: Option<Arc<str>>,
-        fiber: Option<Weak<Fiber>>,
-        base_url: Option<String>,
-    ) -> Ctx {
-        Arc::new(Context {
-            store,
-            parent,
-            fiber: Mutex::new(fiber),
-            isolate,
-            intercept,
-            declare,
-            hook_scope,
-            correlation_id,
-            base_url,
-            root_keepalive: Mutex::new(None),
-        })
-    }
-
-    pub(crate) fn new_root(store: Arc<Store>) -> Ctx {
-        Self::assemble(
-            store,
-            None,
-            Scope::root(),
-            Scope::root(),
-            Scope::root(),
-            None,
-            None,
-            None,
-            None,
-        )
-    }
-
-    pub(crate) fn declarations(&self) -> Arc<Scope<Box<str>, Config>> {
-        self.declare.clone()
-    }
-
-    pub(crate) fn attach_fiber(&self, fiber: &Arc<Fiber>) {
-        *self.fiber.lock() = Some(Arc::downgrade(fiber));
-    }
-
-    pub(crate) fn attach_root_fiber(&self, fiber: &Arc<Fiber>) {
-        *self.root_keepalive.lock() = Some(RootKeepalive {
-            _fiber: fiber.clone(),
-            store: self.store.clone(),
-        });
-    }
-
-    pub(crate) fn detach_root_for_hook(self: &Ctx) -> (Ctx, Weak<Context>) {
-        let mut cursor = self.clone();
-        while let Some(parent) = cursor.parent.clone() {
-            cursor = parent;
-        }
-        let fiber = self.fiber.lock().clone();
-        let detached = Self::assemble(
-            self.store.clone(),
-            None,
-            self.isolate.clone(),
-            self.intercept.clone(),
-            self.declare.clone(),
-            self.hook_scope.clone(),
-            self.correlation_id.clone(),
-            fiber,
-            self.base_url.clone(),
-        );
-        (detached, Arc::downgrade(&cursor))
-    }
-
-    pub(crate) fn detach_root_keepalive(self: &Ctx) -> Ctx {
-        let mut chain: Vec<Ctx> = Vec::new();
-        let mut cursor = self.clone();
-        loop {
-            let next = cursor.parent.clone();
-            chain.push(cursor);
-            match next {
-                Some(parent) => cursor = parent,
-                None => break,
-            }
-        }
-        let root_has_keepalive = chain
-            .last()
-            .is_some_and(|root| root.root_keepalive.lock().is_some());
-        if !root_has_keepalive {
-            return self.clone();
-        }
-        let mut rebuilt_parent: Option<Ctx> = None;
-        for node in chain.into_iter().rev() {
-            let fiber = node.fiber.lock().clone();
-            rebuilt_parent = Some(Self::assemble(
-                node.store.clone(),
-                rebuilt_parent,
-                node.isolate.clone(),
-                node.intercept.clone(),
-                node.declare.clone(),
-                node.hook_scope.clone(),
-                node.correlation_id.clone(),
-                fiber,
-                node.base_url.clone(),
-            ));
-        }
-        rebuilt_parent.expect("chain is non-empty")
-    }
-
-    pub fn fiber(&self) -> Arc<Fiber> {
-        self.fiber_opt()
-            .expect("context has no fiber（没有绑定过，或它的 fiber 已经走了）")
-    }
-
-    pub fn fiber_opt(&self) -> Option<Arc<Fiber>> {
-        self.fiber.lock().as_ref().and_then(Weak::upgrade)
-    }
-
-    pub(crate) fn has_attached_fiber(&self) -> bool {
-        self.fiber.lock().is_some()
-    }
-
-    pub fn downgrade(self: &Ctx) -> std::sync::Weak<Context> {
-        Arc::downgrade(self)
-    }
-
-    pub(crate) fn fiber_weak(&self) -> Option<Weak<Fiber>> {
-        self.fiber.lock().clone()
-    }
-
-    pub fn filter(self: &Ctx, predicate: crate::hook_scope::ScopePredicate) -> Ctx {
-        let anchor = crate::ScopeAnchor::new(self.fiber_weak(), predicate);
-        Self::assemble(
-            self.store.clone(),
-            Some(self.clone()),
-            self.isolate.clone(),
-            self.intercept.clone(),
-            self.declare.clone(),
-            Some(anchor),
-            self.correlation_id.clone(),
-            self.fiber_weak(),
-            self.base_url.clone(),
-        )
-    }
-
-    pub fn filter_subtree(self: &Ctx) -> Ctx {
-        let slot: Arc<Mutex<Option<Weak<crate::ScopeAnchor>>>> = Arc::new(Mutex::new(None));
-        let slot_in = slot.clone();
-        let scoped = self.filter(Arc::new(move |hook_ctx: &Ctx| {
-            let Some(anchor) = slot_in.lock().as_ref().and_then(Weak::upgrade) else {
-                return false;
-            };
-            hook_ctx
-                .scope()
-                .map(|hook_anchor| anchor.is_ancestor_or_self_of(&hook_anchor))
-                .unwrap_or(false)
-        }));
-        *slot.lock() = scoped.scope().map(|anchor| Arc::downgrade(&anchor));
-        scoped
-    }
-
-    pub fn scope(&self) -> Option<Arc<crate::ScopeAnchor>> {
-        self.hook_scope.clone()
-    }
-
-    pub fn in_scope_of(self: &Ctx, other: &Ctx) -> bool {
-        match (self.scope(), other.scope()) {
-            (Some(mine), Some(theirs)) => theirs.is_ancestor_or_self_of(&mine),
-            _ => false,
-        }
-    }
-
-    pub fn bind_scope_parent(self: &Ctx, parent: &Ctx) -> std::result::Result<(), String> {
-        let (Some(mine), Some(theirs)) = (self.scope(), parent.scope()) else {
-            return Err(
-                "绑定作用域父键要求两边都是作用域 ctx（用 `filter`/`filter_subtree` 派生）"
-                    .to_string(),
-            );
-        };
-        mine.bind_parent(&theirs)
-    }
-
-    pub(crate) fn extend_with(
-        self: &Ctx,
-        intercept: Arc<Scope<Box<str>, Config>>,
-        declare: Arc<Scope<Box<str>, Config>>,
-    ) -> Ctx {
-        Self::assemble(
-            self.store.clone(),
-            Some(self.clone()),
-            self.isolate.clone(),
-            intercept,
-            declare,
-            self.hook_scope.clone(),
-            self.correlation_id.clone(),
-            self.fiber_weak(),
-            self.base_url.clone(),
-        )
-    }
-
-    pub fn extend(self: &Ctx) -> Ctx {
-        self.extend_with(self.intercept.clone(), self.declare.clone())
-    }
-
-    pub fn with_correlation(self: &Ctx, id: impl Into<Arc<str>>) -> Ctx {
-        Self::assemble(
-            self.store.clone(),
-            Some(self.clone()),
-            self.isolate.clone(),
-            self.intercept.clone(),
-            self.declare.clone(),
-            self.hook_scope.clone(),
-            Some(id.into()),
-            self.fiber_weak(),
-            self.base_url.clone(),
-        )
-    }
-
-    pub fn correlation_id(&self) -> Option<&str> {
-        self.correlation_id.as_deref()
-    }
-
-    pub fn correlation_id_arc(&self) -> Option<Arc<str>> {
-        self.correlation_id.clone()
-    }
-
-    pub fn isolate(self: &Ctx, name: &str, label: Option<RealmId>) -> Ctx {
-        let realm = label.unwrap_or_else(|| self.store.alloc_realm());
-        let isolate = Scope::child(&self.isolate, name.into(), realm);
-        Self::assemble(
-            self.store.clone(),
-            Some(self.clone()),
-            isolate,
-            self.intercept.clone(),
-            self.declare.clone(),
-            self.hook_scope.clone(),
-            self.correlation_id.clone(),
-            self.fiber_weak(),
-            self.base_url.clone(),
-        )
-    }
-
-    pub fn intercept(self: &Ctx, name: &str, config: Config) -> Ctx {
-        let intercept = Scope::child(&self.intercept, name.into(), config);
-        self.extend_with(intercept, self.declare.clone())
-    }
-
-    fn merge_chain(chain: &Arc<Scope<Box<str>, Config>>, name: &str) -> Option<Config> {
-        let mut layers = Vec::new();
-        let mut cursor = Some(chain.clone());
-        while let Some(scope) = cursor {
-            if let Some(found) = scope.own(name) {
-                layers.push(found.clone());
-            }
-            cursor = scope.parent_arc();
-        }
-        let mut merged: Option<Config> = None;
-        for layer in layers.into_iter().rev() {
-            merge_layer(&mut merged, layer);
-        }
-        merged
-    }
-
-    pub fn resolve_intercept(&self, name: &str) -> Option<Config> {
-        Self::merge_chain(&self.intercept, name)
-    }
-
-    pub fn resolve_caller_meta(&self, name: &str) -> Option<Config> {
-        let mut merged = Self::merge_chain(&self.declare, name);
-        if let Some(intercept) = self.resolve_intercept(name) {
-            merge_layer(&mut merged, intercept);
-        }
-        merged
-    }
-
-    pub fn require(self: &Ctx, name: &str) -> std::result::Result<Dyn, ResolveError> {
-        self.store.resolve(self, name)
-    }
-
-    pub fn get(self: &Ctx, name: &str) -> Option<Dyn> {
-        self.store.try_get(self, name, true)
-    }
-
-    pub fn require_as<T: Send + Sync + 'static>(
-        self: &Ctx,
-        name: &str,
-    ) -> std::result::Result<Arc<T>, ResolveError> {
-        let value = self.require(name)?;
-        value
-            .downcast::<T>()
-            .ok_or_else(|| ResolveError::TypeMismatch {
-                name: name.into(),
-                expected: std::any::type_name::<T>(),
-            })
-    }
-
-    pub fn iface<T: ?Sized + Send + Sync + 'static>(
-        self: &Ctx,
-        name: &str,
-    ) -> std::result::Result<Arc<T>, ResolveError> {
-        let value = self.require(name)?;
-        value
-            .downcast::<crate::Iface<T>>()
-            .map(|wrapped| wrapped.0.clone())
-            .ok_or_else(|| ResolveError::TypeMismatch {
-                name: name.into(),
-                expected: std::any::type_name::<crate::Iface<T>>(),
-            })
-    }
-
-    pub fn get_as<T: Send + Sync + 'static>(self: &Ctx, name: &str) -> Option<Arc<T>> {
-        self.get(name).and_then(|value| value.downcast::<T>())
-    }
-
-    pub fn volatile(self: &Ctx, path: &str) -> Option<Arc<crate::VolatileRef>> {
-        self.fiber_opt()?.volatile_ref(path)
-    }
-
-    pub fn provide(self: &Ctx, name: &str, value: Dyn) -> Result<Disposable> {
-        self.store.provide(self, name, value, None)
-    }
-
-    pub fn provide_checked(
-        self: &Ctx,
-        name: &str,
-        value: Dyn,
-        check: crate::store::Check,
-    ) -> Result<Disposable> {
-        self.store.provide(self, name, value, Some(check))
-    }
-
-    pub fn set(self: &Ctx, name: &str, value: Dyn) -> Result<()> {
-        self.store.set(self, name, value)
-    }
-
-    pub fn provide_iface(
-        self: &Ctx,
-        name: &str,
-        iface: Arc<dyn crate::ExternService>,
-    ) -> Result<Disposable> {
-        self.store
-            .provide(self, name, Dyn::new(crate::IfaceRef(iface)), None)
-    }
-
-    pub fn caller_identity(&self) -> CallerIdentity {
-        match self.fiber_opt() {
-            Some(fiber) => {
-                let fiber_uid = fiber.uid();
-                CallerIdentity {
-                    fiber_uid,
-                    plugin: fiber.name().to_string(),
-                    row_label: fiber.host_label().map(str::to_string),
-                    is_root: fiber_uid == crate::fiber::UID_ROOT,
-                }
-            }
-            None => CallerIdentity {
-                fiber_uid: crate::fiber::UID_DISPOSED,
-                plugin: "<disposed>".to_string(),
-                row_label: None,
-                is_root: false,
-            },
-        }
-    }
-
     pub fn call_iface(
         self: &Ctx,
         service: &str,
@@ -1010,6 +155,7 @@ impl Context {
             if let Some(p) = progress.as_ref() {
                 p.mark_provider_entered();
             }
+            crate::sync::enter_foreign();
             let call_fut = iface.call(call_ctx, trace_method.clone(), effective_args);
             let result = match timeout {
                 Some(dur) => {
@@ -1204,16 +350,29 @@ impl Context {
             None
         };
         let (sink, mut stream) = crate::StreamSink::new(iface.stream_window());
-        let shared_settlement = settlement.map(|g| Arc::new(crate::sync::Mutex::new(Some(g))));
+        #[derive(Clone)]
+        struct SettlementSlot(Arc<crate::sync::Mutex<Option<CallSettlementGuard>>>);
+        impl SettlementSlot {
+            fn take(&self) -> Option<CallSettlementGuard> {
+                self.0.lock().take()
+            }
+            fn mark_provider_entered(&self) {
+                if let Some(g) = self.0.lock().as_mut() {
+                    g.progress.mark_provider_entered();
+                }
+            }
+        }
+        let shared_settlement =
+            settlement.map(|g| SettlementSlot(Arc::new(crate::sync::Mutex::new(Some(g)))));
         if let Some(slot) = &shared_settlement {
             struct TraceStreamObserver {
                 state: crate::stream::WeakStreamWatcher,
-                settlement: Arc<crate::sync::Mutex<Option<CallSettlementGuard>>>,
+                settlement: SettlementSlot,
             }
             impl crate::StreamObserver for TraceStreamObserver {
                 fn credit_available(&self, _on_credit: u64, _window: usize) {}
                 fn finished(&self, outcome: &crate::StreamOutcome, _waiting: Vec<u64>) {
-                    if let Some(mut g) = self.settlement.lock().take() {
+                    if let Some(mut g) = self.settlement.take() {
                         let trace_outcome = match outcome {
                             crate::StreamOutcome::Closed => crate::trace::Outcome::Ok,
                             crate::StreamOutcome::Failed(_) | crate::StreamOutcome::Abandoned => {
@@ -1230,7 +389,7 @@ impl Context {
             }
             sink.observe(Arc::new(TraceStreamObserver {
                 state: sink.weak_watcher(),
-                settlement: Arc::clone(slot),
+                settlement: slot.clone(),
             }));
         }
         let mut future: BoxFuture<Result<()>> = {
@@ -1270,13 +429,13 @@ impl Context {
                 if let Some(p) = progress.as_ref() {
                     p.mark_provider_entered();
                 }
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                match crate::sync::catch_foreign(|| {
                     iface.call_stream(call_ctx, method.to_string(), args, sink.clone())
-                })) {
+                }) {
                     Ok(fut) => fut,
                     Err(payload) => {
                         if let Some(slot) = &shared_settlement {
-                            if let Some(mut g) = slot.lock().take() {
+                            if let Some(mut g) = slot.take() {
                                 g.settle(crate::trace::Outcome::Err("host_panic".into()));
                             }
                         }
@@ -1306,13 +465,11 @@ impl Context {
         }
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
-        let initial_poll = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            future.as_mut().poll(&mut cx)
-        })) {
+        let initial_poll = match crate::sync::catch_foreign(|| future.as_mut().poll(&mut cx)) {
             Ok(poll) => poll,
             Err(payload) => {
                 if let Some(slot) = &shared_settlement {
-                    if let Some(mut g) = slot.lock().take() {
+                    if let Some(mut g) = slot.take() {
                         g.settle(crate::trace::Outcome::Err("host_panic".into()));
                     }
                 }
@@ -1328,7 +485,7 @@ impl Context {
             std::task::Poll::Ready(Ok(())) => {
                 if let Some(slot) = &shared_settlement {
                     if sink.is_finished() {
-                        if let Some(mut g) = slot.lock().take() {
+                        if let Some(mut g) = slot.take() {
                             let outcome = match sink.failed_code() {
                                 Some(code) => crate::trace::Outcome::Err(code),
                                 None => crate::trace::Outcome::Ok,
@@ -1336,8 +493,8 @@ impl Context {
                             g.progress.mark_provider_entered();
                             g.settle(outcome);
                         }
-                    } else if let Some(g) = slot.lock().as_mut() {
-                        g.progress.mark_provider_entered();
+                    } else {
+                        slot.mark_provider_entered();
                     }
                 }
                 if !sink.is_finished() {
@@ -1375,7 +532,7 @@ impl Context {
             std::task::Poll::Ready(Err(err)) => {
                 if sink.is_finished() && sink.has_pending_delivery() {
                     if let Some(slot) = &shared_settlement {
-                        if let Some(mut g) = slot.lock().take() {
+                        if let Some(mut g) = slot.take() {
                             let outcome = match sink.failed_code() {
                                 Some(code) => crate::trace::Outcome::Err(code),
                                 None => crate::trace::Outcome::Ok,
@@ -1388,7 +545,7 @@ impl Context {
                     Ok(stream)
                 } else {
                     if let Some(slot) = &shared_settlement {
-                        if let Some(mut g) = slot.lock().take() {
+                        if let Some(mut g) = slot.take() {
                             let code = crate::classify_error_code(err.as_ref(), "iface_error");
                             g.settle_with_error(
                                 crate::trace::Outcome::Err(code.into_owned().into_boxed_str()),
@@ -1407,7 +564,7 @@ impl Context {
                          无法把后台任务纳入生命周期",
                     );
                     if let Some(slot) = &shared_settlement {
-                        if let Some(mut g) = slot.lock().take() {
+                        if let Some(mut g) = slot.take() {
                             g.settle(crate::trace::Outcome::Err(err.code().into()));
                         }
                     }
@@ -1423,14 +580,12 @@ impl Context {
                     struct StreamTaskPanicGuard {
                         sink: crate::StreamSink,
                         settled: bool,
-                        settlement: Option<Arc<crate::sync::Mutex<Option<CallSettlementGuard>>>>,
+                        settlement: Option<SettlementSlot>,
                     }
                     impl StreamTaskPanicGuard {
                         fn settle_guard(&mut self, outcome: crate::trace::Outcome) {
                             if let Some(slot) = self.settlement.take() {
-                                if let Some(mut g) =
-                                    slot.lock().take()
-                                {
+                                if let Some(mut g) = slot.take() {
                                     g.settle(outcome);
                                 }
                             }
@@ -1533,7 +688,7 @@ impl Context {
                         format!("流式调用无法绑定到生命周期: {err}"),
                     );
                     if let Some(slot) = shared_settlement {
-                        if let Some(mut g) = slot.lock().take() {
+                        if let Some(mut g) = slot.take() {
                             g.settle(crate::trace::Outcome::Err(stream_err.code().into()));
                         }
                     }
@@ -1793,270 +948,6 @@ impl Context {
             .into());
         }
         Ok(())
-    }
-
-    pub fn resolved_config(&self) -> ResolvedConfig {
-        let Some(fiber) = self.fiber_opt() else {
-            return ResolvedConfig::default();
-        };
-        let services = fiber
-            .inject_names()
-            .into_iter()
-            .map(|name| {
-                let merged = self.resolve_caller_meta(&name).unwrap_or(Config::Null);
-                (name, merged)
-            })
-            .collect();
-        ResolvedConfig {
-            plugin: fiber.resolved(),
-            services,
-        }
-    }
-
-    pub fn on<F>(self: &Ctx, name: &str, handler: F) -> Disposable
-    where
-        F: Fn(crate::event::Call) -> BoxFuture<Ret> + Send + Sync + 'static,
-    {
-        self.store.on(self, name, Arc::new(handler), false, false)
-    }
-
-    pub fn on_with<F>(self: &Ctx, name: &str, handler: F, prepend: bool, global: bool) -> Disposable
-    where
-        F: Fn(crate::event::Call) -> BoxFuture<Ret> + Send + Sync + 'static,
-    {
-        self.store
-            .on(self, name, Arc::new(handler), prepend, global)
-    }
-
-    pub fn once<F>(self: &Ctx, name: &str, handler: F) -> Disposable
-    where
-        F: Fn(crate::event::Call) -> BoxFuture<Ret> + Send + Sync + 'static,
-    {
-        let handler: Arc<F> = Arc::new(handler);
-        let slot: Arc<Mutex<Option<Disposable>>> = Arc::new(Mutex::new(None));
-        let fired = Arc::new(AtomicBool::new(false));
-        let slot_in = slot.clone();
-        let fired_in = fired.clone();
-        let handler_in = handler.clone();
-        let inner = self.on(name, move |call: crate::event::Call| {
-            let slot = slot_in.clone();
-            let fired = fired_in.clone();
-            let handler = handler_in.clone();
-            Box::pin(async move {
-                if fired.swap(true, Ordering::SeqCst) {
-                    return if call.next.is_linked() {
-                        call.next.call(call.args).await
-                    } else {
-                        None
-                    };
-                }
-                let taken = slot.lock().take();
-                if let Some(disposable) = taken {
-                    disposable.run().await;
-                }
-                (handler)(call).await
-            })
-        });
-        {
-            let mut guard = slot.lock();
-            if fired.load(Ordering::SeqCst) {
-                drop(guard);
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    handle.spawn(async move {
-                        inner.run().await;
-                    });
-                } else {
-                    let fut = inner.run();
-                    tokio::pin!(fut);
-                    let waker = std::task::Waker::noop();
-                    let mut cx = std::task::Context::from_waker(waker);
-                    let _ = std::future::Future::poll(fut, &mut cx);
-                }
-            } else {
-                *guard = Some(inner);
-            }
-        }
-
-        let slot_out = slot;
-        let fired_out = fired;
-        Disposable::new(move || {
-            Box::pin(async move {
-                fired_out.store(true, Ordering::SeqCst);
-                let taken = slot_out.lock().take();
-                if let Some(disposable) = taken {
-                    disposable.run().await;
-                }
-            })
-        })
-    }
-
-    pub fn emit(self: &Ctx, name: &str, args: Args) -> BoxFuture<()> {
-        let ctx = self.clone();
-        let name = name.to_string();
-        Box::pin(async move {
-            ctx.store
-                .dispatch(Mode::Emit, &name, &ctx, args, None, None)
-                .await;
-        })
-    }
-
-    pub fn parallel(self: &Ctx, name: &str, args: Args) -> BoxFuture<Ret> {
-        let ctx = self.clone();
-        let name = name.to_string();
-        Box::pin(async move {
-            ctx.store
-                .dispatch(Mode::Parallel, &name, &ctx, args, None, None)
-                .await
-        })
-    }
-
-    pub fn serial(self: &Ctx, name: &str, args: Args) -> BoxFuture<Ret> {
-        let ctx = self.clone();
-        let name = name.to_string();
-        Box::pin(async move {
-            ctx.store
-                .dispatch(Mode::Serial, &name, &ctx, args, None, None)
-                .await
-        })
-    }
-
-    pub fn bail(self: &Ctx, name: &str, args: Args) -> BoxFuture<Ret> {
-        let ctx = self.clone();
-        let name = name.to_string();
-        Box::pin(async move {
-            ctx.store
-                .dispatch(Mode::Bail, &name, &ctx, args, None, None)
-                .await
-        })
-    }
-
-    pub fn waterfall(
-        self: &Ctx,
-        name: &str,
-        args: Args,
-        tail: Option<BoxFuture<Ret>>,
-        filter: Option<Filter>,
-    ) -> BoxFuture<Ret> {
-        let ctx = self.clone();
-        let name = name.to_string();
-        self.store
-            .dispatch(Mode::Waterfall, &name, &ctx, args, tail, filter.as_ref())
-    }
-
-    pub fn hook_count(&self, name: &str) -> usize {
-        self.store.hook_count(name)
-    }
-
-    pub fn effect<F>(self: &Ctx, setup: F) -> Disposable
-    where
-        F: FnOnce(Ctx) -> Disposable + Send + 'static,
-    {
-        self.fiber().effect(setup)
-    }
-
-    pub fn try_effect<F>(self: &Ctx, setup: F) -> std::result::Result<Disposable, String>
-    where
-        F: FnOnce(Ctx) -> Disposable + Send + 'static,
-    {
-        let Some(fiber) = self.fiber_opt() else {
-            return Err("cannot create effect on inactive context".into());
-        };
-        fiber.try_effect(setup).map_err(|err| err.to_string())
-    }
-
-    pub fn generation_cancel_token(&self) -> crate::CancelToken {
-        self.fiber_opt()
-            .map(|fiber| fiber.generation_cancel_token())
-            .unwrap_or_else(crate::CancelToken::already_cancelled)
-    }
-
-    pub fn spawn_scoped<F, Fut>(
-        self: &Ctx,
-        task: F,
-    ) -> std::result::Result<crate::CancelToken, crate::SpawnScopedError>
-    where
-        F: FnOnce(crate::CancelToken) -> Fut,
-        Fut: std::future::Future<Output = ()> + Send + 'static,
-    {
-        let Some(fiber) = self.fiber_opt() else {
-            return Err(crate::SpawnScopedError::InactiveFiber);
-        };
-        let correlation_id = self
-            .correlation_id
-            .clone()
-            .or_else(crate::trace::current_correlation_id);
-        fiber.spawn_scoped_inner(correlation_id, task)
-    }
-
-    pub fn try_plugin(
-        self: &Ctx,
-        plugin: Arc<dyn Plugin>,
-        config: Config,
-    ) -> std::result::Result<Arc<Fiber>, String> {
-        match self.fiber_opt() {
-            Some(fiber)
-                if !fiber.is_disposed()
-                    && !matches!(fiber.state(), FiberState::Disposed | FiberState::Unloading) => {}
-            _ => {
-                return Err(
-                    "cannot mount plugin on a disposed context（上下文已经关闭或父 fiber 已离开）"
-                        .into(),
-                );
-            }
-        }
-        let inject = plugin.inject();
-        Ok(self.store.plugin(self, plugin, config, inject))
-    }
-
-    pub fn plugin(self: &Ctx, plugin: Arc<dyn Plugin>, config: Config) -> Arc<Fiber> {
-        self.try_plugin(plugin, config)
-            .unwrap_or_else(|err| panic!("{err}"))
-    }
-
-    pub fn plugin_and_await(
-        self: &Ctx,
-        plugin: Arc<dyn Plugin>,
-        config: Config,
-    ) -> BoxFuture<Result<Arc<Fiber>>> {
-        let fiber = match self.try_plugin(plugin, config) {
-            Ok(fiber) => fiber,
-            Err(err) => return Box::pin(async move { Err(err.into()) }),
-        };
-        Box::pin(async move {
-            fiber.settle().await;
-            match fiber.error() {
-                Some(err) => Err(err.into()),
-                None => Ok(fiber),
-            }
-        })
-    }
-
-    pub fn inject<F>(self: &Ctx, inject: Inject, callback: F) -> Arc<Fiber>
-    where
-        F: Fn(Ctx) -> BoxFuture<Result<()>> + Send + Sync + 'static,
-    {
-        let plugin = Arc::new(crate::FnPlugin {
-            name: "ctx.inject",
-            key: crate::store::unique_key("ctx.inject"),
-            inject,
-            validator: None,
-            f: Arc::new(move |ctx, _config| callback(ctx)),
-        });
-        self.plugin(plugin, Config::Null)
-    }
-
-    pub fn log(&self, level: Level, message: &str) {
-        let name = self
-            .fiber_opt()
-            .map(|f| f.name())
-            .unwrap_or_else(|| "root".to_string());
-        self.store.log(level, &name, message);
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.fiber_opt()
-            .map(|f| f.state() == FiberState::Active)
-            .unwrap_or(false)
     }
 }
 

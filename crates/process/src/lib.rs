@@ -1,5 +1,13 @@
 #![allow(clippy::result_large_err)]
 
+//! Corin Tier-3 受监管子进程载体（DAG Tier 2，ADR 0001 / ADR 0005）。
+//!
+//! 复用同一份服务契约，通过 NDJSON stdio 线协议（[`wire`]）提供独立地址空间、
+//! 凭据环境变量清洗、OS 进程树回收、SHA-256 二进制指纹固定、信用制流式背压与
+//! 可选 IO JSON Schema 门禁（[`schema`]）。
+//!
+//! **边界声明**：T3 隔离故障域，不等于多租户 OS/Wasm 安全沙箱。
+
 #[cfg(feature = "tokio-worker")]
 pub mod async_worker;
 #[cfg(feature = "host")]

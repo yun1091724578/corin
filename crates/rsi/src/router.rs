@@ -1,5 +1,6 @@
+use corin_core::sync::Mutex;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tokio::sync::Notify;
 
 #[derive(Clone, Debug)]
@@ -54,11 +55,7 @@ impl VersionLease {
 impl Drop for VersionLease {
     fn drop(&mut self) {
         let notify = {
-            let mut state = self
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.inner.state.lock();
             if self.release_on_drop
                 && state
                     .pinned
@@ -88,6 +85,15 @@ impl VersionRouter {
         Self::default()
     }
 
+    pub fn weights(&self) -> BTreeMap<String, u32> {
+        let state = self.inner.state.lock();
+        state
+            .versions
+            .iter()
+            .map(|(k, v)| (k.clone(), v.weight))
+            .collect()
+    }
+
     pub fn register(
         &self,
         version: impl Into<String>,
@@ -95,11 +101,7 @@ impl VersionRouter {
         weight: u32,
     ) {
         let woke_draining = {
-            let mut state = self
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.inner.state.lock();
             let version = version.into();
             let service_key = service_key.into();
             let mut cleared = false;
@@ -130,11 +132,7 @@ impl VersionRouter {
     }
 
     pub fn set_weight(&self, version: &str, weight: u32) -> Result<(), String> {
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self.inner.state.lock();
         let slot = state
             .versions
             .get_mut(version)
@@ -149,11 +147,7 @@ impl VersionRouter {
     }
 
     pub fn promote(&self, target: &str) -> Result<(), String> {
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self.inner.state.lock();
         if !state.versions.contains_key(target) {
             return Err(format!("cannot promote unknown version {target:?}"));
         }
@@ -168,11 +162,7 @@ impl VersionRouter {
 
     pub fn begin_drain(&self, version: &str) -> Result<(), String> {
         let notify = {
-            let mut state = self
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.inner.state.lock();
             let slot = state
                 .versions
                 .get_mut(version)
@@ -196,11 +186,7 @@ impl VersionRouter {
             tokio::pin!(notified);
             notified.as_mut().enable();
             let done = {
-                let mut state = self
-                    .inner
-                    .state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut state = self.inner.state.lock();
                 let slot = state
                     .versions
                     .get_mut(version)
@@ -225,11 +211,7 @@ impl VersionRouter {
     }
 
     pub fn unregister(&self, version: &str) -> Result<(), String> {
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self.inner.state.lock();
         let Some(slot) = state.versions.get(version) else {
             return Err(format!("unknown version {version:?}"));
         };
@@ -245,20 +227,12 @@ impl VersionRouter {
     }
 
     pub fn release_session(&self, session_id: &str) {
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self.inner.state.lock();
         state.pinned.remove(session_id);
     }
 
     pub fn acquire(&self, session_id: &str) -> Result<VersionLease, String> {
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self.inner.state.lock();
         let chosen = if let Some(pinned) = state.pinned.get(session_id).cloned() {
             if state
                 .versions
@@ -291,11 +265,7 @@ impl VersionRouter {
     }
 
     pub fn acquire_version(&self, session_id: &str, version: &str) -> Result<VersionLease, String> {
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self.inner.state.lock();
         let slot = state
             .versions
             .get_mut(version)
@@ -318,19 +288,13 @@ impl VersionRouter {
     }
 
     pub fn pinned_count(&self) -> usize {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .pinned
-            .len()
+        self.inner.state.lock().pinned.len()
     }
 
     pub fn in_flight(&self, version: &str) -> usize {
         self.inner
             .state
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .versions
             .get(version)
             .map(|slot| slot.in_flight)

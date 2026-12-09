@@ -1,5 +1,14 @@
 #![forbid(unsafe_code)]
 
+//! Corin 零 `unsafe` 确定性插件内核（DAG Tier 1，ADR 0001 / ADR 0015 / ADR 0016）。
+//!
+//! 负责服务容器（[`Store`]）、作用域上下文（[`Context`] / [`Ctx`]）、epoch 驱动的
+//! 监督树生命周期（[`Fiber`]）、可逆资源管理（[`Disposable`]）、协作取消（[`CancelToken`]）、
+//! 统一治理管线（[`CallAuthHook`] / [`MethodAllowList`] / [`CallInterceptor`] / [`TraceSink`]）、
+//! 结构化五元组错误（[`ErrorPayload`]）以及内核同步原语纪律（[`sync`]）。
+//!
+//! 详细契约与非目标边界见仓库根目录 `docs/support-contract.md`。
+
 mod blocking;
 mod cancel;
 mod context;

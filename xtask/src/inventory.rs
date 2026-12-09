@@ -935,9 +935,39 @@ fn unique_marker(source: &str, marker: &str) -> Result<(), String> {
 }
 
 fn read(root: &Path, source: &str) -> Result<String, String> {
-    std::fs::read_to_string(root.join(source))
-        .map(|text| text.replace("\r\n", "\n"))
-        .map_err(|err| format!("读取 {source} 失败: {err}"))
+    let direct = root.join(source);
+    if direct.is_file() {
+        return std::fs::read_to_string(&direct)
+            .map(|text| text.replace("\r\n", "\n"))
+            .map_err(|err| format!("读取 {source} 失败: {err}"));
+    }
+    if let Some(stem) = source.strip_suffix(".rs") {
+        let dir = root.join(stem);
+        if dir.is_dir() {
+            let mut entries: Vec<_> = std::fs::read_dir(&dir)
+                .map_err(|err| format!("读取模块目录 {stem} 失败: {err}"))?
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.extension().and_then(|s| s.to_str()) == Some("rs")
+                        && p.file_name().and_then(|s| s.to_str()) != Some("tests.rs")
+                })
+                .collect();
+            entries.sort();
+            let mut combined = String::new();
+            for path in entries {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|err| format!("读取 {} 失败: {err}", path.display()))?;
+                combined.push_str(&text.replace("\r\n", "\n"));
+                combined.push('\n');
+            }
+            if !combined.is_empty() {
+                return Ok(combined);
+            }
+        }
+    }
+    Err(format!("读取 {source} 失败: 文件与同名模块目录均不存在"))
 }
 
 fn source_text<'a>(

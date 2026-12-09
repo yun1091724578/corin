@@ -1,5 +1,10 @@
 #![forbid(unsafe_code)]
 
+//! Corin 过程宏层（DAG Tier 0，零运行时依赖）。
+//!
+//! 提供 `#[corin::service]`、`#[corin::service_impl]`、`#[corin::plugin]`、
+//! `#[corin::config]` 与 `#[corin::events]` 编译期展开。
+
 extern crate proc_macro;
 
 use proc_macro::TokenStream;

@@ -1,5 +1,4 @@
 use std::future::Future;
-use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -70,7 +69,7 @@ impl<F: Future + Unpin> Future for CatchUnwindFuture<F> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        match std::panic::catch_unwind(AssertUnwindSafe(|| Pin::new(&mut this.inner).poll(cx))) {
+        match crate::sync::catch_foreign(|| Pin::new(&mut this.inner).poll(cx)) {
             Ok(Poll::Ready(val)) => Poll::Ready(Ok(val)),
             Ok(Poll::Pending) => Poll::Pending,
             Err(payload) => Poll::Ready(Err(payload)),
@@ -107,9 +106,9 @@ pub(crate) async fn run_before_interceptors(
             ));
         }
         entered_count.store(idx + 1, std::sync::atomic::Ordering::Release);
-        let fut = match std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let fut = match crate::sync::catch_foreign(|| {
             interceptor.before_call(call.clone(), args.clone(), cancel.clone())
-        })) {
+        }) {
             Ok(f) => f,
             Err(payload) => {
                 return Err(Box::new(interceptor_panic_error(
@@ -159,8 +158,8 @@ pub(crate) fn run_after_interceptors(
 ) {
     let limit = entered_count.min(interceptors.len());
     for interceptor in interceptors[..limit].iter().rev() {
-        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let _ = crate::sync::catch_foreign(|| {
             interceptor.after_call_detail(call, detail);
-        }));
+        });
     }
 }

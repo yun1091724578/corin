@@ -339,6 +339,25 @@ impl<T: ?Sized> DerefMut for RwLockWriteGuard<'_, T> {
     }
 }
 
+/// 内核调用外部代码（插件回调、宿主钩子、提供者服务、disposer 等）的唯一入口：
+/// 调试构建中先断言当前线程未持有任何内核锁，再用 `catch_unwind` 收敛外部 panic。
+///
+/// 这把 ADR 0016 的前提“内核从不在持有内核锁时调用外部代码”从约定变成机制：
+/// 任何违反都会在测试中以带锁位置的 panic 暴露，而不是在生产中留下半写入状态。
+#[track_caller]
+pub(crate) fn catch_foreign<R>(f: impl FnOnce() -> R) -> std::thread::Result<R> {
+    enter_foreign();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+}
+
+/// 标记“即将同步调用外部代码，且其 panic 按原样传播”的边界；
+/// 调试构建中断言当前线程未持有内核锁。
+#[track_caller]
+pub(crate) fn enter_foreign() {
+    #[cfg(debug_assertions)]
+    order::assert_no_kernel_locks(std::panic::Location::caller());
+}
+
 #[cfg(debug_assertions)]
 mod order {
     use std::cell::RefCell;
@@ -359,6 +378,7 @@ mod order {
     #[derive(Default)]
     struct Graph {
         sites: Vec<Option<&'static Location<'static>>>,
+        kernel: Vec<bool>,
         by_site: HashMap<(&'static str, u32, u32), usize>,
         edges: HashMap<usize, HashSet<usize>>,
     }
@@ -373,6 +393,11 @@ mod order {
         GRAPH.get_or_init(|| StdMutex::new(Graph::default()))
     }
 
+    fn kernel_src_dir() -> &'static str {
+        let me = file!();
+        me.strip_suffix("sync.rs").unwrap_or(me)
+    }
+
     impl Graph {
         fn intern(&mut self, site: Option<&'static Location<'static>>) -> usize {
             if let Some(loc) = site {
@@ -381,13 +406,19 @@ mod order {
                     return *id;
                 }
                 self.sites.push(site);
+                self.kernel.push(loc.file().starts_with(kernel_src_dir()));
                 let id = self.sites.len();
                 self.by_site.insert(key, id);
                 id
             } else {
                 self.sites.push(None);
+                self.kernel.push(false);
                 self.sites.len()
             }
+        }
+
+        fn is_kernel(&self, id: usize) -> bool {
+            self.kernel.get(id - 1).copied().unwrap_or(false)
         }
 
         fn describe(&self, id: usize) -> String {
@@ -464,14 +495,25 @@ mod order {
                     record_edge(outer, id);
                 }
             }
-            let _ = HELD.try_with(|h| h.borrow_mut().push(id));
-            Held { id }
+            self.push(id)
         }
 
         pub(super) fn hold(&self) -> Held {
             let id = self.id();
+            self.push(id)
+        }
+
+        fn push(&self, id: usize) -> Held {
             let _ = HELD.try_with(|h| h.borrow_mut().push(id));
             Held { id }
+        }
+    }
+
+    fn report(message: String) {
+        if std::thread::panicking() {
+            eprintln!("{message}");
+        } else {
+            panic!("{message}");
         }
     }
 
@@ -505,11 +547,30 @@ mod order {
             }
         };
         if let Some(message) = violation {
-            if std::thread::panicking() {
-                eprintln!("{message}");
-            } else {
-                panic!("{message}");
-            }
+            report(message);
+        }
+    }
+
+    pub(super) fn assert_no_kernel_locks(site: &'static Location<'static>) {
+        let held: Vec<usize> = HELD.try_with(|h| h.borrow().clone()).unwrap_or_default();
+        if held.is_empty() {
+            return;
+        }
+        let offending = {
+            let g = graph().lock().unwrap_or_else(PoisonError::into_inner);
+            held.iter()
+                .filter(|id| g.is_kernel(**id))
+                .map(|id| g.describe(*id))
+                .collect::<Vec<_>>()
+        };
+        if !offending.is_empty() {
+            report(format!(
+                "corin 内核不变量被破坏：在 {}:{}:{} 进入外部代码时仍持有内核锁 [{}]",
+                site.file(),
+                site.line(),
+                site.column(),
+                offending.join(", ")
+            ));
         }
     }
 
@@ -523,5 +584,43 @@ mod order {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreign_code_runs_and_contains_panics_when_no_kernel_lock_is_held() {
+        let state = Mutex::new(1);
+        let snapshot = *state.lock();
+        assert_eq!(catch_foreign(|| snapshot + 1).ok(), Some(2));
+        assert!(catch_foreign(|| panic!("plugin panic")).is_err());
+        enter_foreign();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn entering_foreign_code_while_holding_a_kernel_lock_is_reported() {
+        let state = Mutex::new(());
+        let violation = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = state.lock();
+            enter_foreign();
+        }));
+        let payload =
+            violation.expect_err("holding a kernel lock across foreign code must be rejected");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            message.contains("内核不变量"),
+            "unexpected message: {message}"
+        );
+        assert!(
+            message.contains("sync.rs"),
+            "lock site must be reported: {message}"
+        );
     }
 }

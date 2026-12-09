@@ -1,5 +1,12 @@
 #![cfg(not(all(windows, target_env = "gnu")))]
 
+//! 抽象并发协议模型检验（Loom 版本，对应全平台可运行的 `interleaving_model.rs`）。
+//!
+//! **验证范围说明**：本文件检验的是从内核提炼出的最小并发协议模型（取消令牌唤醒、
+//! Fiber settle/dispose 吸收态、Store 注册/注销无孤儿），**不直接执行生产 `Fiber` 代码**。
+//! 生产代码本身的并发不变量（毒化不传播、跨锁类 ABBA 检测、持锁不进外部代码）
+//! 由 `corin_core::sync` 在全量测试与 `crates/core/tests/lock_discipline.rs` 中直接守护。
+
 use corin_core::FiberState;
 use loom::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use loom::sync::{Arc, Condvar, Mutex};
