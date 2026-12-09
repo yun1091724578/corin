@@ -15,6 +15,7 @@ path = "src/lib.rs"
 [features]
 default = ["macros"]
 macros = ["dep:corin-macros"]
+lock-audit = ["corin-core/lock-audit"]
 
 [dependencies]
 corin-core = { workspace = true }
