@@ -90,12 +90,20 @@ pub fn fnv(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Corin 运行时实例：持有共享 [`Store`] 与根作用域上下文 [`Ctx`]（`root`）。
+///
+/// 正常关闭必须显式调用 [`App::close`] 或 [`App::close_with_report`]，以保证异步 `effect`、
+/// 消费者排空与 T3 子进程优雅停机完成；意外 `drop(app)` 仅承诺断环不泄漏、同步触发全部
+/// [`CancelToken`] 与非阻塞终止子进程，不执行任何 `effect` disposer（ADR 0015）。
 pub struct App {
+    /// 共享内核状态存储。
     pub store: Arc<Store>,
+    /// 宿主根作用域上下文。
     pub root: Ctx,
 }
 
 impl App {
+    /// 创建一个新的 Corin 运行时实例。
     pub fn new() -> Self {
         let store = Arc::new(Store::new());
         let root = crate::Fiber::root(&store);
@@ -121,18 +129,22 @@ impl App {
         self.root.fiber()
     }
 
+    /// 注册宿主调用追踪接收器（仅允许安装一次，返回是否安装成功）。
     pub fn set_trace_sink(&self, sink: Arc<dyn crate::TraceSink>) -> bool {
         self.store.install_trace_sink(sink)
     }
 
+    /// 安装或清除宿主主鉴权钩子（覆盖全部受管服务调用）。
     pub fn set_call_auth_hook(&self, hook: Option<crate::CallAuthHook>) {
         self.store.set_call_auth_hook(hook);
     }
 
+    /// 叠加一条可逆的宿主鉴权钩子；释放返回的 [`Disposable`] 即可撤销。
     pub fn add_call_auth_hook(&self, hook: crate::CallAuthHook) -> crate::Disposable {
         self.store.add_call_auth_hook(hook)
     }
 
+    /// 叠加一条可逆的宿主调用拦截器；释放返回的 [`Disposable`] 即可撤销。
     pub fn add_call_interceptor(
         &self,
         interceptor: Arc<dyn crate::CallInterceptor>,
@@ -140,18 +152,22 @@ impl App {
         self.store.add_call_interceptor(interceptor)
     }
 
+    /// 设置本 `App` 的生命周期三段停机预算（`apply` / `drain` / `dispose`）。
     pub fn set_lifecycle_policy(&self, policy: LifecyclePolicy) -> std::result::Result<(), String> {
         self.store.set_lifecycle_policy(policy)
     }
 
+    /// 读取本 `App` 当前的生命周期停机预算。
     pub fn lifecycle_policy(&self) -> LifecyclePolicy {
         self.store.lifecycle_policy()
     }
 
+    /// 在根作用域挂载插件并等待其当前装载代次就绪。
     pub async fn plugin(&self, plugin: Arc<dyn Plugin>, config: Config) -> Result<Arc<Fiber>> {
         self.root.plugin_and_await(plugin, config).await
     }
 
+    /// 优雅关闭整个运行时并返回结构化 [`CloseReport`]（含清理错误汇总与预算超时信息）。
     pub async fn close_with_report(self, timeout: Option<std::time::Duration>) -> CloseReport {
         let root = self.root_fiber();
         let report = root.dispose_with_report(timeout).await;
@@ -178,6 +194,7 @@ impl App {
         report
     }
 
+    /// 优雅关闭整个运行时（按 LIFO 逆序排空消费者、在途调用与全部 `effect`）。
     pub async fn close(self) {
         let root = self.root_fiber();
         let reentrant = root.is_current_task_waited_by();

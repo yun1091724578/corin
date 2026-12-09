@@ -1,3 +1,8 @@
+//! 逐跳调用归因、Call Span 树与多会话 `correlation_id` 传播（ADR 0009 / ADR 0014）。
+//!
+//! 仅记录经由受管调用管线（`call_iface` / `call_iface_stream` / `<Trait>Client`）的调用；
+//! T3 变体调用通过 `variant_sha256` 将每次执行精确归因到二进制变体。
+
 #![allow(clippy::missing_const_for_thread_local)]
 
 use std::cell::{Cell, RefCell};
@@ -9,12 +14,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{BoxFuture, Result};
 
+/// 一次受管调用的结算结果（成功或携带机器可读错误码的失败）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
+    /// 调用正常完成。
     Ok,
+    /// 调用失败，携带经 [`crate::classify_error_code`] 提取的错误码。
     Err(Box<str>),
 }
 
+/// 一条逐跳调用追踪记录，由宿主 [`TraceSink`] 接收。
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct TraceRecord {
@@ -66,7 +75,9 @@ impl TraceRecord {
     }
 }
 
+/// 宿主安装的调用追踪接收器（通过 [`crate::App::set_trace_sink`] 注册）。
 pub trait TraceSink: Send + Sync {
+    /// 记录一条已结算的受管调用。
     fn record(&self, record: TraceRecord);
 }
 
@@ -83,10 +94,12 @@ thread_local! {
     static CURRENT_SPAN_ID: Cell<u64> = const { Cell::new(0) };
 }
 
+/// 返回当前线程局部作用域中正在执行的 Call Span ID（无活跃 span 时为 `0`）。
 pub fn current_call_id() -> u64 {
     CURRENT_SPAN_ID.with(Cell::get)
 }
 
+/// 同步 RAII Span 守卫（`!Send`，禁止跨越 `.await` 持有；异步路径请使用 [`scope_call_span`]）。
 pub struct CallSpanGuard {
     previous: u64,
     _not_send: std::marker::PhantomData<std::rc::Rc<()>>,

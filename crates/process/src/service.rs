@@ -11,6 +11,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// T3 子进程服务挂载配置：描述服务键、方法清单、[`WorkerSpec`]、流窗与可选 IO JSON Schema。
 #[derive(Debug, Clone)]
 pub struct ProcessServiceConfig {
     pub service: String,

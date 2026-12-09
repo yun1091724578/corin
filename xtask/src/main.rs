@@ -18,7 +18,9 @@ cargo xtask <命令>
   test             cargo test --workspace --all-targets --locked
   consumer         测试独立服务消费者（只使用公开 path 依赖）
   ci               fmt + inventory + docs + matrix + arch + clippy(--all-features)
-                   + check(--all-features) + test + compile-fail + consumer
+                   + check(--all-features) + test + rustdoc + compile-fail + consumer
+  rustdoc          RUSTDOCFLAGS=\"-D warnings\" cargo doc --workspace --no-deps --locked
+                   + cargo test --doc --workspace --locked
   arch             检查架构分层 DAG、工具链锁版、GitHub Actions SHA/权限、unsafe 边界与无代码注释硬门禁
   compile-fail     以正例基线 + 7 个编译期负例校验可见性、!Send 与过程宏硬约束
   verify-toolchain <ver>
@@ -61,6 +63,7 @@ fn main() -> ExitCode {
         "test" => run(&["test", "--workspace", "--all-targets", "--locked"]),
         "consumer" => consumer_check(),
         "ci" => ci(),
+        "rustdoc" => rustdoc_check(),
         "arch" => arch_check(),
         "compile-fail" => compile_fail_check(),
         "verify-toolchain" => verify_toolchain_command(std::env::args().skip(2).collect()),
@@ -145,6 +148,10 @@ fn ci() -> i32 {
             return code;
         }
     }
+    let code = rustdoc_check();
+    if code != 0 {
+        return code;
+    }
     let code = compile_fail_check();
     if code != 0 {
         return code;
@@ -172,6 +179,50 @@ fn arch_check() -> i32 {
             eprintln!("  - {violation}");
         }
         1
+    }
+}
+
+fn rustdoc_check() -> i32 {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let doc_args = ["doc", "--workspace", "--no-deps", "--locked"];
+    println!("+ RUSTDOCFLAGS=-D warnings {cargo} {}", doc_args.join(" "));
+    let doc_code = match Command::new(&cargo)
+        .args(doc_args)
+        .env("RUSTDOCFLAGS", "-D warnings")
+        .current_dir(workspace_root())
+        .status()
+    {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(err) => {
+            eprintln!("执行 {cargo} doc 失败: {err}");
+            1
+        }
+    };
+    if doc_code != 0 {
+        return doc_code;
+    }
+    let test_args = ["test", "--doc", "--workspace", "--locked"];
+    println!("+ {cargo} {}", test_args.join(" "));
+    let mut cmd = Command::new(&cargo);
+    cmd.args(test_args).current_dir(workspace_root());
+    #[cfg(all(windows, target_env = "gnu"))]
+    {
+        let existing = std::env::var("RUSTDOCFLAGS").unwrap_or_default();
+        if !existing.contains("link-self-contained") {
+            let flags = if existing.trim().is_empty() {
+                "-C link-self-contained=yes".to_string()
+            } else {
+                format!("{existing} -C link-self-contained=yes")
+            };
+            cmd.env("RUSTDOCFLAGS", flags);
+        }
+    }
+    match cmd.status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(err) => {
+            eprintln!("执行 {cargo} test --doc 失败: {err}");
+            1
+        }
     }
 }
 

@@ -1,3 +1,6 @@
+//! 异步 T3 Worker 运行时（`tokio-worker` 特性）：支持多路并发请求、独立 Ping/Pong、
+//! deadline、协作取消、信用制流背压以及一线入口 `serve_service`（启用 `host` 特性时可用）。
+
 use crate::wire::{
     WireErrorCodes, WireErrorPayload, WorkerToHost, DEFAULT_MAX_FRAME_BYTES,
     DEFAULT_WIRE_PROTOCOL_VERSION,

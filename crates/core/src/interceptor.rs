@@ -1,3 +1,9 @@
+//! Fail-closed 调用拦截器链（ADR 0014）。
+//!
+//! 拦截器按安装顺序执行 `before_call`，并在调用结算时按逆序回退执行已进入层的
+//! `after_call_detail` / `after_call`；拦截器内部 panic 一律按 fail-closed 拦截为
+//! `interceptor_panic` 结构化错误。
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -6,6 +12,7 @@ use std::time::Duration;
 
 use crate::{panic_message, BoxFuture, CallerIdentity, CancelToken, Config, ErrorPayload, Outcome};
 
+/// 一次受管服务调用的不可变元数据快照，传递给 [`CallInterceptor`]。
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct CallInvocation {
@@ -22,13 +29,18 @@ pub struct CallInvocation {
     pub caller_meta: Option<Config>,
 }
 
+/// [`CallInterceptor::before_call`] 的裁决结果。
 #[derive(Debug)]
 pub enum InterceptDecision {
+    /// 原样放行本次调用。
     Allow,
+    /// 用改写后的参数放行本次调用。
     AllowWithArgs(Config),
+    /// 拒绝本次调用，直接向调用方返回结构化 [`ErrorPayload`]。
     Deny(ErrorPayload),
 }
 
+/// 调用结算后的结构化结果详情，传递给 [`CallInterceptor::after_call_detail`]。
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct CallOutcomeDetail<'a> {
@@ -41,9 +53,12 @@ pub struct CallOutcomeDetail<'a> {
     pub entered_provider: bool,
 }
 
+/// 宿主级调用拦截器：覆盖经由受管调用管线发起的所有 T1 / T3 值调用与流调用。
 pub trait CallInterceptor: Send + Sync + 'static {
+    /// 拦截器名称（用于诊断与 panic 归因）。
     fn name(&self) -> &str;
 
+    /// 调用进入提供者之前执行；可放行、改写参数或 fail-closed 拒绝。
     fn before_call(
         &self,
         _call: CallInvocation,
@@ -53,8 +68,10 @@ pub trait CallInterceptor: Send + Sync + 'static {
         Box::pin(async { Ok(InterceptDecision::Allow) })
     }
 
+    /// 调用结算后执行的简化回调（默认被 [`Self::after_call_detail`] 委托调用）。
     fn after_call(&self, _call: &CallInvocation, _outcome: &Outcome, _elapsed: Duration) {}
 
+    /// 调用结算后执行的结构化回调，携带错误分类五元组与是否已进入提供者的事实。
     fn after_call_detail(&self, call: &CallInvocation, detail: &CallOutcomeDetail<'_>) {
         self.after_call(call, detail.outcome, detail.elapsed);
     }

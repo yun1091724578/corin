@@ -1,15 +1,25 @@
+//! T3 子进程隔离边界与 fail-closed 沙箱能力协商（ADR 0005 / ADR 0015）。
+//!
+//! 默认 T3 载体提供独立地址空间、环境变量白名单清洗与 OS 进程树回收，**不等于** OS/Wasm 多租户安全沙箱；
+//! 如需强制某项内核隔离能力，请使用 [`SandboxPolicy::strict`] 并搭配自定义 [`ProcessLauncher`]，
+//! 平台或启动器未满足要求时在启动前即 fail-closed 拒绝。
+
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 
+/// 沙箱策略执行模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SandboxEnforcement {
+    /// 尽力应用宿主能力，未支持项不阻断启动（默认）。
     #[default]
     Advisory,
+    /// Fail-closed：若启动器上报的 [`SandboxCapabilities`] 未覆盖策略要求的任一能力，则拒绝启动子进程。
     Strict,
 }
 
+/// 声明式 T3 子进程隔离策略。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SandboxPolicy {
     pub enforcement: SandboxEnforcement,
@@ -87,6 +97,7 @@ impl SandboxPolicy {
     }
 }
 
+/// 启动器实际能够提供的隔离能力集合，供 [`SandboxPolicy::validate_against`] 校验。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SandboxCapabilities {
     pub env_filtered: bool,

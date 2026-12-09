@@ -12,7 +12,9 @@ use std::task::Poll;
 
 use super::Fiber;
 
+/// 宿主根 fiber 的固定 UID。
 pub const UID_ROOT: u64 = 0;
+/// 已处置上下文的哨兵 UID（所有鉴权策略对此恒为 fail-closed）。
 pub const UID_DISPOSED: u64 = u64::MAX;
 
 pub(crate) enum TeardownWaitCycle {
@@ -20,16 +22,24 @@ pub(crate) enum TeardownWaitCycle {
     CrossSubtree(Arc<Fiber>),
 }
 
+/// Fiber 生命周期状态；[`FiberState::Disposed`] 为严格吸收态（仅允许内部卸载收尾路径，拒绝任何重新激活）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FiberState {
+    /// 正在等待声明的必选依赖就绪。
     Pending = 0,
+    /// 正在执行插件 `apply`。
     Loading = 1,
+    /// 已就绪并对外提供服务。
     Active = 2,
+    /// `apply` 失败或依赖校验未通过。
     Failed = 3,
+    /// 正在按 LIFO 逆序排空消费者、在途调用与 `effect`。
     Unloading = 4,
+    /// 已彻底释放（严格吸收终态）。
     Disposed = 5,
 }
 
+/// 插件停留在 [`FiberState::Pending`] 时的精确缺失依赖原因。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PendingReason {
@@ -97,6 +107,7 @@ pub struct EffectHandle {
     pub(super) id: u64,
 }
 
+/// [`Ctx::spawn_scoped`](crate::Context::spawn_scoped) 启动受管后台任务失败的错误类型。
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SpawnScopedError {

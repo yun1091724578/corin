@@ -6,6 +6,7 @@ use crate::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
+/// 作用域上下文的共享句柄（[`Arc<Context>`]）。
 pub type Ctx = Arc<Context>;
 
 pub(super) fn merge_layer(acc: &mut Option<Config>, layer: Config) {
@@ -23,11 +24,20 @@ pub(super) fn merge_layer(acc: &mut Option<Config>, layer: Config) {
     *acc = Some(layer);
 }
 
+/// 宿主/内核绑定的调用方身份（来自调用点 `Context` 所属的 `Fiber`，不依赖 `TraceSink` 或线程局部态）。
+///
+/// - 派生 `isolate` / `intercept` / `filter` 上下文继承所属 `Fiber` 的同一身份；
+/// - 插件自行创建的子 fiber 拥有独立的 `fiber_uid` / `plugin`，**不会**继承父行的 `row_label`；
+/// - 已处置上下文（`UID_DISPOSED`）的 `is_root` 恒为 `false`（fail-closed）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallerIdentity {
+    /// 调用点 fiber 的唯一标识（`UID_ROOT` 表示宿主根上下文，`UID_DISPOSED` 表示已处置）。
     pub fiber_uid: u64,
+    /// 绑定到该 fiber 的插件名（根上下文为 `"root"`）。
     pub plugin: String,
+    /// 若该 fiber 由宿主装载器挂载，则为不可变配置行标（否则为 `None`）。
     pub row_label: Option<String>,
+    /// 是否为存活的宿主根上下文。
     pub is_root: bool,
 }
 
@@ -41,6 +51,9 @@ impl std::fmt::Display for CallerIdentity {
     }
 }
 
+/// 宿主管理的 `call_iface` / `call_iface_stream` 调用被方法白名单策略拒绝。
+///
+/// 拒绝发生在服务解析、接口检查与提供者执行之前，因此提供者代码必然未执行。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MethodUnauthorized {
     pub caller: CallerIdentity,
@@ -61,6 +74,7 @@ impl std::fmt::Display for MethodUnauthorized {
 
 impl std::error::Error for MethodUnauthorized {}
 
+/// 单次受管服务调用的正交控制面选项（取消令牌、超时/截止时间、关联标识）。
 #[derive(Clone, Debug, Default)]
 pub struct CallOptions {
     pub(super) cancel: Option<crate::CancelToken>,

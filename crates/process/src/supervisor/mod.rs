@@ -33,6 +33,7 @@ pub const DEFAULT_CIRCUIT_COOLDOWN_MS: u64 = 10_000;
 pub const DEFAULT_BACKOFF_BASE_MS: u64 = 50;
 pub const DEFAULT_BACKOFF_MAX_MS: u64 = 2_000;
 
+/// T3 受监管子进程规格：二进制路径、工作目录、环境变量白名单、SHA-256 固定、心跳/退避与 [`SandboxPolicy`]。
 #[derive(Debug, Clone)]
 pub struct WorkerSpec {
     pub binary_path: PathBuf,

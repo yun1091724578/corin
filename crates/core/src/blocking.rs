@@ -1,6 +1,9 @@
+//! 面向 Corin 宿主与插件的统一阻塞 I/O 卸载边界。
+
 use crate::CancelToken;
 use std::fmt;
 
+/// [`run_blocking_io`] 的错误类型，区分启动前取消、在途取消与任务执行失败。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockingError {
     CancelledBeforeStart(String),
@@ -20,6 +23,7 @@ impl fmt::Display for BlockingError {
 
 impl std::error::Error for BlockingError {}
 
+/// 将同步文件系统或 OS 子进程操作卸载到 Tokio blocking 线程池，并在派发前与等待期间遵守协作取消。
 pub async fn run_blocking_io<T, F>(
     cancel: CancelToken,
     op: F,

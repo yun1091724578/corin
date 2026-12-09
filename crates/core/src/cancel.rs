@@ -1,7 +1,17 @@
+//! 协作取消令牌：一次派发或生命周期的撤销句柄。
+//!
+//! 语义：
+//! - `clone` 是**共享**的：克隆体与原体指向同一枚令牌；
+//! - [`CancelToken::cancel`] **幂等**，并迭代级联取消全部派生子令牌（防环、防栈溢出）；
+//! - [`CancelToken::cancelled`] 挂起直到取消；**已取消时立即就绪**。
+//!
+//! 内核本身不因取消而强杀阻塞系统调用，而是将令牌随 `CallContext` / `Call` 传给提供者与载体层协作结算。
+
 use crate::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
+/// 协作式取消令牌（共享、幂等、可级联）。
 #[derive(Clone, Default)]
 pub struct CancelToken {
     inner: Arc<Inner>,
@@ -15,10 +25,12 @@ struct Inner {
 }
 
 impl CancelToken {
+    /// 创建一枚未取消的新令牌。
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// 构造一枚初始即为“已取消”态的令牌（用于已关闭/已处置上下文的 fail-closed 路径）。
     pub fn already_cancelled() -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -29,12 +41,16 @@ impl CancelToken {
         }
     }
 
+    /// 派生一枚子令牌：父取消时自动级联取消子令牌；取消子令牌不影响父令牌。
     pub fn child(&self) -> Self {
         let child = Self::new();
         self.link_child(&child);
         child
     }
 
+    /// 构造一枚聚合令牌：任一父令牌取消（或已取消）时自动取消该聚合令牌。
+    ///
+    /// 相比在热点循环中对多枚令牌反复 `select_all`，调用方只需等待这一枚聚合令牌。
     pub fn link_all<'a>(parents: impl IntoIterator<Item = &'a CancelToken>) -> Self {
         let combined = Self::new();
         for parent in parents {
@@ -71,6 +87,7 @@ impl CancelToken {
         }
     }
 
+    /// 撤销本次派发，并迭代级联撤销所有派生子令牌。**幂等**且防环、防栈溢出。
     pub fn cancel(&self) {
         let mut stack = vec![Arc::clone(&self.inner)];
         while let Some(node) = stack.pop() {
@@ -90,10 +107,12 @@ impl CancelToken {
         }
     }
 
+    /// 返回令牌当前是否已取消。
     pub fn is_cancelled(&self) -> bool {
         self.inner.cancelled.load(Ordering::SeqCst)
     }
 
+    /// 挂起直到取消；已取消时立即返回。
     pub async fn cancelled(&self) {
         loop {
             let notified = self.inner.notify.notified();

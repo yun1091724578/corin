@@ -1,3 +1,9 @@
+//! 有界背压异步流（[`StreamSink`] / [`AsyncStream`]）。
+//!
+//! 流的正常关闭（[`StreamOutcome::Closed`]）、消费端放弃（[`StreamOutcome::Abandoned`]）与
+//! 提供者失败（[`StreamOutcome::Failed`]）是三个严格互斥终态；丢弃 [`AsyncStream`] 会自动
+//! 触发关联的 [`CancelToken`]（Drop-to-Cancel）。
+
 use crate::sync::Mutex;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -8,17 +14,25 @@ use tokio::sync::{mpsc, watch};
 
 use crate::{CancelToken, Result};
 
+/// 默认流背压窗口容量（未显式指定时生效）。
 pub const STREAM_WINDOW: usize = 4;
 
+/// 内核生成的流式传输错误分类。
 #[non_exhaustive]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StreamErrorKind {
+    /// 流被协作取消。
     Cancelled,
+    /// 提供者后台任务中止或 panic。
     TaskAborted,
+    /// 所属 fiber / 应用已进入卸载或关闭态，无法继续交付。
     LifecycleUnavailable,
+    /// 流在交付终态前被意外关闭。
     ClosedBeforeDelivery,
 }
 
+/// 内核生成的结构化流式错误，可经 [`crate::classify_error_code`] 与 [`crate::to_error_payload`]
+/// 映射为稳定的 `corin.stream.*` 错误码。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct StreamError {
     pub kind: StreamErrorKind,
@@ -60,20 +74,29 @@ impl std::fmt::Display for StreamError {
 
 impl std::error::Error for StreamError {}
 
+/// 向 [`StreamSink`] 推入数据或终态的结果。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PushOutcome {
+    /// 已入队或已结算。
     Sent,
+    /// 窗口已满，需等待消费端释放信用。
     Pending,
+    /// 流已处于终态（正常关闭、失败或消费端已放弃）。
     Gone,
 }
 
+/// 流的三个互斥终态之一。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamOutcome {
+    /// 提供者正常关闭。
     Closed,
+    /// 提供者以错误结算。
     Failed(String),
+    /// 消费端在流结束前放弃（Drop-to-Cancel）。
     Abandoned,
 }
 
+/// 载体层流控观测器（用于 T3 信用窗回补与流终态收尾）。
 pub trait StreamObserver: Send + Sync + 'static {
     fn credit_available(&self, on_credit: u64, window: usize);
     fn finished(&self, outcome: &StreamOutcome, waiting: Vec<u64>);
@@ -291,6 +314,7 @@ impl Drop for StreamSink {
 }
 
 impl StreamSink {
+    /// 创建一对有界背压流写入端（[`StreamSink`]）与读取端（[`AsyncStream`]）。
     pub fn new(window: usize) -> (StreamSink, AsyncStream) {
         let window = window.max(1);
         let (tx, rx) = mpsc::channel(window);
@@ -420,6 +444,7 @@ impl StreamSink {
         }
     }
 
+    /// 异步发送一帧数据；若背压窗口已满则挂起等待，流已终结时返回 [`PushOutcome::Gone`]。
     pub async fn send(&self, chunk: Value) -> PushOutcome {
         let chunk = {
             let life = self.state.life.lock();
@@ -459,6 +484,7 @@ impl StreamSink {
         }
     }
 
+    /// 正常关闭流（消费端排空已缓冲帧后观测到 `Ok(None)`）。
     pub fn close(&self) -> PushOutcome {
         if self.state.finish(StreamOutcome::Closed, None, None) {
             PushOutcome::Sent
@@ -498,6 +524,7 @@ impl StreamSink {
         PushOutcome::Sent
     }
 
+    /// 立即以错误终结流（跳过未排空缓冲帧，下一次 [`AsyncStream::next`] 直接返回 `Err`）。
     pub fn fail(&self, reason: impl Into<String>) -> PushOutcome {
         let reason = reason.into();
         if self.state.finish(
@@ -519,10 +546,12 @@ impl StreamSink {
         self.state.fail_boxed_error(err)
     }
 
+    /// 以结构化 [`crate::ErrorPayload`] 立即终结流，端到端保留错误码与五元组。
     pub fn fail_error_payload(&self, payload: crate::ErrorPayload) -> PushOutcome {
         self.fail_boxed_error(Box::new(payload))
     }
 
+    /// 保帧失败：先让消费端排空此前已发送的全部帧，再在末尾交付该错误。
     pub fn fail_after_drain(&self, err: impl Into<crate::Error>) -> PushOutcome {
         self.fail_after_drain_boxed(err.into())
     }
@@ -543,6 +572,7 @@ impl StreamSink {
         }
     }
 
+    /// 以结构化 [`crate::ErrorPayload`] 执行保帧失败（先排空已有帧，再交付错误）。
     pub fn fail_after_drain_payload(&self, payload: crate::ErrorPayload) -> PushOutcome {
         self.fail_after_drain_boxed(Box::new(payload))
     }
@@ -552,6 +582,7 @@ impl StreamSink {
     }
 }
 
+/// 消费端异步流句柄；丢弃（Drop）时自动按 Drop-to-Cancel 契约触发关联的 [`CancelToken`]。
 pub struct AsyncStream {
     rx: mpsc::Receiver<Value>,
     state: Arc<StreamState>,
@@ -568,6 +599,7 @@ impl AsyncStream {
         self.call_cancel = Some(slot);
     }
 
+    /// 读取下一帧数据；正常结束返回 `Ok(None)`，提供者或传输层失败返回 `Err`。
     pub async fn next(&mut self) -> Result<Option<Value>> {
         let mut done = self.state.done.subscribe();
         loop {

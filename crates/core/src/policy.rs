@@ -1,7 +1,15 @@
+//! 通用宿主治理策略：方法白名单（[`MethodAllowList`]）与生命周期预算入口。
+//!
+//! 策略直接存放在 `ctx.store` 扩展槽中（per-App 隔离，随 `App`/`Store` 自动释放），
+//! 零 `unsafe`、与载体无关，统一覆盖 T1 与 T3 经由受管调用管线发起的方法调用。
+
 use crate::{App, CallerIdentity, Ctx, LifecyclePolicy, Plugin, UID_DISPOSED};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+/// 设置**单个 App** 的生命周期三段等待预算（`apply` / `drain` / `dispose`）。
+///
+/// 任一项传入 `Some(0)` 会返回 `Err` 且不改动当前生效配置。
 pub fn set_lifecycle_policy_for(
     ctx: &Ctx,
     policy: LifecyclePolicy,
@@ -9,6 +17,7 @@ pub fn set_lifecycle_policy_for(
     ctx.store.set_lifecycle_policy(policy)
 }
 
+/// 读取**单个 App** 当前的生命周期等待预算。
 pub fn lifecycle_policy_for(ctx: &Ctx) -> LifecyclePolicy {
     ctx.store.lifecycle_policy()
 }
@@ -33,6 +42,16 @@ struct AllowRule {
     method: MethodRule,
 }
 
+/// 宿主管理调用入口的方法白名单策略（默认拒绝）。
+///
+/// 生效范围（见 `docs/support-contract.md`）：
+/// - **覆盖**：宿主管理的 [`Context::call_iface`](crate::Context::call_iface)、
+///   [`Context::call_iface_stream`](crate::Context::call_iface_stream)
+///   （以及强类型 `<Trait>Client`、T1/T3 跨载体调用）；
+/// - **身份来源**：直接取自内核绑定到调用点 `Context` 所属 `Fiber` 的 [`CallerIdentity`]
+///   （`fiber_uid` / `plugin` / 不可变 `row_label` / `is_root`），与 [`TraceSink`](crate::TraceSink) 解耦；
+/// - **不覆盖**：同进程原生 `Ctx::get` / `Ctx::require` / `Ctx::require_as` / `Ctx::iface`
+///   （含 `<Trait>Service::local_direct` 显式旁路）及弱类型事件派发。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MethodAllowList {
     allow_root: bool,
@@ -46,6 +65,7 @@ impl Default for MethodAllowList {
 }
 
 impl MethodAllowList {
+    /// 构造默认拒绝的白名单（默认放行存活的宿主根上下文 `is_root == true`）。
     pub fn new() -> Self {
         Self {
             allow_root: true,
@@ -53,6 +73,7 @@ impl MethodAllowList {
         }
     }
 
+    /// 构造严格全拒绝白名单（连同宿主根上下文也必须显式放行）。
     pub fn deny_all() -> Self {
         Self {
             allow_root: false,
@@ -60,6 +81,7 @@ impl MethodAllowList {
         }
     }
 
+    /// 设置是否默认放行存活的宿主根上下文（`CallerIdentity::is_root == true`）。
     pub fn with_allow_root(mut self, allow: bool) -> Self {
         self.allow_root = allow;
         self
@@ -186,6 +208,9 @@ impl MethodAllowList {
         self
     }
 
+    /// 桥接插件静态声明与方法白名单：按插件名放行其声明的 `inject ∪ optional_inject` 全部服务。
+    ///
+    /// 仅作为显式授权辅助，未调用时白名单保持默认拒绝。
     pub fn allow_plugin_declared_injects(mut self, plugin: &dyn Plugin) -> Self {
         let services: BTreeSet<String> = plugin
             .inject()
@@ -201,6 +226,7 @@ impl MethodAllowList {
         self
     }
 
+    /// 桥接插件静态声明与宿主绑定标签：按 `row_label` 放行插件声明的 `inject ∪ optional_inject` 全部服务。
     pub fn allow_row_declared_injects(
         mut self,
         row_label: impl Into<String>,
@@ -220,6 +246,7 @@ impl MethodAllowList {
         self
     }
 
+    /// 判定由宿主绑定的 `caller` 是否允许调用 `service.method`。
     pub fn check(
         &self,
         caller: &CallerIdentity,
@@ -260,6 +287,10 @@ impl MethodAllowList {
 #[derive(Clone)]
 struct InstalledMethodAllowList(MethodAllowList);
 
+/// 为单个 [`App`] 安装或清除宿主方法白名单策略。
+///
+/// 传 `Some(policy)` 后，本 `App` 上所有经由受管调用管线发起的方法调用都会按 [`CallerIdentity`]
+/// 校验白名单（默认拒绝）；传 `None` 清除白名单限制。
 pub fn set_method_allow_list_for(app: &App, policy: Option<MethodAllowList>) {
     match policy {
         Some(policy) => {
@@ -278,6 +309,7 @@ pub fn set_method_allow_list_for(app: &App, policy: Option<MethodAllowList>) {
     }
 }
 
+/// 读取单个 App 当前安装的方法白名单策略（未安装时为 `None`）。
 pub fn method_allow_list_for(ctx: &Ctx) -> Option<MethodAllowList> {
     ctx.store
         .extension::<InstalledMethodAllowList>()

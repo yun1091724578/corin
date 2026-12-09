@@ -19,6 +19,7 @@ pub type GetHook = Arc<dyn Fn(&Ctx, &str) -> Option<Dyn> + Send + Sync>;
 
 pub type SetHook = Arc<dyn Fn(&Ctx, &str, &Dyn) -> Option<Result<()>> + Send + Sync>;
 
+/// 宿主安装的受管调用鉴权钩子（由 [`crate::App::set_call_auth_hook`] 或 [`crate::App::add_call_auth_hook`] 注册）。
 pub type CallAuthHook =
     Arc<dyn Fn(&CallerIdentity, &str, &str) -> std::result::Result<(), String> + Send + Sync>;
 
@@ -91,6 +92,7 @@ impl Impl {
     }
 }
 
+/// 插件静态声明的必选依赖清单；缺失任一项时插件停留在 [`crate::FiberState::Pending`]，提供者卸载时触发消费者重载。
 #[derive(Clone, Debug, Default)]
 pub struct Inject(pub Vec<(Box<str>, Config)>);
 
@@ -119,46 +121,60 @@ pub fn unique_key(name: &str) -> PluginKey {
     Arc::from(format!("{name}#{sn}").as_str())
 }
 
+/// Corin 插件契约（由 Fiber 监督树托管生命周期，ADR 0015）。
+///
+/// `apply` 创建资源并通过 [`crate::Context::effect`] 登记可逆释放；卸载或重载时按 LIFO 逆序排空。
 pub trait Plugin: Send + Sync + 'static {
+    /// 插件名称（用于诊断、追踪归因与白名单匹配）。
     fn name(&self) -> &str;
 
+    /// 插件实例键（默认等于 [`Self::name`]；多实例插件可通过 [`unique_key`] 区分）。
     fn key(&self) -> PluginKey {
         Arc::from(self.name())
     }
 
+    /// 可选版本号字符串。
     fn version(&self) -> Option<&str> {
         None
     }
 
+    /// 静态声明的必选服务依赖。
     fn inject(&self) -> Inject {
         Inject::default()
     }
 
+    /// 静态声明的可选服务依赖（缺失或消失时不阻塞挂载，也不触发消费者重载；仍参与提供者卸载前在途排空）。
     fn optional_inject(&self) -> Vec<String> {
         Vec::new()
     }
 
+    /// 静态声明本插件对外提供的服务键列表。
     fn provision(&self) -> Vec<String> {
         Vec::new()
     }
 
+    /// 可选 JSON Schema 字符串（用于外部配置校验）。
     fn config_schema(&self) -> Option<String> {
         None
     }
 
+    /// 挂载或更新前的配置校验钩子（fail-closed：返回 `Err` 阻断挂载/更新）。
     fn validate(&self, raw: Config) -> std::result::Result<Config, ValidationError> {
         Ok(raw)
     }
 
+    /// 声明支持热更新（不重启 fiber）的配置字段路径（高级 API）。
     fn volatile_paths(&self) -> Vec<String> {
         Vec::new()
     }
 
+    /// 热更新回调：仅当配置变更全部落在 [`Self::volatile_paths`] 内时调用。
     fn apply_volatile(&self, ctx: &Ctx, values: &[(String, Config)]) -> Result<()> {
         let _ = (ctx, values);
         Ok(())
     }
 
+    /// 挂载插件资源、提供服务并登记 `effect` 释放逻辑。
     fn apply(&self, ctx: Ctx, config: Config) -> BoxFuture<Result<()>>;
 }
 
