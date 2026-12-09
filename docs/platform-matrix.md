@@ -8,7 +8,7 @@
 > `Windows GNU` 是本地 `cargo.cmd` 的工具链；`Windows MSVC` 是 GitHub Actions
 > `windows-latest` 的默认目标，必须单独记录，不能拿 GNU 结果代替。
 
-当前基线：2026-12-09（`1.0.0` 移除 T2 载体并将 `ErrorPayload` / `MethodAllowList` 收口至内核后的工作区）在本地 Windows GNU 工具链完成验证；Windows MSVC / Linux / macOS 三平台 CI 待推送后执行并回填快照。
+当前基线：2026-12-09（commit `8a9a47d`，GitHub Actions CI Run #169 / ID `48255025693`）已在本地 Windows GNU 与远端 Windows MSVC / Linux / macOS 三平台全部实测通过（含 `msrv` 1.85.0、`package` 与 `semver`）。
 逐条保证的测试名见 `docs/support-contract.md`。
 
 **这是快照，不是持续保证。** 此后任何提交都必须重跑目标平台并更新本表，旧值不自动延续。Windows GNU 列没有 CI run 记录，只有本地执行记录。
