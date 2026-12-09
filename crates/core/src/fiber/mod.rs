@@ -25,6 +25,9 @@ use types::{
     UpdateRollbackState,
 };
 
+pub(super) const STATE_MASK: u8 = 0x7F;
+pub(super) const DISPOSING_BIT: u8 = 0x80;
+
 pub struct Fiber {
     pub(super) uid: AtomicU64,
     pub(super) id: u64,
@@ -294,6 +297,7 @@ impl Fiber {
         self.mark_effects_closed();
         *self.error.lock() = Some(err);
         self.set_state(FiberState::Failed);
+        self.mark_disposing();
         self.uid.store(UID_DISPOSED, Ordering::SeqCst);
         let old_ctx = self.ctx.lock().take();
         drop(old_ctx);
@@ -308,7 +312,11 @@ impl Fiber {
     }
 
     pub fn state(&self) -> FiberState {
-        FiberState::from_u8(self.state.load(Ordering::SeqCst))
+        FiberState::from_u8(self.state.load(Ordering::SeqCst) & STATE_MASK)
+    }
+
+    pub(super) fn mark_disposing(&self) {
+        self.state.fetch_or(DISPOSING_BIT, Ordering::SeqCst);
     }
 
     pub fn is_disposed(&self) -> bool {

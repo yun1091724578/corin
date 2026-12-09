@@ -20,6 +20,7 @@ impl Fiber {
         let this = self.clone();
         Box::pin(async move {
             let self_reentrant = current_task_waited_by(&this);
+            this.mark_disposing();
             let first = this.uid.swap(UID_DISPOSED, Ordering::SeqCst) != UID_DISPOSED;
             if first && !this.begin_dispose() {
                 let _done = DisposeDone(this.clone());
@@ -52,6 +53,7 @@ impl Fiber {
                 .attach_cleanup_collector(this.id, Arc::downgrade(&collector));
 
             let self_reentrant = current_task_waited_by(&this);
+            this.mark_disposing();
             let first = this.uid.swap(UID_DISPOSED, Ordering::SeqCst) != UID_DISPOSED;
             let pre_existing = this.cleanup_errors_with_seq();
             if first && !this.begin_dispose() {

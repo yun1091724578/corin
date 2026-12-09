@@ -474,16 +474,18 @@ impl Fiber {
     pub(super) fn set_state(self: &Arc<Self>, next: FiberState) {
         let mut cur = self.state.load(Ordering::SeqCst);
         let prev = loop {
-            let prev_state = FiberState::from_u8(cur);
-            if prev_state == next {
+            let prev_state = FiberState::from_u8(cur & super::STATE_MASK);
+            if prev_state == FiberState::Disposed || prev_state == next {
                 return;
             }
-            if self.is_disposed() && !matches!(next, FiberState::Disposed | FiberState::Unloading) {
+            let disposing = (cur & super::DISPOSING_BIT) != 0 || self.is_disposed();
+            if disposing && !matches!(next, FiberState::Disposed | FiberState::Unloading) {
                 return;
             }
+            let next_raw = (cur & super::DISPOSING_BIT) | (next as u8);
             match self
                 .state
-                .compare_exchange(cur, next as u8, Ordering::SeqCst, Ordering::SeqCst)
+                .compare_exchange(cur, next_raw, Ordering::SeqCst, Ordering::SeqCst)
             {
                 Ok(_) => break prev_state,
                 Err(actual) => cur = actual,
