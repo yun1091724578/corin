@@ -1,10 +1,11 @@
+use crate::sync::{Mutex, RwLock};
 use crate::Ctx;
 use crate::Fiber;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Weak};
 
-static TOPOLOGY: RwLock<()> = RwLock::new(());
+static TOPOLOGY: RwLock<()> = RwLock::const_new(());
 
 pub type ScopePredicate = Arc<dyn Fn(&Ctx) -> bool + Send + Sync>;
 
@@ -43,9 +44,7 @@ impl ScopeAnchor {
     }
 
     pub fn is_ancestor_or_self_of(self: &Arc<Self>, other: &Arc<ScopeAnchor>) -> bool {
-        let _topology = TOPOLOGY
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _topology = TOPOLOGY.read();
         self.is_ancestor_or_self_locked(other)
     }
 
@@ -74,13 +73,13 @@ impl ScopeAnchor {
                 }
                 overflow = Some(set);
             }
-            cursor = node.parent.lock().unwrap().clone();
+            cursor = node.parent.lock().clone();
         }
         false
     }
 
     pub fn parent(&self) -> Option<Arc<ScopeAnchor>> {
-        self.parent.lock().unwrap().clone()
+        self.parent.lock().clone()
     }
 
     pub fn bind_parent(
@@ -88,16 +87,14 @@ impl ScopeAnchor {
         parent: &Arc<ScopeAnchor>,
     ) -> std::result::Result<(), String> {
         let old_parent = {
-            let _topology = TOPOLOGY
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _topology = TOPOLOGY.write();
             if self.uid == parent.uid || self.is_ancestor_or_self_locked(parent) {
                 return Err(format!(
                     "绑定作用域父键会成环：{} 自己（或它的后代）不能当它的父",
                     self.uid
                 ));
             }
-            self.parent.lock().unwrap().replace(parent.clone())
+            self.parent.lock().replace(parent.clone())
         };
         drop(old_parent);
         Ok(())

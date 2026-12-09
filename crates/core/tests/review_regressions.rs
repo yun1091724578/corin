@@ -8,6 +8,23 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
 
+struct Latch(tokio::sync::watch::Sender<bool>);
+
+impl Latch {
+    fn new() -> Self {
+        Self(tokio::sync::watch::channel(false).0)
+    }
+
+    fn open(&self) {
+        self.0.send_replace(true);
+    }
+
+    async fn wait(&self) {
+        let mut rx = self.0.subscribe();
+        let _ = rx.wait_for(|open| *open).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_token_multi_waiter_no_lost_wakeup() {
     for _ in 0..300 {
@@ -670,7 +687,7 @@ async fn dispose_waits_for_bg_cleanups_before_becoming_quiescent() {
         })
         .unwrap();
 
-    let gate = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(Latch::new());
     let bg_finished = Arc::new(AtomicBool::new(false));
     let gate_c = gate.clone();
     let bg_finished_c = bg_finished.clone();
@@ -687,7 +704,7 @@ async fn dispose_waits_for_bg_cleanups_before_becoming_quiescent() {
                         let gate_c = gate_c.clone();
                         let bg_finished_c = bg_finished_c.clone();
                         Box::pin(async move {
-                            gate_c.notified().await;
+                            gate_c.wait().await;
                             bg_finished_c.store(true, Ordering::SeqCst);
                         })
                     })
@@ -714,7 +731,7 @@ async fn dispose_waits_for_bg_cleanups_before_becoming_quiescent() {
         "dispose() must not treat fiber as quiescent while effect_bg_cleanups > 0"
     );
 
-    gate.notify_waiters();
+    gate.open();
     tokio::time::timeout(Duration::from_secs(2), dispose_task)
         .await
         .expect("dispose() hung after background cleanup unblocked")
@@ -976,7 +993,7 @@ async fn update_with_and_restart_during_concurrent_dispose_return_err_without_pa
     {
         let app = App::new();
         let entered = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
+        let release = Arc::new(Latch::new());
         let entered_c = entered.clone();
         let release_c = release.clone();
         let fiber = app.root.plugin(
@@ -990,7 +1007,7 @@ async fn update_with_and_restart_during_concurrent_dispose_return_err_without_pa
                         corin_core::Disposable::new(move || {
                             Box::pin(async move {
                                 entered_c.notify_one();
-                                release_c.notified().await;
+                                release_c.wait().await;
                             })
                         })
                     });
@@ -1015,7 +1032,7 @@ async fn update_with_and_restart_during_concurrent_dispose_return_err_without_pa
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
         assert!(fiber.is_disposed());
-        release.notify_waiters();
+        release.open();
 
         let restart_res = tokio::time::timeout(Duration::from_secs(2), restart_task)
             .await
@@ -1203,7 +1220,7 @@ async fn provide_disposer_respects_drain_timeout_for_loading_consumer() {
         .unwrap();
 
     let consumer_entered = Arc::new(Notify::new());
-    let consumer_release = Arc::new(Notify::new());
+    let consumer_release = Arc::new(Latch::new());
     let entered_c = consumer_entered.clone();
     let release_c = consumer_release.clone();
 
@@ -1228,7 +1245,7 @@ async fn provide_disposer_respects_drain_timeout_for_loading_consumer() {
                 let release_c = release_c.clone();
                 Box::pin(async move {
                     entered_c.notify_one();
-                    release_c.notified().await;
+                    release_c.wait().await;
                     Ok(())
                 })
             },
@@ -1243,7 +1260,7 @@ async fn provide_disposer_respects_drain_timeout_for_loading_consumer() {
         .expect("provide disposer 的第二次 settle().await 逃出 drain_timeout_ms 导致永久等待");
     assert_eq!(provider.state(), FiberState::Disposed);
 
-    consumer_release.notify_waiters();
+    consumer_release.open();
     tokio::time::timeout(Duration::from_secs(2), app.close())
         .await
         .expect("释放消费者后 App::close 必须完成");

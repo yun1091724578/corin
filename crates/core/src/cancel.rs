@@ -1,5 +1,6 @@
+use crate::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 #[derive(Clone, Default)]
 pub struct CancelToken {
@@ -54,11 +55,7 @@ impl CancelToken {
             return;
         }
         let already = {
-            let mut guard = self
-                .inner
-                .children
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = self.inner.children.lock();
             if self.is_cancelled() {
                 true
             } else {
@@ -81,10 +78,7 @@ impl CancelToken {
                 continue;
             }
             let children = {
-                let mut guard = node
-                    .children
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut guard = node.children.lock();
                 std::mem::take(&mut *guard)
             };
             node.notify.notify_waiters();

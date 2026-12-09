@@ -11,6 +11,11 @@
 
 ## 版本摘要
 
+- **未发布（计划 `1.1.0`，新增公开 API 按 SemVer 为 minor）**（见 [ADR 0016](adr/0016-sync-discipline.md)）：
+  - **同步原语纪律**：新增 `corin_core::sync::{Mutex, RwLock, Condvar}`——毒化不传播，调试构建按锁类检测加锁顺序反转；内核、`corin-components` 与 `corin-process` 宿主侧全部迁移，`cargo xtask arch` 禁止直接使用 `std::sync` 锁。
+  - **修复**：`Store` 鉴权钩子 ABBA 锁序反转（主钩子与叠加钩子归一把锁，`authorize_call` 原子快照）。
+  - **测试握手**：测试代码禁止边沿触发的 `notify_waiters`，闸门类握手改用电平触发 `Latch`，消除 `cloned_stream_sender_cannot_enqueue_chunks_after_stream_end` 间歇超时。
+  - **注释门禁**：允许 `///` / `//!` rustdoc 作为契约面，行内注释仍禁止。
 - **`1.0.0`**（独立品牌 `corin` 首个稳定版：彻底移除 T2 载体、收口通用治理并完成全套 crate 命名统一）：
   - **品牌与包名统一**：正式更名为 **`corin`**（`corin-core`、`corin-macros`、`corin-process`、`corin`），不再需要 `package = ...` rename；版本从 `1.0.0` 起步。
   - **破坏性变更**：彻底移除历史同进程 `cdylib` / C ABI 载体（`corin-abi`、`corin-host`、`corin-cli` 及所有 T2 动态库夹具/封存工具）。

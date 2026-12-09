@@ -11,13 +11,14 @@ use crate::wire::{
     sha256_file_hex, HostToWorker, WireCallerIdentity, WireErrorCodes, WireErrorPayload,
     DEFAULT_MAX_FRAME_BYTES, DEFAULT_WIRE_PROTOCOL_VERSION, MAX_ALLOWED_FRAME_BYTES,
 };
+use corin_core::sync::Mutex;
 use corin_core::{CancelToken, Ctx, PushOutcome, StreamSink};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
@@ -186,7 +187,7 @@ impl LiveWorker {
     fn kill_fast(&self, err: WireErrorPayload) {
         self.pending.fail_all(err);
         self.writer.close_immediate();
-        if let Ok(mut handle) = self.proc_handle.try_lock() {
+        if let Some(mut handle) = self.proc_handle.try_lock() {
             handle.terminate_fast();
         }
     }
@@ -194,7 +195,7 @@ impl LiveWorker {
     fn kill_and_reap_blocking(&self, err: WireErrorPayload) {
         self.pending.fail_all(err);
         self.writer.close_immediate();
-        let mut handle = self.proc_handle.lock().unwrap_or_else(|e| e.into_inner());
+        let mut handle = self.proc_handle.lock();
         handle.terminate_and_reap();
     }
 
@@ -213,7 +214,7 @@ impl LiveWorker {
             .unwrap_or_else(Instant::now);
         loop {
             let done = {
-                let mut handle = self.proc_handle.lock().unwrap_or_else(|e| e.into_inner());
+                let mut handle = self.proc_handle.lock();
                 handle.is_reaped() || matches!(handle.try_wait(), Ok(Some(_)) | Err(_))
             };
             if done {
@@ -224,7 +225,7 @@ impl LiveWorker {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let mut handle = self.proc_handle.lock().unwrap_or_else(|e| e.into_inner());
+        let mut handle = self.proc_handle.lock();
         handle.terminate_and_reap();
     }
 }
@@ -317,7 +318,7 @@ impl WorkerSupervisor {
                                 return;
                             }
                             let maybe_worker = {
-                                let guard = sup.state.lock().unwrap_or_else(|e| e.into_inner());
+                                let guard = sup.state.lock();
                                 match &guard.phase {
                                     SupervisorPhase::Ready(w) => Some(Arc::clone(w)),
                                     _ => None,
@@ -359,7 +360,7 @@ impl WorkerSupervisor {
     }
 
     pub fn current_worker_pid(&self) -> Option<u32> {
-        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.state.lock();
         match &guard.phase {
             SupervisorPhase::Ready(w) => Some(w.pid),
             _ => None,
@@ -367,7 +368,7 @@ impl WorkerSupervisor {
     }
 
     pub fn verified_binary_sha256(&self) -> Option<Arc<str>> {
-        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.state.lock();
         match &guard.phase {
             SupervisorPhase::Ready(w) => w.binary_sha256.clone(),
             _ => None,
@@ -375,7 +376,7 @@ impl WorkerSupervisor {
     }
 
     pub fn effective_sandbox_capabilities(&self) -> Option<SandboxCapabilities> {
-        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.state.lock();
         match &guard.phase {
             SupervisorPhase::Ready(w) => Some(w.sandbox_capabilities),
             _ => None,
@@ -383,7 +384,7 @@ impl WorkerSupervisor {
     }
 
     pub fn is_tripped(&self) -> bool {
-        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.state.lock();
         matches!(guard.phase, SupervisorPhase::Tripped { until } if Instant::now() < until)
     }
 
@@ -400,7 +401,7 @@ impl WorkerSupervisor {
         caller_cancel: &CancelToken,
     ) -> std::result::Result<Arc<LiveWorker>, WireErrorPayload> {
         {
-            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = self.state.lock();
             if let SupervisorPhase::Ready(w) = &guard.phase {
                 if !w.pending.is_closed() {
                     return Ok(Arc::clone(w));
@@ -442,7 +443,7 @@ impl WorkerSupervisor {
         }
 
         let plan = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.state.lock();
             match &guard.phase {
                 SupervisorPhase::Ready(w) if !w.pending.is_closed() => {
                     StartPlan::AlreadyReady(Arc::clone(w))
@@ -565,10 +566,7 @@ impl WorkerSupervisor {
                 }
                 _ = tokio::time::sleep(wait) => {}
             }
-            if matches!(
-                self.state.lock().unwrap_or_else(|e| e.into_inner()).phase,
-                SupervisorPhase::Draining
-            ) {
+            if matches!(self.state.lock().phase, SupervisorPhase::Draining) {
                 return Err(WireErrorPayload::host_lifecycle(
                     "not_executed",
                     "worker supervisor is shutting down",
@@ -597,7 +595,7 @@ impl WorkerSupervisor {
 
         loop {
             let step = {
-                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = self.state.lock();
                 if matches!(guard.phase, SupervisorPhase::Draining) {
                     PublishStep::Draining
                 } else if guard.config_gen != applied_gen {
@@ -1169,7 +1167,7 @@ impl WorkerSupervisor {
             ));
         }
         let (next_config, target_worker) = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.state.lock();
             if matches!(guard.phase, SupervisorPhase::Draining) {
                 return Err(WireErrorPayload::host_lifecycle(
                     "not_executed",
@@ -1193,7 +1191,7 @@ impl WorkerSupervisor {
         let rx = match worker.pending.register_request(id) {
             Ok(rx) => rx,
             Err(err) => {
-                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = self.state.lock();
                 guard.latest_config = next_config;
                 guard.config_gen = guard.config_gen.saturating_add(1);
                 return Err(err);
@@ -1208,7 +1206,7 @@ impl WorkerSupervisor {
                 SendFrameError::Overloaded(err) => return Err(err),
                 SendFrameError::Broken(err) => {
                     {
-                        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut guard = self.state.lock();
                         guard.latest_config = next_config;
                         guard.config_gen = guard.config_gen.saturating_add(1);
                     }
@@ -1244,7 +1242,7 @@ impl WorkerSupervisor {
         };
         match reply {
             Ok(_) => {
-                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = self.state.lock();
                 guard.latest_config = next_config;
                 guard.config_gen = guard.config_gen.saturating_add(1);
                 Ok(())
@@ -1262,7 +1260,7 @@ impl WorkerSupervisor {
     {
         let mut dead_worker: Option<(Arc<LiveWorker>, WireErrorPayload)> = None;
         let result = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.state.lock();
             if matches!(guard.phase, SupervisorPhase::Draining) {
                 return Err(WireErrorPayload::host_lifecycle(
                     "not_executed",
@@ -1319,7 +1317,7 @@ impl WorkerSupervisor {
     pub async fn shutdown(&self) {
         self.shutdown_cancel.cancel();
         let active = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.state.lock();
             std::mem::replace(&mut guard.phase, SupervisorPhase::Draining).into_worker()
         };
         if let Some(worker) = active {
@@ -1327,7 +1325,7 @@ impl WorkerSupervisor {
         }
         let _gate = self.start_gate.lock().await;
         let leftover = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.state.lock();
             std::mem::replace(&mut guard.phase, SupervisorPhase::Draining).into_worker()
         };
         if let Some(worker) = leftover {
@@ -1445,11 +1443,7 @@ impl WorkerSupervisor {
         let spawn_pending = Arc::clone(&pending);
         let spawn_tail = Arc::clone(&stderr_tail);
         let caller_cancelled_flag = caller_cancel.clone();
-        let sha_cache_snapshot = self
-            .sha_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let sha_cache_snapshot = self.sha_cache.lock().clone();
 
         let spawned = run_blocking_io(cancel.clone(), move |task_cancel| {
             if task_cancel.is_cancelled() {
@@ -1513,7 +1507,7 @@ impl WorkerSupervisor {
                     if let (Some(s), Some((len, mtime)), Some(sup)) =
                         (&computed, len_mtime, sup_weak.upgrade())
                     {
-                        *sup.sha_cache.lock().unwrap_or_else(|e| e.into_inner()) =
+                        *sup.sha_cache.lock() =
                             Some((resolved.clone(), len, mtime, Arc::clone(s)));
                     }
                     computed
@@ -1621,7 +1615,6 @@ impl WorkerSupervisor {
                 Arc::new(move |err| {
                     let weak_w = slot_for_cb
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner())
                         .clone();
                     if let (Some(sup), Some(w)) =
                         (sup_weak.upgrade(), weak_w.and_then(|w| w.upgrade()))
@@ -1660,7 +1653,7 @@ impl WorkerSupervisor {
                 pending,
                 proc_handle: Mutex::new(managed),
             });
-            *live_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&live));
+            *live_slot.lock() = Some(Arc::downgrade(&live));
 
             if task_cancel.is_cancelled() {
                 let cancel_err = cancel_payload(&caller_cancelled_flag, "not_executed");
@@ -1744,7 +1737,7 @@ impl WorkerSupervisor {
 
     fn handle_worker_failure_sync(&self, failed: &Arc<LiveWorker>, err: WireErrorPayload) {
         let (prev, should_reap) = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.state.lock();
             let is_current = matches!(
                 &guard.phase,
                 SupervisorPhase::Ready(cur) if Arc::ptr_eq(cur, failed)
@@ -1767,7 +1760,7 @@ impl WorkerSupervisor {
     async fn handle_worker_failure_async(&self, failed: &Arc<LiveWorker>, err: WireErrorPayload) {
         failed.kill_fast(err.clone());
         let prev = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.state.lock();
             let is_current = matches!(
                 &guard.phase,
                 SupervisorPhase::Ready(cur) if Arc::ptr_eq(cur, failed)
@@ -1785,12 +1778,12 @@ impl WorkerSupervisor {
     }
 
     fn record_success(&self) {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.state.lock();
         guard.consecutive_failures = 0;
     }
 
     fn record_failure_locked(&self) {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.state.lock();
         if !matches!(guard.phase, SupervisorPhase::Draining) {
             self.transition_to_failure_state(&mut guard);
         }
@@ -1836,7 +1829,7 @@ impl Drop for WorkerSupervisor {
     fn drop(&mut self) {
         self.shutdown_cancel.cancel();
         let active = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.state.lock();
             std::mem::replace(&mut guard.phase, SupervisorPhase::Draining).into_worker()
         };
         if let Some(worker) = active {
@@ -2092,12 +2085,7 @@ mod tests {
         assert_eq!(overlap_err.code, "process.invalid_config_path");
         assert_eq!(overlap_err.certainty, "not_executed");
 
-        let latest = sup
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .latest_config
-            .clone();
+        let latest = sup.state.lock().latest_config.clone();
         assert_eq!(latest["timeout"], json!(20));
         assert_eq!(latest["nested"]["keep"], json!(true));
         assert_eq!(latest["nested"]["limit"], json!(99));

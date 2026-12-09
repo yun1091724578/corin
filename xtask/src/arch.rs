@@ -15,6 +15,29 @@ const UNSAFE_ALLOWED_CRATE_SRC_FILES: &[&str] = &[
 
 const ASYNC_WORKER_MAX_PROD_LINES: usize = 1850;
 
+const RUSTDOC_COMMENT_KIND: &str = "文档注释";
+
+const SYNC_DISCIPLINE_SRC_DIRS: &[&str] = &[
+    "crates/core/src",
+    "crates/components/src",
+    "crates/process/src",
+    "crates/sdk/src",
+];
+
+const SYNC_DISCIPLINE_FORBIDDEN: &[&str] = &["Mutex", "RwLock", "Condvar", "PoisonError"];
+
+const SYNC_DISCIPLINE_EXEMPT_FILES: &[(&str, &str)] = &[
+    ("crates/core/src/sync.rs", "同步原语纪律自身的实现"),
+    (
+        "crates/core/src/trace_tests.rs",
+        "仅经 `#[cfg(test)]` 挂载的测试模块",
+    ),
+    (
+        "crates/process/src/async_worker.rs",
+        "T3 worker 侧可脱离 corin-core 编译；毒化即进程级故障，由 WorkerSupervisor 回收重建（ADR 0016）",
+    ),
+];
+
 #[derive(Debug, Clone, Copy)]
 struct CrateRule {
     name: &'static str,
@@ -95,6 +118,8 @@ pub fn check_repo(repo_root: &Path) -> Vec<String> {
     violations.extend(check_unsafe_boundaries(repo_root));
     violations.extend(check_async_worker_complexity_ceiling(repo_root));
     violations.extend(check_no_code_comments(repo_root));
+    violations.extend(check_sync_discipline(repo_root));
+    violations.extend(check_test_handshakes(repo_root));
     violations
 }
 
@@ -1846,8 +1871,11 @@ pub(crate) fn find_rust_comments(src: &str) -> Vec<(usize, &'static str)> {
     while i < len {
         let b = bytes[i];
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
-            let kind = if i + 2 < len && matches!(bytes[i + 2], b'/' | b'!') {
-                "文档注释"
+            let is_rustdoc = i + 2 < len
+                && (bytes[i + 2] == b'!'
+                    || (bytes[i + 2] == b'/' && !(i + 3 < len && bytes[i + 3] == b'/')));
+            let kind = if is_rustdoc {
+                RUSTDOC_COMMENT_KIND
             } else {
                 "行注释"
             };
@@ -2397,8 +2425,239 @@ pub(crate) fn check_no_code_comments(repo_root: &Path) -> Vec<String> {
             CodeFileKind::Toml => find_toml_comments(&src),
         };
         for (line_no, comment_kind) in found {
+            if matches!(kind, CodeFileKind::Rust) && comment_kind == RUSTDOC_COMMENT_KIND {
+                continue;
+            }
             violations.push(format!(
-                "{rel}:{line_no}: 代码硬门禁禁止代码注释（发现{comment_kind}）"
+                "{rel}:{line_no}: 代码硬门禁禁止代码注释（发现{comment_kind}；契约说明请写成 `///` / `//!` rustdoc）"
+            ));
+        }
+    }
+    violations
+}
+
+fn mask_rust_non_code(src: &str) -> String {
+    let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut out = bytes.to_vec();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    while i < len {
+        let b = bytes[i];
+        let next = if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            Some(skip_line_comment(bytes, i))
+        } else if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            Some(skip_block_comment(bytes, i, &mut line))
+        } else if let Some(n) = try_skip_rust_raw_string(bytes, i, &mut line) {
+            Some(n)
+        } else if let Some(n) = try_skip_rust_quoted_string(bytes, i, &mut line) {
+            Some(n)
+        } else if b == b'\'' {
+            try_skip_char_literal(src, bytes, i)
+        } else {
+            None
+        };
+        match next {
+            Some(end) => {
+                for slot in out.iter_mut().take(end.min(len)).skip(i) {
+                    if *slot != b'\n' {
+                        *slot = b' ';
+                    }
+                }
+                i = end.max(i + 1);
+            }
+            None => i += 1,
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn production_region(masked: &str) -> &str {
+    let mut offset = 0usize;
+    for line in masked.split_inclusive('\n') {
+        if line.trim_start().starts_with("#[cfg(test)]") {
+            return &masked[..offset];
+        }
+        offset += line.len();
+    }
+    masked
+}
+
+fn test_region(masked: &str) -> &str {
+    let prod = production_region(masked);
+    &masked[prod.len()..]
+}
+
+fn line_of(text: &str, offset: usize) -> usize {
+    text[..offset].bytes().filter(|b| *b == b'\n').count() + 1
+}
+
+fn is_word_at(text: &str, start: usize, word: &str) -> bool {
+    let bytes = text.as_bytes();
+    let end = start + word.len();
+    text.get(start..end) == Some(word)
+        && (start == 0 || !is_rust_ident_continue(bytes[start - 1]))
+        && (end >= bytes.len() || !is_rust_ident_continue(bytes[end]))
+}
+
+pub(crate) fn find_std_sync_primitives(src: &str) -> Vec<(usize, String)> {
+    let masked = mask_rust_non_code(src);
+    let prod = production_region(&masked);
+    let mut out = Vec::new();
+    let prefix = "std::sync::";
+    let mut search = 0usize;
+    while let Some(pos) = prod[search..].find(prefix) {
+        let at = search + pos;
+        let after = at + prefix.len();
+        search = after;
+        if at > 0 && is_rust_ident_continue(prod.as_bytes()[at - 1]) {
+            continue;
+        }
+        if prod[after..].starts_with('{') {
+            let mut depth = 0usize;
+            let mut top = String::new();
+            for ch in prod[after..].chars() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ if depth == 1 => top.push(ch),
+                    _ => {}
+                }
+            }
+            for item in top.split(',') {
+                let name = item.split_whitespace().next().unwrap_or("");
+                if SYNC_DISCIPLINE_FORBIDDEN.contains(&name) {
+                    out.push((line_of(prod, at), name.to_string()));
+                }
+            }
+        } else {
+            for name in SYNC_DISCIPLINE_FORBIDDEN {
+                if is_word_at(prod, after, name) {
+                    out.push((line_of(prod, at), (*name).to_string()));
+                }
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn check_sync_discipline_with(
+    repo_root: &Path,
+    src_dirs: &[&str],
+    exempt: &[(&str, &str)],
+) -> Vec<String> {
+    let mut violations = Vec::new();
+    let exempt_files: BTreeSet<&str> = exempt.iter().map(|(f, _)| *f).collect();
+    let mut seen_exempt = BTreeSet::new();
+    for dir in src_dirs {
+        let src_dir = repo_root.join(dir);
+        if !src_dir.is_dir() {
+            violations.push(format!(
+                "同步原语纪律：缺少受管源码目录 `{dir}`（fail closed）"
+            ));
+            continue;
+        }
+        let (files, errors) = collect_rs_files(&src_dir);
+        violations.extend(errors);
+        for path in files {
+            let rel = path
+                .strip_prefix(repo_root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let src = match std::fs::read_to_string(&path) {
+                Ok(src) => src,
+                Err(err) => {
+                    violations.push(format!("{rel}: 无法读取源码文件（fail closed）: {err}"));
+                    continue;
+                }
+            };
+            let found = find_std_sync_primitives(&src);
+            if exempt_files.contains(rel.as_str()) {
+                if !found.is_empty() {
+                    seen_exempt.insert(rel);
+                }
+                continue;
+            }
+            for (line_no, name) in found {
+                violations.push(format!(
+                    "{rel}:{line_no}: 内核与 T1 宿主代码禁止直接使用 `std::sync::{name}`，必须改用 `corin_core::sync`（毒化不传播 + 锁序检测，ADR 0016）"
+                ));
+            }
+        }
+    }
+    for stale in exempt_files.iter().filter(|f| !seen_exempt.contains(**f)) {
+        violations.push(format!(
+            "同步原语纪律豁免项已过期（文件缺失或不再直接使用 std::sync 锁）: {stale}"
+        ));
+    }
+    violations
+}
+
+fn check_sync_discipline(repo_root: &Path) -> Vec<String> {
+    check_sync_discipline_with(
+        repo_root,
+        SYNC_DISCIPLINE_SRC_DIRS,
+        SYNC_DISCIPLINE_EXEMPT_FILES,
+    )
+}
+
+pub(crate) fn find_edge_triggered_test_signals(rel: &str, src: &str) -> Vec<usize> {
+    let masked = mask_rust_non_code(src);
+    let whole_file_is_test = rel.split('/').any(|seg| seg == "tests");
+    let region_start = if whole_file_is_test {
+        0
+    } else {
+        production_region(&masked).len()
+    };
+    let region = if whole_file_is_test {
+        masked.as_str()
+    } else {
+        test_region(&masked)
+    };
+    let needle = "notify_waiters";
+    let mut out = Vec::new();
+    let mut search = 0usize;
+    while let Some(pos) = region[search..].find(needle) {
+        let at = search + pos;
+        search = at + needle.len();
+        if is_word_at(region, at, needle) {
+            out.push(line_of(&masked, region_start + at));
+        }
+    }
+    out
+}
+
+pub(crate) fn check_test_handshakes(repo_root: &Path) -> Vec<String> {
+    let (files, mut violations) = collect_code_files(repo_root);
+    for (path, kind) in files {
+        if !matches!(kind, CodeFileKind::Rust) {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(repo_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.starts_with("xtask/") {
+            continue;
+        }
+        let src = match std::fs::read_to_string(&path) {
+            Ok(src) => src,
+            Err(err) => {
+                violations.push(format!("{rel}: 无法读取源码文件（fail closed）: {err}"));
+                continue;
+            }
+        };
+        for line_no in find_edge_triggered_test_signals(&rel, &src) {
+            violations.push(format!(
+                "{rel}:{line_no}: 测试握手禁止使用边沿触发的 `notify_waiters`（等待者尚未登记时信号丢失）；单等待者用 `notify_one`，闸门/广播用电平触发的 Latch（ADR 0016）"
             ));
         }
     }
@@ -3290,7 +3549,8 @@ pub fn ok<'a>(s: &'a str) -> &'a str {
             find_rust_comments(rust_clean)
         );
 
-        let rust_dirty = "/// doc\n//! inner\nfn a() {}\n// line\n/* block /* nested */ */\n";
+        let rust_dirty =
+            "/// doc\n//! inner\nfn a() {}\n// line\n/* block /* nested */ */\n//// four slashes\n";
         let found = find_rust_comments(rust_dirty);
         assert_eq!(
             found,
@@ -3299,6 +3559,7 @@ pub fn ok<'a>(s: &'a str) -> &'a str {
                 (2, "文档注释"),
                 (4, "行注释"),
                 (5, "块注释"),
+                (6, "行注释"),
             ]
         );
 
@@ -3349,6 +3610,11 @@ pub fn ok<'a>(s: &'a str) -> &'a str {
         std::fs::write(mixed.path.join("run.cmd"), "rem bad\n").unwrap();
         std::fs::write(mixed.path.join("Cargo.toml"), "# bad\n").unwrap();
         std::fs::write(mixed.path.join("target/gen.rs"), "// ignored target\n").unwrap();
+        std::fs::write(
+            mixed.path.join("src/documented.rs"),
+            "//! crate contract\n/// item contract\npub fn g() {}\n",
+        )
+        .unwrap();
 
         let errs = check_no_code_comments(&mixed.path);
         assert_eq!(errs.len(), 5, "应精准检出 5 类源码/清单注释：{errs:?}");
@@ -3428,5 +3694,102 @@ pub fn demo() {
         .unwrap();
         let ok_errs = check_unsafe_boundaries_with_allowlist(&dir.path, &allowed);
         assert!(ok_errs.is_empty(), "合规布局不应产生违规：{ok_errs:?}");
+    }
+
+    #[test]
+    fn sync_discipline_guard_rejects_std_locks_and_pins_exemptions() {
+        let clean = r##"
+use crate::sync::{Mutex, RwLock};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Weak};
+pub fn demo() {
+    let s = "std::sync::Mutex";
+    let _ = s;
+}
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+}
+"##;
+        assert!(
+            find_std_sync_primitives(clean).is_empty(),
+            "字符串、测试区与嵌套 atomic 分组不应误报：{:?}",
+            find_std_sync_primitives(clean)
+        );
+        let dirty = "use std::sync::{Arc, Mutex as M, Condvar};\nstatic L: std::sync::RwLock<()> = todo!();\nfn f(e: std::sync::PoisonError<()>) {}\n";
+        let found: Vec<_> = find_std_sync_primitives(dirty)
+            .into_iter()
+            .map(|(l, n)| format!("{l}:{n}"))
+            .collect();
+        assert_eq!(
+            found,
+            vec!["1:Mutex", "1:Condvar", "2:RwLock", "3:PoisonError"]
+        );
+
+        let dir = TempDir::new("sync-discipline");
+        std::fs::create_dir_all(dir.path.join("crates/core/src")).unwrap();
+        std::fs::write(
+            dir.path.join("crates/core/src/lib.rs"),
+            "use std::sync::Mutex;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path.join("crates/core/src/sync.rs"),
+            "pub fn clean() {}\n",
+        )
+        .unwrap();
+        let errs = check_sync_discipline_with(
+            &dir.path,
+            &["crates/core/src", "crates/missing/src"],
+            &[("crates/core/src/sync.rs", "impl")],
+        );
+        assert!(
+            errs.iter().any(|e| e.contains("crates/core/src/lib.rs:1:")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("已过期") && e.contains("sync.rs")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("crates/missing/src") && e.contains("fail closed")),
+            "{errs:?}"
+        );
+
+        std::fs::write(
+            dir.path.join("crates/core/src/lib.rs"),
+            "use crate::sync::Mutex;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path.join("crates/core/src/sync.rs"),
+            "pub struct M(std::sync::Mutex<()>);\n",
+        )
+        .unwrap();
+        let ok = check_sync_discipline_with(
+            &dir.path,
+            &["crates/core/src"],
+            &[("crates/core/src/sync.rs", "impl")],
+        );
+        assert!(ok.is_empty(), "合规布局不应产生违规：{ok:?}");
+    }
+
+    #[test]
+    fn test_handshake_guard_rejects_edge_triggered_signals_only_in_test_code() {
+        let src = "fn prod(n: &Notify) { n.notify_waiters(); }\n#[cfg(test)]\nmod tests {\n    fn t(n: &Notify) {\n        let _ = \"notify_waiters\";\n        n.notify_waiters();\n    }\n}\n";
+        assert_eq!(
+            find_edge_triggered_test_signals("crates/a/src/lib.rs", src),
+            vec![6]
+        );
+        assert_eq!(
+            find_edge_triggered_test_signals("crates/a/tests/it.rs", src),
+            vec![1, 6]
+        );
+        assert!(find_edge_triggered_test_signals(
+            "crates/a/tests/it.rs",
+            "fn t(n: &Notify) { n.notify_one(); }\n"
+        )
+        .is_empty());
     }
 }

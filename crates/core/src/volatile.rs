@@ -1,7 +1,8 @@
 use crate::dyn_value::Config;
+use crate::sync::Mutex;
 use crate::{BoxFuture, Ctx, Plugin, PluginKey, Result};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct VolatileRef {
@@ -16,11 +17,11 @@ impl VolatileRef {
     }
 
     pub fn get(&self) -> Config {
-        self.snapshot.lock().unwrap().clone()
+        self.snapshot.lock().clone()
     }
 
     pub fn commit(&self, value: Config) {
-        *self.snapshot.lock().unwrap() = value;
+        *self.snapshot.lock() = value;
     }
 }
 

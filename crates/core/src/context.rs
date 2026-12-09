@@ -3,9 +3,10 @@ use crate::event::{Args, Filter, Mode, Ret};
 use crate::fiber::{Fiber, FiberState};
 use crate::scope::Scope;
 use crate::store::{Inject, Level, RealmId, ResolveError, Store};
+use crate::sync::Mutex;
 use crate::Plugin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 pub type Ctx = Arc<Context>;
 
@@ -543,11 +544,11 @@ impl Context {
     }
 
     pub(crate) fn attach_fiber(&self, fiber: &Arc<Fiber>) {
-        *self.fiber.lock().unwrap() = Some(Arc::downgrade(fiber));
+        *self.fiber.lock() = Some(Arc::downgrade(fiber));
     }
 
     pub(crate) fn attach_root_fiber(&self, fiber: &Arc<Fiber>) {
-        *self.root_keepalive.lock().unwrap() = Some(RootKeepalive {
+        *self.root_keepalive.lock() = Some(RootKeepalive {
             _fiber: fiber.clone(),
             store: self.store.clone(),
         });
@@ -558,7 +559,7 @@ impl Context {
         while let Some(parent) = cursor.parent.clone() {
             cursor = parent;
         }
-        let fiber = self.fiber.lock().unwrap().clone();
+        let fiber = self.fiber.lock().clone();
         let detached = Self::assemble(
             self.store.clone(),
             None,
@@ -586,13 +587,13 @@ impl Context {
         }
         let root_has_keepalive = chain
             .last()
-            .is_some_and(|root| root.root_keepalive.lock().unwrap().is_some());
+            .is_some_and(|root| root.root_keepalive.lock().is_some());
         if !root_has_keepalive {
             return self.clone();
         }
         let mut rebuilt_parent: Option<Ctx> = None;
         for node in chain.into_iter().rev() {
-            let fiber = node.fiber.lock().unwrap().clone();
+            let fiber = node.fiber.lock().clone();
             rebuilt_parent = Some(Self::assemble(
                 node.store.clone(),
                 rebuilt_parent,
@@ -614,11 +615,11 @@ impl Context {
     }
 
     pub fn fiber_opt(&self) -> Option<Arc<Fiber>> {
-        self.fiber.lock().unwrap().as_ref().and_then(Weak::upgrade)
+        self.fiber.lock().as_ref().and_then(Weak::upgrade)
     }
 
     pub(crate) fn has_attached_fiber(&self) -> bool {
-        self.fiber.lock().unwrap().is_some()
+        self.fiber.lock().is_some()
     }
 
     pub fn downgrade(self: &Ctx) -> std::sync::Weak<Context> {
@@ -626,7 +627,7 @@ impl Context {
     }
 
     pub(crate) fn fiber_weak(&self) -> Option<Weak<Fiber>> {
-        self.fiber.lock().unwrap().clone()
+        self.fiber.lock().clone()
     }
 
     pub fn filter(self: &Ctx, predicate: crate::hook_scope::ScopePredicate) -> Ctx {
@@ -648,7 +649,7 @@ impl Context {
         let slot: Arc<Mutex<Option<Weak<crate::ScopeAnchor>>>> = Arc::new(Mutex::new(None));
         let slot_in = slot.clone();
         let scoped = self.filter(Arc::new(move |hook_ctx: &Ctx| {
-            let Some(anchor) = slot_in.lock().unwrap().as_ref().and_then(Weak::upgrade) else {
+            let Some(anchor) = slot_in.lock().as_ref().and_then(Weak::upgrade) else {
                 return false;
             };
             hook_ctx
@@ -656,7 +657,7 @@ impl Context {
                 .map(|hook_anchor| anchor.is_ancestor_or_self_of(&hook_anchor))
                 .unwrap_or(false)
         }));
-        *slot.lock().unwrap() = scoped.scope().map(|anchor| Arc::downgrade(&anchor));
+        *slot.lock() = scoped.scope().map(|anchor| Arc::downgrade(&anchor));
         scoped
     }
 
@@ -1203,21 +1204,16 @@ impl Context {
             None
         };
         let (sink, mut stream) = crate::StreamSink::new(iface.stream_window());
-        let shared_settlement = settlement.map(|g| Arc::new(std::sync::Mutex::new(Some(g))));
+        let shared_settlement = settlement.map(|g| Arc::new(crate::sync::Mutex::new(Some(g))));
         if let Some(slot) = &shared_settlement {
             struct TraceStreamObserver {
                 state: crate::stream::WeakStreamWatcher,
-                settlement: Arc<std::sync::Mutex<Option<CallSettlementGuard>>>,
+                settlement: Arc<crate::sync::Mutex<Option<CallSettlementGuard>>>,
             }
             impl crate::StreamObserver for TraceStreamObserver {
                 fn credit_available(&self, _on_credit: u64, _window: usize) {}
                 fn finished(&self, outcome: &crate::StreamOutcome, _waiting: Vec<u64>) {
-                    if let Some(mut g) = self
-                        .settlement
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .take()
-                    {
+                    if let Some(mut g) = self.settlement.lock().take() {
                         let trace_outcome = match outcome {
                             crate::StreamOutcome::Closed => crate::trace::Outcome::Ok,
                             crate::StreamOutcome::Failed(_) | crate::StreamOutcome::Abandoned => {
@@ -1280,9 +1276,7 @@ impl Context {
                     Ok(fut) => fut,
                     Err(payload) => {
                         if let Some(slot) = &shared_settlement {
-                            if let Some(mut g) =
-                                slot.lock().unwrap_or_else(|e| e.into_inner()).take()
-                            {
+                            if let Some(mut g) = slot.lock().take() {
                                 g.settle(crate::trace::Outcome::Err("host_panic".into()));
                             }
                         }
@@ -1318,7 +1312,7 @@ impl Context {
             Ok(poll) => poll,
             Err(payload) => {
                 if let Some(slot) = &shared_settlement {
-                    if let Some(mut g) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    if let Some(mut g) = slot.lock().take() {
                         g.settle(crate::trace::Outcome::Err("host_panic".into()));
                     }
                 }
@@ -1334,7 +1328,7 @@ impl Context {
             std::task::Poll::Ready(Ok(())) => {
                 if let Some(slot) = &shared_settlement {
                     if sink.is_finished() {
-                        if let Some(mut g) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        if let Some(mut g) = slot.lock().take() {
                             let outcome = match sink.failed_code() {
                                 Some(code) => crate::trace::Outcome::Err(code),
                                 None => crate::trace::Outcome::Ok,
@@ -1342,8 +1336,7 @@ impl Context {
                             g.progress.mark_provider_entered();
                             g.settle(outcome);
                         }
-                    } else if let Some(g) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
-                    {
+                    } else if let Some(g) = slot.lock().as_mut() {
                         g.progress.mark_provider_entered();
                     }
                 }
@@ -1382,7 +1375,7 @@ impl Context {
             std::task::Poll::Ready(Err(err)) => {
                 if sink.is_finished() && sink.has_pending_delivery() {
                     if let Some(slot) = &shared_settlement {
-                        if let Some(mut g) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        if let Some(mut g) = slot.lock().take() {
                             let outcome = match sink.failed_code() {
                                 Some(code) => crate::trace::Outcome::Err(code),
                                 None => crate::trace::Outcome::Ok,
@@ -1395,7 +1388,7 @@ impl Context {
                     Ok(stream)
                 } else {
                     if let Some(slot) = &shared_settlement {
-                        if let Some(mut g) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        if let Some(mut g) = slot.lock().take() {
                             let code = crate::classify_error_code(err.as_ref(), "iface_error");
                             g.settle_with_error(
                                 crate::trace::Outcome::Err(code.into_owned().into_boxed_str()),
@@ -1414,7 +1407,7 @@ impl Context {
                          无法把后台任务纳入生命周期",
                     );
                     if let Some(slot) = &shared_settlement {
-                        if let Some(mut g) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        if let Some(mut g) = slot.lock().take() {
                             g.settle(crate::trace::Outcome::Err(err.code().into()));
                         }
                     }
@@ -1430,13 +1423,13 @@ impl Context {
                     struct StreamTaskPanicGuard {
                         sink: crate::StreamSink,
                         settled: bool,
-                        settlement: Option<Arc<std::sync::Mutex<Option<CallSettlementGuard>>>>,
+                        settlement: Option<Arc<crate::sync::Mutex<Option<CallSettlementGuard>>>>,
                     }
                     impl StreamTaskPanicGuard {
                         fn settle_guard(&mut self, outcome: crate::trace::Outcome) {
                             if let Some(slot) = self.settlement.take() {
                                 if let Some(mut g) =
-                                    slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+                                    slot.lock().take()
                                 {
                                     g.settle(outcome);
                                 }
@@ -1540,7 +1533,7 @@ impl Context {
                         format!("流式调用无法绑定到生命周期: {err}"),
                     );
                     if let Some(slot) = shared_settlement {
-                        if let Some(mut g) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        if let Some(mut g) = slot.lock().take() {
                             g.settle(crate::trace::Outcome::Err(stream_err.code().into()));
                         }
                     }
@@ -1857,7 +1850,7 @@ impl Context {
                         None
                     };
                 }
-                let taken = slot.lock().unwrap().take();
+                let taken = slot.lock().take();
                 if let Some(disposable) = taken {
                     disposable.run().await;
                 }
@@ -1865,7 +1858,7 @@ impl Context {
             })
         });
         {
-            let mut guard = slot.lock().unwrap();
+            let mut guard = slot.lock();
             if fired.load(Ordering::SeqCst) {
                 drop(guard);
                 if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -1889,7 +1882,7 @@ impl Context {
         Disposable::new(move || {
             Box::pin(async move {
                 fired_out.store(true, Ordering::SeqCst);
-                let taken = slot_out.lock().unwrap().take();
+                let taken = slot_out.lock().take();
                 if let Some(disposable) = taken {
                     disposable.run().await;
                 }

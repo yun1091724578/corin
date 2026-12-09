@@ -1,5 +1,6 @@
+use corin_core::sync::{Condvar, Mutex};
 use std::cell::RefCell;
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 use corin_core::{
     plugin_fn, with_provision, Config, Context, Ctx, Disposable, Dyn, Error, ExternValue, Inject,
@@ -30,7 +31,7 @@ impl Drop for GenGateGuard<'_> {
             }
         });
         if !self.reentrant {
-            let mut st = self.gate.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.gate.state.lock();
             st.1 = st.1.saturating_sub(1);
             if st.1 == 0 {
                 self.gate.cv.notify_all();
@@ -50,7 +51,7 @@ impl GenGate {
     fn try_enter(&self) -> Option<GenGateGuard<'_>> {
         let addr = self as *const GenGate as usize;
         let reentrant = ACTIVE_REGISTRY_GATES.with(|stack| stack.borrow().contains(&addr));
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.state.lock();
         if !st.0 {
             return None;
         }
@@ -68,13 +69,13 @@ impl GenGate {
     fn retire(&self) {
         let addr = self as *const GenGate as usize;
         let same_thread = ACTIVE_REGISTRY_GATES.with(|stack| stack.borrow().contains(&addr));
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.state.lock();
         st.0 = false;
         if same_thread {
             return;
         }
         while st.1 > 0 {
-            st = self.cv.wait(st).unwrap_or_else(|e| e.into_inner());
+            st = self.cv.wait(st);
         }
     }
 }
@@ -115,7 +116,7 @@ impl RegistryHandle {
         })?;
         let ctx = self.live_ctx()?;
         {
-            let mut names = self.names.lock().unwrap();
+            let mut names = self.names.lock();
             if let Some((_, state)) = names.iter().find(|(existing, _)| existing == name) {
                 return match state {
                     SlotState::Removing => Err(format!(
@@ -132,15 +133,12 @@ impl RegistryHandle {
         let provided = match ctx.provide(name, value) {
             Ok(provided) => provided,
             Err(err) => {
-                self.names
-                    .lock()
-                    .unwrap()
-                    .retain(|(existing, _)| existing != name);
+                self.names.lock().retain(|(existing, _)| existing != name);
                 return Err(err);
             }
         };
         {
-            let mut names = self.names.lock().unwrap();
+            let mut names = self.names.lock();
             if let Some((_, state)) = names.iter_mut().find(|(existing, _)| existing == name) {
                 *state = SlotState::Active;
             }
@@ -151,7 +149,7 @@ impl RegistryHandle {
         Ok(Disposable::new(move || {
             Box::pin(async move {
                 if let Some(table) = table.upgrade() {
-                    let mut names = table.names.lock().unwrap();
+                    let mut names = table.names.lock();
                     if let Some((_, state)) = names
                         .iter_mut()
                         .find(|(existing, _)| existing == &name_owned)
@@ -169,7 +167,6 @@ impl RegistryHandle {
                             table
                                 .names
                                 .lock()
-                                .unwrap()
                                 .retain(|(existing, _)| existing != &self.name);
                         }
                     }
@@ -191,7 +188,6 @@ impl RegistryHandle {
         if !self
             .names
             .lock()
-            .unwrap()
             .iter()
             .any(|(existing, state)| existing == name && *state == SlotState::Active)
         {
@@ -209,7 +205,6 @@ impl RegistryHandle {
         if !self
             .names
             .lock()
-            .unwrap()
             .iter()
             .any(|(existing, state)| existing == name && *state == SlotState::Active)
         {
@@ -230,7 +225,6 @@ impl RegistryHandle {
         }
         self.names
             .lock()
-            .unwrap()
             .iter()
             .filter(|(_, state)| *state == SlotState::Active)
             .map(|(name, _)| name.clone())

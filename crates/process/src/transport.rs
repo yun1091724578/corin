@@ -2,12 +2,13 @@ use crate::wire::{
     read_bounded_line, BoundedLine, HostToWorker, WireErrorCodes, WireErrorPayload, WorkerHello,
     WorkerToHost,
 };
+use corin_core::sync::{Condvar, Mutex};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufReader, Read, Write};
 use std::process::{ChildStderr, ChildStdin, ChildStdout};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
 const STDERR_RING_MAX_BYTES: usize = 8 * 1024;
@@ -70,7 +71,7 @@ impl PendingTable {
         &self,
         id: u64,
     ) -> std::result::Result<oneshot::Receiver<PendingReply>, WireErrorPayload> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock();
         if let Some(err) = guard.closed_error.clone() {
             return Err(err);
         }
@@ -80,7 +81,7 @@ impl PendingTable {
     }
 
     pub(crate) fn remove_request(&self, id: u64) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock();
         guard.requests.remove(&id);
     }
 
@@ -89,7 +90,7 @@ impl PendingTable {
         id: u64,
         initial_credits: u32,
     ) -> std::result::Result<mpsc::UnboundedReceiver<StreamEvent>, WireErrorPayload> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock();
         if let Some(err) = guard.closed_error.clone() {
             return Err(err);
         }
@@ -105,12 +106,12 @@ impl PendingTable {
     }
 
     pub(crate) fn remove_stream(&self, id: u64) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock();
         guard.streams.remove(&id);
     }
 
     pub(crate) fn grant_stream_credit(&self, id: u64, delta: u32) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock();
         if let Some(slot) = guard.streams.get_mut(&id) {
             slot.remaining_credits = slot.remaining_credits.saturating_add(delta);
         }
@@ -123,7 +124,7 @@ impl PendingTable {
         error_codes: &WireErrorCodes,
     ) -> std::result::Result<(), WireErrorPayload> {
         let tx = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.inner.lock();
             let Some(slot) = guard.streams.get_mut(&id) else {
                 return Ok(());
             };
@@ -142,7 +143,7 @@ impl PendingTable {
 
     pub(crate) fn finish_stream(&self, id: u64, err: Option<WireErrorPayload>) {
         let slot = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.inner.lock();
             guard.streams.remove(&id)
         };
         if let Some(slot) = slot {
@@ -154,7 +155,7 @@ impl PendingTable {
         &self,
         seq: u64,
     ) -> std::result::Result<oneshot::Receiver<()>, WireErrorPayload> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock();
         if let Some(err) = guard.closed_error.clone() {
             return Err(err);
         }
@@ -164,13 +165,13 @@ impl PendingTable {
     }
 
     pub(crate) fn remove_ping(&self, seq: u64) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock();
         guard.pongs.remove(&seq);
     }
 
     pub(crate) fn complete_hello(&self, hello: WorkerHello) -> bool {
         let tx = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.inner.lock();
             guard.hello.take()
         };
         if let Some(tx) = tx {
@@ -183,7 +184,7 @@ impl PendingTable {
 
     pub(crate) fn complete_request(&self, id: u64, reply: PendingReply) {
         let tx = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.inner.lock();
             guard.requests.remove(&id)
         };
         if let Some(tx) = tx {
@@ -193,7 +194,7 @@ impl PendingTable {
 
     pub(crate) fn complete_pong(&self, seq: u64) {
         let tx = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.inner.lock();
             guard.pongs.remove(&seq)
         };
         if let Some(tx) = tx {
@@ -203,7 +204,7 @@ impl PendingTable {
 
     pub(crate) fn fail_all(&self, err: WireErrorPayload) {
         let (hello, requests, streams, pongs) = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.inner.lock();
             if guard.closed_error.is_some() {
                 return;
             }
@@ -228,11 +229,7 @@ impl PendingTable {
     }
 
     pub(crate) fn is_closed(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .closed_error
-            .is_some()
+        self.inner.lock().closed_error.is_some()
     }
 }
 
@@ -244,7 +241,7 @@ pub(crate) struct StderrTail {
 
 impl StderrTail {
     fn push(&self, chunk: &[u8]) {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.state.lock();
         for &b in chunk {
             if guard.0.len() >= STDERR_RING_MAX_BYTES {
                 guard.0.pop_front();
@@ -254,23 +251,20 @@ impl StderrTail {
     }
 
     fn mark_done(&self) {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.state.lock();
         guard.1 = true;
         self.done_cv.notify_all();
     }
 
     pub(crate) fn snapshot_lossy_after_drain(&self, timeout: std::time::Duration) -> String {
         let deadline = std::time::Instant::now() + timeout;
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.state.lock();
         while !guard.1 {
             let now = std::time::Instant::now();
             if now >= deadline {
                 break;
             }
-            let (next, res) = self
-                .done_cv
-                .wait_timeout(guard, deadline - now)
-                .unwrap_or_else(|e| e.into_inner());
+            let (next, res) = self.done_cv.wait_timeout(guard, deadline - now);
             guard = next;
             if res.timed_out() {
                 break;
@@ -342,7 +336,7 @@ impl FrameWriter {
         if credits == 0 {
             return Ok(());
         }
-        let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.queue.lock();
         if guard.closed {
             return Err(SendFrameError::Broken(WireErrorPayload::disconnected(
                 &self.error_codes,
@@ -402,7 +396,7 @@ impl FrameWriter {
             _ => None,
         };
 
-        let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.queue.lock();
         if guard.closed {
             let err = if is_control {
                 WireErrorPayload::disconnected(&self.error_codes, "worker stdin pipe is closed")
@@ -464,7 +458,7 @@ impl FrameWriter {
     }
 
     pub(crate) fn cancel_request(&self, target_id: u64, reason: String) -> CancelDisposition {
-        let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.queue.lock();
         if Self::excise_unsent_request_and_clear_credits(&mut guard, target_id) {
             return CancelDisposition::ExcisedBeforeSend;
         }
@@ -485,7 +479,7 @@ impl FrameWriter {
     }
 
     pub(crate) fn close_after_control(&self) {
-        let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.queue.lock();
         guard.closed = true;
         guard.stream_credits.clear();
         guard.stream_credit_order.clear();
@@ -499,7 +493,7 @@ impl FrameWriter {
     }
 
     fn next_batch(&self) -> Option<Vec<u8>> {
-        let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.queue.lock();
         loop {
             if let Some(ctrl) = guard.control.pop_front() {
                 guard.queued_bytes = guard.queued_bytes.saturating_sub(ctrl.len());
@@ -526,12 +520,12 @@ impl FrameWriter {
                 guard.queued_bytes = guard.queued_bytes.saturating_sub(data.len());
                 return Some(data);
             }
-            guard = self.ready.wait(guard).unwrap_or_else(|e| e.into_inner());
+            guard = self.ready.wait(guard);
         }
     }
 
     fn mark_broken(&self) {
-        let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.queue.lock();
         guard.closed = true;
         guard.queued_bytes = 0;
         guard.control.clear();

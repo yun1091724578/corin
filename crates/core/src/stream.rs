@@ -1,6 +1,7 @@
+use crate::sync::Mutex;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
@@ -133,7 +134,7 @@ impl StreamState {
         fault_code: Option<Box<str>>,
     ) -> bool {
         let (waiting, guard) = {
-            let mut life = self.life.lock().unwrap();
+            let mut life = self.life.lock();
             if life.outcome.is_some() {
                 return false;
             }
@@ -164,7 +165,7 @@ impl StreamState {
         fault_code: Option<Box<str>>,
     ) -> bool {
         let (waiting, guard) = {
-            let mut life = self.life.lock().unwrap();
+            let mut life = self.life.lock();
             if life.outcome.is_some() {
                 return false;
             }
@@ -185,11 +186,11 @@ impl StreamState {
     }
 
     fn is_finished(&self) -> bool {
-        self.life.lock().unwrap().outcome.is_some()
+        self.life.lock().outcome.is_some()
     }
 
     fn failed_code(&self) -> Option<Box<str>> {
-        let life = self.life.lock().unwrap();
+        let life = self.life.lock();
         match life.outcome {
             Some(StreamOutcome::Failed(_)) | Some(StreamOutcome::Abandoned) => life
                 .fault_code
@@ -200,16 +201,11 @@ impl StreamState {
     }
 
     fn take_fault(&self) -> Option<crate::Error> {
-        self.life
-            .lock()
-            .unwrap()
-            .fault
-            .as_mut()
-            .map(StreamFault::take)
+        self.life.lock().fault.as_mut().map(StreamFault::take)
     }
 
     fn take_end_fault(&self) -> Option<crate::Error> {
-        let mut life = self.life.lock().unwrap();
+        let mut life = self.life.lock();
         if let Some(fault) = life.fault.as_mut() {
             return Some(fault.take());
         }
@@ -331,7 +327,7 @@ impl StreamSink {
 
     pub(crate) fn attach_in_flight_guard(&self, guard: crate::context::InFlightCallGuard) {
         let leftover = {
-            let mut life = self.state.life.lock().unwrap();
+            let mut life = self.state.life.lock();
             if life.outcome.is_none() {
                 life.in_flight_guard = Some(guard);
                 None
@@ -345,7 +341,7 @@ impl StreamSink {
     pub fn observe(&self, observer: Arc<dyn StreamObserver>) {
         if self.state.observer.set(observer).is_ok() {
             let (outcome, waiting) = {
-                let mut life = self.state.life.lock().unwrap();
+                let mut life = self.state.life.lock();
                 (
                     life.outcome.clone(),
                     life.waiting.drain(..).collect::<Vec<_>>(),
@@ -364,12 +360,12 @@ impl StreamSink {
     }
 
     pub fn buffered(&self) -> usize {
-        let trailing = usize::from(self.state.life.lock().unwrap().trailing.is_some());
+        let trailing = usize::from(self.state.life.lock().trailing.is_some());
         (self.tx.max_capacity() - self.tx.capacity()) + trailing
     }
 
     pub fn waiting(&self) -> usize {
-        self.state.life.lock().unwrap().waiting.len()
+        self.state.life.lock().waiting.len()
     }
 
     pub fn is_finished(&self) -> bool {
@@ -377,7 +373,7 @@ impl StreamSink {
     }
 
     pub(crate) fn has_pending_delivery(&self) -> bool {
-        let life = self.state.life.lock().unwrap();
+        let life = self.state.life.lock();
         self.tx.max_capacity() > self.tx.capacity()
             || life.trailing.is_some()
             || life.trailing_fault.is_some()
@@ -404,7 +400,7 @@ impl StreamSink {
     }
 
     fn push_with(&self, chunk: Value, on_credit: Option<u64>) -> PushOutcome {
-        let mut life = self.state.life.lock().unwrap();
+        let mut life = self.state.life.lock();
         if life.outcome.is_some() || self.state.gone.load(Ordering::SeqCst) {
             return PushOutcome::Gone;
         }
@@ -426,7 +422,7 @@ impl StreamSink {
 
     pub async fn send(&self, chunk: Value) -> PushOutcome {
         let chunk = {
-            let life = self.state.life.lock().unwrap();
+            let life = self.state.life.lock();
             if life.outcome.is_some() || self.state.gone.load(Ordering::SeqCst) {
                 return PushOutcome::Gone;
             }
@@ -446,7 +442,7 @@ impl StreamSink {
         tokio::select! {
             reserved = self.tx.reserve() => match reserved {
                 Ok(permit) => {
-                    let life = self.state.life.lock().unwrap();
+                    let life = self.state.life.lock();
                     if life.outcome.is_some() || self.state.gone.load(Ordering::SeqCst) {
                         drop(permit);
                         return PushOutcome::Gone;
@@ -473,7 +469,7 @@ impl StreamSink {
 
     pub fn close_with(&self, chunk: Value) -> PushOutcome {
         let (waiting, guard) = {
-            let mut life = self.state.life.lock().unwrap();
+            let mut life = self.state.life.lock();
             if life.outcome.is_some() || self.state.gone.load(Ordering::SeqCst) {
                 return PushOutcome::Gone;
             }
@@ -583,7 +579,7 @@ impl AsyncStream {
                 Wait,
             }
             let step = {
-                let mut life = self.state.life.lock().unwrap();
+                let mut life = self.state.life.lock();
                 if let Some(fault) = life.fault.as_mut() {
                     Step::Fault(fault.take())
                 } else {
@@ -631,7 +627,7 @@ impl AsyncStream {
                         if let Some(fault) = self.state.take_fault() {
                             return Err(fault);
                         }
-                        if let Some(last) = self.state.life.lock().unwrap().trailing.take() {
+                        if let Some(last) = self.state.life.lock().trailing.take() {
                             return Ok(Some(last));
                         }
                         return self.end();
@@ -651,7 +647,7 @@ impl AsyncStream {
     }
 
     fn credit(&self) {
-        let id = { self.state.life.lock().unwrap().waiting.pop_front() };
+        let id = { self.state.life.lock().waiting.pop_front() };
         let Some(id) = id else { return };
         let window = self.state.window - self.rx.len();
         if let Some(observer) = self.state.observer.get() {

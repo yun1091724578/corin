@@ -2,11 +2,12 @@ use crate::context::{CallerIdentity, MethodUnauthorized};
 use crate::dyn_value::{BoxFuture, Config, Disposable, Dyn, Result};
 use crate::event::{self, Args, Filter, Handler, Hook, Mode, Ret};
 use crate::fiber::Fiber;
+use crate::sync::Mutex;
 use crate::trace::{TraceRecord, TraceSink};
 use crate::{Context, Ctx};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 pub type RealmId = u32;
 
@@ -21,6 +22,34 @@ pub type SetHook = Arc<dyn Fn(&Ctx, &str, &Dyn) -> Option<Result<()>> + Send + S
 
 pub type CallAuthHook =
     Arc<dyn Fn(&CallerIdentity, &str, &str) -> std::result::Result<(), String> + Send + Sync>;
+
+#[derive(Default)]
+struct CallAuthRegistry {
+    primary: Option<CallAuthHook>,
+    extra: Vec<(u64, CallAuthHook)>,
+}
+
+impl CallAuthRegistry {
+    fn is_enabled(&self) -> bool {
+        self.primary.is_some() || !self.extra.is_empty()
+    }
+
+    fn snapshot(&self) -> Vec<CallAuthHook> {
+        self.primary
+            .iter()
+            .cloned()
+            .chain(self.extra.iter().map(|(_, h)| h.clone()))
+            .collect()
+    }
+
+    fn remove(&mut self, sn: u64) -> Vec<(u64, CallAuthHook)> {
+        let (removed, kept) = std::mem::take(&mut self.extra)
+            .into_iter()
+            .partition(|(entry, _)| *entry == sn);
+        self.extra = kept;
+        removed
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceInfo {
@@ -55,7 +84,7 @@ impl Impl {
     }
 
     pub fn get(&self) -> Dyn {
-        self.value.lock().unwrap().clone()
+        self.value.lock().clone()
     }
 
     pub fn provider_uid(&self) -> u64 {
@@ -380,8 +409,7 @@ pub struct Store {
     log_sink: Mutex<LogSink>,
     trace_sink: OnceLock<Arc<dyn TraceSink>>,
     has_call_auth: AtomicBool,
-    call_auth_hook: Mutex<Option<CallAuthHook>>,
-    call_auth_hooks: Mutex<Vec<(u64, CallAuthHook)>>,
+    call_auth: Mutex<CallAuthRegistry>,
     has_call_interceptors: AtomicBool,
     call_interceptors: Mutex<Vec<(u64, Arc<dyn crate::CallInterceptor>)>>,
     next_native_call_id: AtomicU64,
@@ -429,8 +457,7 @@ impl Store {
             })),
             trace_sink: OnceLock::new(),
             has_call_auth: AtomicBool::new(false),
-            call_auth_hook: Mutex::new(None),
-            call_auth_hooks: Mutex::new(Vec::new()),
+            call_auth: Mutex::new(CallAuthRegistry::default()),
             has_call_interceptors: AtomicBool::new(false),
             call_interceptors: Mutex::new(Vec::new()),
             next_native_call_id: AtomicU64::new(1),
@@ -446,7 +473,7 @@ impl Store {
     }
 
     pub fn set_log_sink(&self, sink: LogSink) {
-        let old = std::mem::replace(&mut *self.log_sink.lock().unwrap(), sink);
+        let old = std::mem::replace(&mut *self.log_sink.lock(), sink);
         drop(old);
     }
 
@@ -455,79 +482,54 @@ impl Store {
         policy: crate::fiber::LifecyclePolicy,
     ) -> std::result::Result<(), String> {
         policy.validate()?;
-        *self.lifecycle_policy.lock().unwrap() = policy;
+        *self.lifecycle_policy.lock() = policy;
         Ok(())
     }
 
     pub fn lifecycle_policy(&self) -> crate::fiber::LifecyclePolicy {
-        *self.lifecycle_policy.lock().unwrap()
+        *self.lifecycle_policy.lock()
     }
 
     pub fn set_extension<T: Send + Sync + 'static>(&self, value: T) {
         let old = self
             .extensions
             .lock()
-            .unwrap()
             .insert(std::any::TypeId::of::<T>(), Arc::new(value));
         drop(old);
     }
 
     pub fn remove_extension<T: Send + Sync + 'static>(&self) {
-        let old = self
-            .extensions
-            .lock()
-            .unwrap()
-            .remove(&std::any::TypeId::of::<T>());
+        let old = self.extensions.lock().remove(&std::any::TypeId::of::<T>());
         drop(old);
     }
 
     pub fn extension<T: Clone + Send + Sync + 'static>(&self) -> Option<T> {
         self.extensions
             .lock()
-            .unwrap()
             .get(&std::any::TypeId::of::<T>())
             .and_then(|v| v.downcast_ref::<T>())
             .cloned()
     }
 
+    fn update_call_auth<R>(&self, f: impl FnOnce(&mut CallAuthRegistry) -> R) -> R {
+        let mut registry = self.call_auth.lock();
+        let out = f(&mut registry);
+        self.has_call_auth
+            .store(registry.is_enabled(), Ordering::Release);
+        out
+    }
+
     pub(crate) fn set_call_auth_hook(&self, hook: Option<CallAuthHook>) {
-        let old = {
-            let mut slot = self.call_auth_hook.lock().unwrap();
-            let old = std::mem::replace(&mut *slot, hook);
-            let has_extra = !self.call_auth_hooks.lock().unwrap().is_empty();
-            let enabled = slot.is_some() || has_extra;
-            self.has_call_auth.store(enabled, Ordering::Release);
-            old
-        };
+        let old = self.update_call_auth(|r| std::mem::replace(&mut r.primary, hook));
         drop(old);
     }
 
     pub(crate) fn add_call_auth_hook(self: &Arc<Self>, hook: CallAuthHook) -> Disposable {
         let sn = self.observer_sn.fetch_add(1, Ordering::SeqCst);
-        {
-            let mut hooks = self.call_auth_hooks.lock().unwrap();
-            hooks.push((sn, hook));
-            self.has_call_auth.store(true, Ordering::Release);
-        }
+        self.update_call_auth(|r| r.extra.push((sn, hook)));
         let store = Arc::clone(self);
         Disposable::sync(move || {
-            let removed = {
-                let mut hooks = store.call_auth_hooks.lock().unwrap();
-                let mut out = Vec::new();
-                let mut i = 0;
-                while i < hooks.len() {
-                    if hooks[i].0 == sn {
-                        out.push(hooks.remove(i));
-                    } else {
-                        i += 1;
-                    }
-                }
-                let has_primary = store.call_auth_hook.lock().unwrap().is_some();
-                store
-                    .has_call_auth
-                    .store(has_primary || !hooks.is_empty(), Ordering::Release);
-                out
-            };
+            let removed = store.update_call_auth(|r| r.remove(sn));
             drop(removed);
         })
     }
@@ -542,7 +544,7 @@ impl Store {
     ) -> crate::Disposable {
         let id = self.hook_sn.fetch_add(1, Ordering::Relaxed);
         {
-            let mut guard = self.call_interceptors.lock().unwrap();
+            let mut guard = self.call_interceptors.lock();
             guard.push((id, interceptor));
             self.has_call_interceptors.store(true, Ordering::Release);
         }
@@ -550,7 +552,7 @@ impl Store {
         crate::Disposable::new(move || {
             Box::pin(async move {
                 if let Some(store) = store.upgrade() {
-                    let mut guard = store.call_interceptors.lock().unwrap();
+                    let mut guard = store.call_interceptors.lock();
                     guard.retain(|(entry_id, _)| *entry_id != id);
                     store
                         .has_call_interceptors
@@ -567,7 +569,6 @@ impl Store {
     pub(crate) fn call_interceptors_snapshot(&self) -> Vec<Arc<dyn crate::CallInterceptor>> {
         self.call_interceptors
             .lock()
-            .unwrap()
             .iter()
             .map(|(_, interceptor)| Arc::clone(interceptor))
             .collect()
@@ -589,15 +590,8 @@ impl Store {
         if !self.has_call_auth.load(Ordering::Acquire) {
             return Ok(());
         }
-        let primary = self.call_auth_hook.lock().unwrap().clone();
-        let extras: Vec<CallAuthHook> = self
-            .call_auth_hooks
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(_, h)| h.clone())
-            .collect();
-        for hook in primary.into_iter().chain(extras) {
+        let hooks = self.call_auth.lock().snapshot();
+        for hook in hooks {
             let decision = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 hook(caller, service, method)
             }));
@@ -632,7 +626,7 @@ impl Store {
     }
 
     pub(crate) fn attach_cleanup_collector(&self, root_id: u64, errors: Weak<CleanupErrorLog>) {
-        let mut collectors = self.cleanup_collectors.lock().unwrap();
+        let mut collectors = self.cleanup_collectors.lock();
         collectors.retain(|entry| entry.errors.strong_count() > 0);
         collectors.push(CleanupCollector { root_id, errors });
     }
@@ -644,7 +638,7 @@ impl Store {
         error: &crate::fiber::CleanupError,
     ) {
         let targets: Vec<Arc<CleanupErrorLog>> = {
-            let mut collectors = self.cleanup_collectors.lock().unwrap();
+            let mut collectors = self.cleanup_collectors.lock();
             collectors.retain(|entry| entry.errors.strong_count() > 0);
             collectors
                 .iter()
@@ -653,7 +647,7 @@ impl Store {
                 .collect()
         };
         for target in targets {
-            target.lock().unwrap().push((seq, error.clone()));
+            target.lock().push((seq, error.clone()));
         }
     }
 
@@ -667,7 +661,6 @@ impl Store {
         let id = self.background_cleanup_sn.fetch_add(1, Ordering::SeqCst);
         self.background_cleanups
             .lock()
-            .unwrap()
             .push(BackgroundCleanupEntry {
                 id,
                 ancestors,
@@ -684,7 +677,7 @@ impl Store {
         seq: u64,
         error: crate::fiber::CleanupError,
     ) {
-        let mut list = self.background_cleanups.lock().unwrap();
+        let mut list = self.background_cleanups.lock();
         if let Some(entry) = list.iter_mut().find(|entry| entry.id == id) {
             entry.error = Some((seq, error));
         }
@@ -692,20 +685,19 @@ impl Store {
 
     pub(crate) fn finish_background_cleanup(&self, id: u64) {
         {
-            let mut list = self.background_cleanups.lock().unwrap();
+            let mut list = self.background_cleanups.lock();
             list.retain(|entry| entry.id != id);
         }
         self.background_cleanup_notify.notify_waiters();
     }
 
     pub fn pending_background_cleanups(&self) -> usize {
-        self.background_cleanups.lock().unwrap().len()
+        self.background_cleanups.lock().len()
     }
 
     pub(crate) fn pending_background_cleanups_under(&self, root_id: u64) -> usize {
         self.background_cleanups
             .lock()
-            .unwrap()
             .iter()
             .filter(|entry| entry.ancestors.contains(&root_id))
             .count()
@@ -715,7 +707,7 @@ impl Store {
         &self,
         root_id: u64,
     ) -> (usize, Vec<(u64, crate::fiber::CleanupError)>) {
-        let list = self.background_cleanups.lock().unwrap();
+        let list = self.background_cleanups.lock();
         let mut count = 0usize;
         let mut errors = Vec::new();
         for entry in list
@@ -763,7 +755,6 @@ impl Store {
             let remaining = self
                 .background_cleanups
                 .lock()
-                .unwrap()
                 .iter()
                 .filter(|entry| entry.id != skip_id)
                 .count();
@@ -807,7 +798,7 @@ impl Store {
     }
 
     pub fn log(&self, level: Level, name: &str, message: &str) {
-        let sink = self.log_sink.lock().unwrap().clone();
+        let sink = self.log_sink.lock().clone();
         sink(level, name, message);
     }
 
@@ -820,7 +811,7 @@ impl Store {
     }
 
     pub fn named_realm(&self, name: &str, label: &str) -> RealmId {
-        let mut realms = self.named_realms.lock().unwrap();
+        let mut realms = self.named_realms.lock();
         if let Some(realm) = realms.get(&(name.into(), label.into())) {
             return *realm;
         }
@@ -830,19 +821,19 @@ impl Store {
     }
 
     pub fn named_realm_count(&self) -> usize {
-        self.named_realms.lock().unwrap().len()
+        self.named_realms.lock().len()
     }
 
     pub fn default_realm_count(&self) -> usize {
-        self.realms.lock().unwrap().len()
+        self.realms.lock().len()
     }
 
     pub fn lookup(&self, realm: RealmId) -> Option<Arc<Impl>> {
-        self.impls.lock().unwrap().get(&realm).cloned()
+        self.impls.lock().get(&realm).cloned()
     }
 
     pub(crate) fn default_realm(&self, name: &str) -> RealmId {
-        let mut realms = self.realms.lock().unwrap();
+        let mut realms = self.realms.lock();
         if let Some(realm) = realms.get(name) {
             return *realm;
         }
@@ -856,7 +847,7 @@ impl Store {
             .isolate
             .get(name)
             .copied()
-            .or_else(|| self.realms.lock().unwrap().get(name).copied())?;
+            .or_else(|| self.realms.lock().get(name).copied())?;
         self.lookup(realm)
     }
 
@@ -865,7 +856,6 @@ impl Store {
         let mut keys: Vec<String> = self
             .impls
             .lock()
-            .unwrap()
             .values()
             .map(|impl_| impl_.name.to_string())
             .filter(|key| key.as_str() == missing || key.split('@').next() == Some(base))
@@ -891,7 +881,7 @@ impl Store {
         let observer: PluginObserver = Arc::new(observer);
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
-            store.plugin_observers.lock().unwrap().push((sn, observer));
+            store.plugin_observers.lock().push((sn, observer));
             let store2 = store.clone();
             crate::Disposable::sync(move || {
                 let removed = remove_by_sn(&store2.plugin_observers, sn);
@@ -908,7 +898,7 @@ impl Store {
         let observer: CommitObserver = Arc::new(observer);
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
-            store.commit_observers.lock().unwrap().push((sn, observer));
+            store.commit_observers.lock().push((sn, observer));
             let store2 = store.clone();
             crate::Disposable::sync(move || {
                 let removed = remove_by_sn(&store2.commit_observers, sn);
@@ -925,11 +915,7 @@ impl Store {
         let observer: AsyncCommitObserver = Arc::new(observer);
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
-            store
-                .async_commit_observers
-                .lock()
-                .unwrap()
-                .push((sn, observer));
+            store.async_commit_observers.lock().push((sn, observer));
             let store2 = store.clone();
             crate::Disposable::sync(move || {
                 let removed = remove_by_sn(&store2.async_commit_observers, sn);
@@ -949,7 +935,6 @@ impl Store {
             store
                 .async_plugin_dispose_observers
                 .lock()
-                .unwrap()
                 .push((sn, observer));
             let store2 = store.clone();
             crate::Disposable::sync(move || {
@@ -963,7 +948,6 @@ impl Store {
         let observers: Vec<_> = self
             .plugin_observers
             .lock()
-            .unwrap()
             .iter()
             .map(|(_, f)| f.clone())
             .collect();
@@ -976,7 +960,6 @@ impl Store {
         let observers: Vec<_> = self
             .async_plugin_dispose_observers
             .lock()
-            .unwrap()
             .iter()
             .map(|(_, f)| f.clone())
             .collect();
@@ -1012,7 +995,6 @@ impl Store {
         let observers: Vec<_> = self
             .commit_observers
             .lock()
-            .unwrap()
             .iter()
             .map(|(_, f)| f.clone())
             .collect();
@@ -1030,7 +1012,6 @@ impl Store {
         let observers: Vec<_> = self
             .async_commit_observers
             .lock()
-            .unwrap()
             .iter()
             .map(|(_, f)| f.clone())
             .collect();
@@ -1049,7 +1030,7 @@ impl Store {
     ) {
         let sn = self.hook_sn.fetch_add(1, Ordering::SeqCst);
         let hook = Arc::new(event::owned_weak(ctx, handler, global, sn));
-        let mut hooks = self.hooks.lock().unwrap();
+        let mut hooks = self.hooks.lock();
         let list = hooks.entry(name.into()).or_default();
         if prepend {
             list.insert(0, hook);
@@ -1062,7 +1043,7 @@ impl Store {
         if let Some(realm) = ctx.isolate.get(name) {
             return *realm;
         }
-        let mut realms = self.realms.lock().unwrap();
+        let mut realms = self.realms.lock();
         if let Some(realm) = realms.get(name) {
             return *realm;
         }
@@ -1105,7 +1086,6 @@ impl Store {
             let get_hooks: Vec<GetHook> = self
                 .get_hooks
                 .lock()
-                .unwrap()
                 .iter()
                 .map(|(_, h)| h.clone())
                 .collect();
@@ -1170,7 +1150,7 @@ impl Store {
             return None;
         }
         let realm = self.realm_of(ctx, name);
-        let impl_ = self.impls.lock().unwrap().get(&realm).cloned()?;
+        let impl_ = self.impls.lock().get(&realm).cloned()?;
         let owner_fiber = impl_.fiber.upgrade();
         if strict {
             let active = owner_fiber
@@ -1217,7 +1197,7 @@ impl Store {
                 realm,
             ));
             {
-                let mut impls = store.impls.lock().unwrap();
+                let mut impls = store.impls.lock();
                 if let Some(prev) = impls.get(&realm) {
                     let provider = prev
                         .fiber
@@ -1235,7 +1215,7 @@ impl Store {
             let name2 = name_owned.clone();
             Ok(Disposable::new(move || {
                 Box::pin(async move {
-                    let removed = { store2.impls.lock().unwrap().remove(&realm) };
+                    let removed = { store2.impls.lock().remove(&realm) };
                     drop(removed);
                     let Some(ctx2) = hook_ctx2.upgrade() else {
                         return;
@@ -1374,7 +1354,6 @@ impl Store {
             let set_hooks: Vec<SetHook> = self
                 .set_hooks
                 .lock()
-                .unwrap()
                 .iter()
                 .map(|(_, h)| h.clone())
                 .collect();
@@ -1392,7 +1371,7 @@ impl Store {
         }
         let realm = self.realm_of(ctx, name);
         let impl_ = {
-            let impls = self.impls.lock().unwrap();
+            let impls = self.impls.lock();
             impls
                 .get(&realm)
                 .cloned()
@@ -1406,7 +1385,7 @@ impl Store {
             return Err(format!("cannot set property \"{name}\" in multiple fibers").into());
         }
         let old = {
-            let mut slot = impl_.value.lock().unwrap();
+            let mut slot = impl_.value.lock();
             std::mem::replace(&mut *slot, value)
         };
         drop(old);
@@ -1443,9 +1422,9 @@ impl Store {
         broadcast_events: bool,
     ) -> Vec<Arc<Fiber>> {
         let mut touched: Vec<Arc<Fiber>> = Vec::new();
-        let runtimes: Vec<Arc<Runtime>> = self.runtimes.lock().unwrap().clone();
+        let runtimes: Vec<Arc<Runtime>> = self.runtimes.lock().clone();
         for runtime in runtimes {
-            let fibers: Vec<Arc<Fiber>> = runtime.fibers.lock().unwrap().clone();
+            let fibers: Vec<Arc<Fiber>> = runtime.fibers.lock().clone();
             for fiber in fibers {
                 let mut hit = false;
                 for name in names {
@@ -1517,7 +1496,6 @@ impl Store {
     pub fn impls_owned_by(&self, fiber: &Arc<Fiber>) -> Vec<Box<str>> {
         self.impls
             .lock()
-            .unwrap()
             .values()
             .filter(|impl_| {
                 impl_
@@ -1533,7 +1511,6 @@ impl Store {
     pub fn impls_owned_by_with_realm(&self, fiber: &Arc<Fiber>) -> Vec<(Box<str>, RealmId)> {
         self.impls
             .lock()
-            .unwrap()
             .values()
             .filter(|impl_| {
                 impl_
@@ -1547,10 +1524,10 @@ impl Store {
     }
 
     pub(crate) fn all_registered_fibers(&self) -> Vec<Arc<Fiber>> {
-        let runtimes: Vec<Arc<Runtime>> = self.runtimes.lock().unwrap().clone();
+        let runtimes: Vec<Arc<Runtime>> = self.runtimes.lock().clone();
         let mut out = Vec::new();
         for runtime in runtimes {
-            let fibers: Vec<Arc<Fiber>> = runtime.fibers.lock().unwrap().clone();
+            let fibers: Vec<Arc<Fiber>> = runtime.fibers.lock().clone();
             out.extend(fibers);
         }
         out
@@ -1597,7 +1574,7 @@ impl Store {
             return Vec::new();
         }
         let registered: Vec<(String, Arc<dyn crate::ExternService>)> = {
-            let impls = self.impls.lock().unwrap();
+            let impls = self.impls.lock();
             impls
                 .values()
                 .filter(|impl_| {
@@ -1676,8 +1653,8 @@ impl Store {
 
     pub fn provision_report(&self) -> Vec<ProvisionReport> {
         let mut out = Vec::new();
-        for runtime in self.runtimes.lock().unwrap().clone() {
-            for fiber in runtime.fibers.lock().unwrap().clone() {
+        for runtime in self.runtimes.lock().clone() {
+            for fiber in runtime.fibers.lock().clone() {
                 out.push(self.check_provision(&runtime.plugin, &fiber));
             }
         }
@@ -1699,7 +1676,6 @@ impl Store {
             let listener_hooks: Vec<ListenerHook> = self
                 .listener_hooks
                 .lock()
-                .unwrap()
                 .iter()
                 .map(|(_, hook)| hook.clone())
                 .collect();
@@ -1716,7 +1692,7 @@ impl Store {
             let sn = store.hook_sn.fetch_add(1, Ordering::SeqCst);
             let hook = Arc::new(event::owned(&ctx2, handler, global, sn));
             {
-                let mut hooks = store.hooks.lock().unwrap();
+                let mut hooks = store.hooks.lock();
                 let list = hooks.entry(name_owned.clone()).or_default();
                 if prepend {
                     list.insert(0, hook);
@@ -1728,7 +1704,7 @@ impl Store {
             let name2 = name_owned.clone();
             crate::Disposable::sync(move || {
                 let removed = {
-                    let mut hooks = store2.hooks.lock().unwrap();
+                    let mut hooks = store2.hooks.lock();
                     let mut removed = Vec::new();
                     if let Some(list) = hooks.get_mut(&name2) {
                         let mut i = 0;
@@ -1751,12 +1727,7 @@ impl Store {
     }
 
     pub fn hook_count(&self, name: &str) -> usize {
-        self.hooks
-            .lock()
-            .unwrap()
-            .get(name)
-            .map(|l| l.len())
-            .unwrap_or(0)
+        self.hooks.lock().get(name).map(|l| l.len()).unwrap_or(0)
     }
 
     pub(crate) fn abort_on_root_drop(&self, root_fiber: &Arc<Fiber>) {
@@ -1764,10 +1735,10 @@ impl Store {
             self.clear_hooks();
             return;
         }
-        let runtimes = std::mem::take(&mut *self.runtimes.lock().unwrap());
+        let runtimes = std::mem::take(&mut *self.runtimes.lock());
         let mut fibers = Vec::new();
         for runtime in &runtimes {
-            let mut list = runtime.fibers.lock().unwrap();
+            let mut list = runtime.fibers.lock();
             fibers.extend(std::mem::take(&mut *list));
         }
         let mut disposables = Vec::new();
@@ -1779,27 +1750,23 @@ impl Store {
         disposables.extend(root_fiber.drain_effects_for_drop());
 
         self.clear_hooks();
-        let old_impls = std::mem::take(&mut *self.impls.lock().unwrap());
-        let old_auth = self.call_auth_hook.lock().unwrap().take();
-        let old_auth_hooks = std::mem::take(&mut *self.call_auth_hooks.lock().unwrap());
-        self.has_call_auth.store(false, Ordering::Release);
-        let old_interceptors = std::mem::take(&mut *self.call_interceptors.lock().unwrap());
+        let old_impls = std::mem::take(&mut *self.impls.lock());
+        let old_auth = self.update_call_auth(std::mem::take);
+        let old_interceptors = std::mem::take(&mut *self.call_interceptors.lock());
         self.has_call_interceptors.store(false, Ordering::Release);
-        let old_ext = std::mem::take(&mut *self.extensions.lock().unwrap());
-        let old_plugin_obs = std::mem::take(&mut *self.plugin_observers.lock().unwrap());
-        let old_async_plugin_obs =
-            std::mem::take(&mut *self.async_plugin_dispose_observers.lock().unwrap());
-        let old_commit_obs = std::mem::take(&mut *self.commit_observers.lock().unwrap());
-        let old_async_commit_obs =
-            std::mem::take(&mut *self.async_commit_observers.lock().unwrap());
-        let old_listener_hooks = std::mem::take(&mut *self.listener_hooks.lock().unwrap());
+        let old_ext = std::mem::take(&mut *self.extensions.lock());
+        let old_plugin_obs = std::mem::take(&mut *self.plugin_observers.lock());
+        let old_async_plugin_obs = std::mem::take(&mut *self.async_plugin_dispose_observers.lock());
+        let old_commit_obs = std::mem::take(&mut *self.commit_observers.lock());
+        let old_async_commit_obs = std::mem::take(&mut *self.async_commit_observers.lock());
+        let old_listener_hooks = std::mem::take(&mut *self.listener_hooks.lock());
         self.has_listener_hooks.store(false, Ordering::Release);
-        let old_get_hooks = std::mem::take(&mut *self.get_hooks.lock().unwrap());
+        let old_get_hooks = std::mem::take(&mut *self.get_hooks.lock());
         self.has_get_hooks.store(false, Ordering::Release);
-        let old_set_hooks = std::mem::take(&mut *self.set_hooks.lock().unwrap());
+        let old_set_hooks = std::mem::take(&mut *self.set_hooks.lock());
         self.has_set_hooks.store(false, Ordering::Release);
-        let old_collectors = std::mem::take(&mut *self.cleanup_collectors.lock().unwrap());
-        let old_bg = std::mem::take(&mut *self.background_cleanups.lock().unwrap());
+        let old_collectors = std::mem::take(&mut *self.cleanup_collectors.lock());
+        let old_bg = std::mem::take(&mut *self.background_cleanups.lock());
 
         for fiber in &fibers {
             fiber.clear_deps_for_drop();
@@ -1811,7 +1778,6 @@ impl Store {
         drop(disposables);
         drop(old_impls);
         drop(old_auth);
-        drop(old_auth_hooks);
         drop(old_interceptors);
         drop(old_ext);
         drop(old_plugin_obs);
@@ -1828,7 +1794,7 @@ impl Store {
     }
 
     pub(crate) fn clear_hooks(&self) {
-        let old = std::mem::take(&mut *self.hooks.lock().unwrap());
+        let old = std::mem::take(&mut *self.hooks.lock());
         drop(old);
     }
 
@@ -1841,14 +1807,14 @@ impl Store {
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
             {
-                let mut list = store.listener_hooks.lock().unwrap();
+                let mut list = store.listener_hooks.lock();
                 list.push((sn, hook));
                 store.has_listener_hooks.store(true, Ordering::Release);
             }
             let store2 = store.clone();
             crate::Disposable::sync(move || {
                 let removed = {
-                    let mut list = store2.listener_hooks.lock().unwrap();
+                    let mut list = store2.listener_hooks.lock();
                     let mut out = Vec::new();
                     let mut i = 0;
                     while i < list.len() {
@@ -1877,14 +1843,14 @@ impl Store {
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
             {
-                let mut list = store.get_hooks.lock().unwrap();
+                let mut list = store.get_hooks.lock();
                 list.push((sn, hook));
                 store.has_get_hooks.store(true, Ordering::Release);
             }
             let store2 = store.clone();
             crate::Disposable::sync(move || {
                 let removed = {
-                    let mut list = store2.get_hooks.lock().unwrap();
+                    let mut list = store2.get_hooks.lock();
                     let mut out = Vec::new();
                     let mut i = 0;
                     while i < list.len() {
@@ -1913,14 +1879,14 @@ impl Store {
         ctx.fiber().effect(move |_| {
             let sn = store.observer_sn.fetch_add(1, Ordering::SeqCst);
             {
-                let mut list = store.set_hooks.lock().unwrap();
+                let mut list = store.set_hooks.lock();
                 list.push((sn, hook));
                 store.has_set_hooks.store(true, Ordering::Release);
             }
             let store2 = store.clone();
             crate::Disposable::sync(move || {
                 let removed = {
-                    let mut list = store2.set_hooks.lock().unwrap();
+                    let mut list = store2.set_hooks.lock();
                     let mut out = Vec::new();
                     let mut i = 0;
                     while i < list.len() {
@@ -1943,7 +1909,7 @@ impl Store {
     fn handlers(&self, name: &str, filter: Option<&Filter>, from: &Ctx) -> Vec<Handler> {
         let dispatch_scope = from.scope();
         let snapshot = {
-            let hooks = self.hooks.lock().unwrap();
+            let hooks = self.hooks.lock();
             hooks.get(name).cloned().unwrap_or_default()
         };
         let mut handlers = Vec::with_capacity(snapshot.len());
@@ -1969,7 +1935,7 @@ impl Store {
     }
 
     pub fn hook_scopes(&self, name: &str) -> Vec<u64> {
-        let hooks = self.hooks.lock().unwrap();
+        let hooks = self.hooks.lock();
         let mut uids: Vec<u64> = hooks
             .get(name)
             .map(|list| {
@@ -2107,7 +2073,7 @@ impl Store {
 
     fn runtime_for(self: &Arc<Self>, plugin: &Arc<dyn Plugin>) -> Arc<Runtime> {
         let key = plugin.key();
-        let mut runtimes = self.runtimes.lock().unwrap();
+        let mut runtimes = self.runtimes.lock();
         if let Some(existing) = runtimes
             .iter()
             .find(|r| !r.retired.load(Ordering::Acquire) && r.key == key)
@@ -2126,40 +2092,34 @@ impl Store {
     }
 
     pub fn runtime_count(&self) -> usize {
-        self.runtimes.lock().unwrap().len()
+        self.runtimes.lock().len()
     }
 
     pub fn fibers_by_plugin_name(&self, name: &str) -> Vec<Arc<Fiber>> {
         self.runtimes
             .lock()
-            .unwrap()
             .iter()
             .filter(|runtime| runtime.name == name)
-            .flat_map(|runtime| runtime.fibers.lock().unwrap().clone())
+            .flat_map(|runtime| runtime.fibers.lock().clone())
             .collect()
     }
 
     pub(crate) fn bind_root_fiber(&self, fiber: &Arc<Fiber>) {
-        *self.root_fiber.lock().unwrap() = Some(Arc::downgrade(fiber));
+        *self.root_fiber.lock() = Some(Arc::downgrade(fiber));
     }
 
     pub fn root_fiber(&self) -> Option<Arc<Fiber>> {
-        self.root_fiber
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(Weak::upgrade)
+        self.root_fiber.lock().as_ref().and_then(Weak::upgrade)
     }
 
     pub fn inventory(&self) -> Vec<(String, usize, String)> {
         self.runtimes
             .lock()
-            .unwrap()
             .iter()
             .map(|runtime| {
                 (
                     runtime.name.clone(),
-                    runtime.fibers.lock().unwrap().len(),
+                    runtime.fibers.lock().len(),
                     runtime.key.to_string(),
                 )
             })
@@ -2170,12 +2130,12 @@ impl Store {
         let mut removed_runtimes = Vec::new();
         let mut fibers = Vec::new();
         {
-            let mut runtimes = self.runtimes.lock().unwrap();
+            let mut runtimes = self.runtimes.lock();
             let mut i = 0;
             while i < runtimes.len() {
                 if !runtimes[i].retired.load(Ordering::Acquire) && &*runtimes[i].key == key {
                     runtimes[i].retired.store(true, Ordering::Release);
-                    let live = runtimes[i].fibers.lock().unwrap().clone();
+                    let live = runtimes[i].fibers.lock().clone();
                     if live.is_empty() {
                         removed_runtimes.push(runtimes.remove(i));
                         continue;
@@ -2190,14 +2150,14 @@ impl Store {
     }
 
     pub(crate) fn register_fiber(&self, runtime: &Arc<Runtime>, fiber: &Arc<Fiber>) -> bool {
-        let mut runtimes = self.runtimes.lock().unwrap();
+        let mut runtimes = self.runtimes.lock();
         if runtime.retired.load(Ordering::Acquire) {
             return false;
         }
         if !runtimes.iter().any(|r| Arc::ptr_eq(r, runtime)) {
             runtimes.push(runtime.clone());
         }
-        runtime.fibers.lock().unwrap().push(fiber.clone());
+        runtime.fibers.lock().push(fiber.clone());
         true
     }
 
@@ -2205,9 +2165,9 @@ impl Store {
         let mut removed_fibers = Vec::new();
         let mut removed_runtimes = Vec::new();
         {
-            let mut runtimes = self.runtimes.lock().unwrap();
+            let mut runtimes = self.runtimes.lock();
             let is_empty = {
-                let mut fibers = runtime.fibers.lock().unwrap();
+                let mut fibers = runtime.fibers.lock();
                 let mut i = 0;
                 while i < fibers.len() {
                     if Arc::ptr_eq(&fibers[i], fiber) {
@@ -2324,7 +2284,7 @@ impl std::fmt::Display for ResolveError {
 impl std::error::Error for ResolveError {}
 
 fn remove_by_sn<T>(list: &Mutex<Vec<(u64, T)>>, sn: u64) -> Vec<(u64, T)> {
-    let mut guard = list.lock().unwrap();
+    let mut guard = list.lock();
     let mut removed = Vec::new();
     let mut i = 0;
     while i < guard.len() {

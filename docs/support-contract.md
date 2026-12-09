@@ -87,6 +87,9 @@
 | 流的正常 close、消费端放弃与提供者失败为三个互斥终态（含 fail_after_drain 保帧） | 保证 | `crates/core/tests/stream.rs::c_strm_1_2_3_clean_close_trace_no_sleep_payload_no_double_box_and_panic_classification` | 正常 `close()` + EOF 后丢弃流不触发 `corin.stream.cancelled`，EOF 即时可见最终 `TraceRecord` |
 | 宿主鉴权钩子仅由宿主控制面安装，插件句柄无法覆盖或清空 | 保证 | `crates/core/tests/call_auth.rs::c_sec_1_composable_auth_disposed_get_and_version_zero_check` | `Store::set_call_auth_hook` 仅 `App` 可见且支持组合式叠加；`ctx.get` 对已处置上下文与未就绪 `Impl.check` fail-closed |
 | 强类型 Client 最短路径默认经完整治理管线且 T1 与 T3 载体语义等价（已验证核心矩阵） | 保证 | `crates/sdk/tests/mental_model_contract.rs::shortest_path_greeter_client_exercises_auth_interceptor_trace_cancel_and_explicit_bypass`、`examples/modular-service-host/tests/carrier_equivalence.rs::t1_and_t3_carriers_satisfy_identical_client_contract_matrix` | `#[corin::service(envelope = "object")]` 生成的 `<Trait>Client::new(&ctx)` 在 T1 与 T3（`serve_service`）上对已验证矩阵（成功、业务 `ErrorPayload`、调前与在飞取消、超时 deadline、并发多路复用、流正常关闭/消费端放弃/`fail_after_drain`/提供者 panic `host_panic`、鉴权拒绝与 `TraceRecord.outcome`）逐字段一致；T3 进程崩溃/断连传输错误、本地取消固有 `certainty="unknown"/retry="unknown"` 及流 panic 前已缓冲块是否送达属于跨进程载体边界 |
+| 内核锁毒化不传播：持锁线程 panic 后同一把锁继续服务 | 保证 | `crates/core/tests/lock_discipline.rs::poisoned_kernel_locks_keep_serving_after_a_contained_panic`、`crates/core/tests/lock_discipline.rs::condvar_wait_round_trips_kernel_guards` | `corin_core::sync::{Mutex, RwLock, Condvar}` 统一策略（ADR 0016）；内核与 T1 宿主生产代码由 `cargo xtask arch` 禁止直接使用 `std::sync` 锁；T3 worker 侧 `async_worker.rs` 豁免（毒化即进程级故障） |
+| 调试构建检测跨锁类的加锁顺序反转 | 保证 | `crates/core/tests/lock_discipline.rs::lock_order_inversion_is_reported_before_it_can_deadlock`、`crates/core/tests/lock_discipline.rs::consistent_nesting_and_same_class_reentry_are_not_reported` | 仅 `debug_assertions` 构建；锁类按构造位置划分，同类嵌套不在检测范围；发布构建零额外状态 |
+| 宿主鉴权钩子的替换与撤销并发执行不死锁 | 保证 | `crates/core/tests/lock_discipline.rs::host_auth_hook_replacement_and_disposal_race_without_deadlock` | 主钩子与叠加钩子归一把锁（`CallAuthRegistry`），`authorize_call` 读取原子快照 |
 | 能力清单来源标注为插件自述 | 声明 | — | schema/provision/volatile/inject 来自插件自述，不是宿主审批或授权；见非目标 #6 |
 | 插件来源仅限受控构建与可审查来源 | 声明 | — | ADR 0005；T1 为同仓/受审代码，T3 配合 `expected_sha256`、环境变量清洗与 `SandboxPolicy` 做纵深防御，不承诺无沙箱执行不可信恶意代码 |
 | 崩溃后任务恢复 | 非目标 | — | 无持久化账本；见 ADR 0003 |
@@ -129,4 +132,5 @@
 - `docs/adr/0013-declarative-capabilities-unified-errors-and-call-cancellation.md`：声明式能力模型、统一结构化错误与跨载体协作取消
 - `docs/adr/0014-carrier-unified-pipeline-span-tree-interceptors-and-t3-parity.md`：载体无关的统一调用管线、Span 树、Fail-Closed 拦截器与 T3 对等边界
 - `docs/adr/0015-mental-model-and-contract-convergence.md`：心智模型五条核心规则、三层 API 分层与对外契约收敛
+- `docs/adr/0016-sync-discipline.md`：同步原语纪律（毒化不传播、锁序反转检测、测试握手电平触发、rustdoc 契约面）
 - `docs/api-inventory.md`：公开 API 受控清单（生成 + 漂移检查）

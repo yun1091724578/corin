@@ -3,12 +3,13 @@
 use crate::dyn_value::{BoxFuture, Config, Disposable, Dyn, Error, Result};
 use crate::event::{Args, Handler, Mode, Ret, INTERNAL_UPDATE};
 use crate::store::{Impl, Inject, Level, RealmId, Runtime, Store};
+use crate::sync::Mutex;
 use crate::{CancelToken, Context, Ctx};
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::task::Poll;
 
 pub const UID_ROOT: u64 = 0;
@@ -331,7 +332,7 @@ impl UpdateChain {
             return;
         }
         self.settled = true;
-        let mut state = self.fiber.update_rollback.lock().unwrap();
+        let mut state = self.fiber.update_rollback.lock();
         state.in_flight.retain(|(r, _)| *r != self.rev);
         if state.in_flight.is_empty() {
             state.baseline = None;
@@ -352,7 +353,7 @@ impl UpdateChain {
             return;
         }
         self.settled = true;
-        let mut state = self.fiber.update_rollback.lock().unwrap();
+        let mut state = self.fiber.update_rollback.lock();
         let was_live = state.live_rev == self.rev;
         state.in_flight.retain(|(r, _)| *r != self.rev);
         if was_live {
@@ -381,9 +382,9 @@ impl UpdateChain {
             if let Some((target_rev, snap)) = candidate {
                 state.live_rev = target_rev;
                 if !self.fiber.is_disposed() {
-                    *self.fiber.config.lock().unwrap() = snap.config;
-                    *self.fiber.resolved.lock().unwrap() = snap.resolved;
-                    *self.fiber.volatile.lock().unwrap() = snap.volatile;
+                    *self.fiber.config.lock() = snap.config;
+                    *self.fiber.resolved.lock() = snap.resolved;
+                    *self.fiber.volatile.lock() = snap.volatile;
                 }
             } else {
                 state.live_rev = 0;
@@ -398,7 +399,7 @@ impl UpdateChain {
             return;
         }
         self.settled = true;
-        let mut state = self.fiber.update_rollback.lock().unwrap();
+        let mut state = self.fiber.update_rollback.lock();
         state.in_flight.retain(|(r, _)| *r != self.rev);
         if state.in_flight.is_empty() {
             state.baseline = None;
@@ -437,7 +438,7 @@ struct NativeTaskDone {
 impl Drop for NativeTaskDone {
     fn drop(&mut self) {
         if let Some(fiber) = self.fiber.upgrade() {
-            fiber.native_tasks.lock().unwrap().remove(&self.id);
+            fiber.native_tasks.lock().remove(&self.id);
         }
         if let Some(done) = self.done.take() {
             let _ = done.send(());
@@ -577,7 +578,6 @@ fn current_task_waited_by(target: &Arc<Fiber>) -> bool {
         let dep_impls: Vec<(Box<str>, Arc<Impl>)> = fiber
             .deps
             .lock()
-            .unwrap()
             .iter()
             .map(|((_, k), v)| (k.clone(), v.clone()))
             .collect();
@@ -591,7 +591,6 @@ fn current_task_waited_by(target: &Arc<Fiber>) -> bool {
         let committed_impls: Vec<(Box<str>, Arc<Impl>)> = fiber
             .committed
             .lock()
-            .unwrap()
             .as_ref()
             .map(|view| {
                 view.values()
@@ -688,7 +687,7 @@ struct EffectRegistration<'a> {
 
 impl Drop for EffectRegistration<'_> {
     fn drop(&mut self) {
-        let mut gate = self.fiber.effect_gate.lock().unwrap();
+        let mut gate = self.fiber.effect_gate.lock();
         gate.in_flight = gate.in_flight.saturating_sub(1);
         if gate.in_flight == 0 {
             drop(gate);
@@ -909,7 +908,7 @@ impl Fiber {
             driver: tokio::sync::Mutex::new(()),
         });
         ctx.attach_fiber(&fiber);
-        *fiber.ctx.lock().unwrap() = Some(ctx.clone());
+        *fiber.ctx.lock() = Some(ctx.clone());
 
         if let Some(runtime) = &runtime {
             if !store.register_fiber(runtime, &fiber) {
@@ -936,7 +935,7 @@ impl Fiber {
                     })
                 }) {
                     Ok(registered) => {
-                        *fiber.parent_effect.lock().unwrap() = Some(registered);
+                        *fiber.parent_effect.lock() = Some(registered);
                     }
                     Err(err) => {
                         store.unregister_fiber(runtime, &fiber);
@@ -964,10 +963,10 @@ impl Fiber {
 
     fn fail_closed(self: &Arc<Self>, err: Error) {
         self.mark_effects_closed();
-        *self.error.lock().unwrap() = Some(err);
+        *self.error.lock() = Some(err);
         self.set_state(FiberState::Failed);
         self.uid.store(UID_DISPOSED, Ordering::SeqCst);
-        let old_ctx = self.ctx.lock().unwrap().take();
+        let old_ctx = self.ctx.lock().take();
         drop(old_ctx);
     }
 
@@ -988,11 +987,11 @@ impl Fiber {
     }
 
     pub fn error(&self) -> Option<String> {
-        self.error.lock().unwrap().as_ref().map(|e| e.to_string())
+        self.error.lock().as_ref().map(|e| e.to_string())
     }
 
     pub fn cleanup_error(&self) -> Option<String> {
-        let errors = self.cleanup_errors.lock().unwrap();
+        let errors = self.cleanup_errors.lock();
         errors
             .iter()
             .find(|(_, err)| err.kind == CleanupErrorKind::InternalCleanup)
@@ -1003,14 +1002,13 @@ impl Fiber {
     pub fn cleanup_errors(&self) -> Vec<CleanupError> {
         self.cleanup_errors
             .lock()
-            .unwrap()
             .iter()
             .map(|(_, err)| err.clone())
             .collect()
     }
 
     fn cleanup_errors_with_seq(&self) -> Vec<(u64, CleanupError)> {
-        self.cleanup_errors.lock().unwrap().clone()
+        self.cleanup_errors.lock().clone()
     }
 
     pub fn record_cleanup_error(&self, kind: CleanupErrorKind, message: impl Into<String>) {
@@ -1029,10 +1027,7 @@ impl Fiber {
             kind,
             message: message.into(),
         };
-        self.cleanup_errors
-            .lock()
-            .unwrap()
-            .push((seq, entry.clone()));
+        self.cleanup_errors.lock().push((seq, entry.clone()));
         self.store
             .broadcast_cleanup_error(&self.ancestor_ids, seq, &entry);
         (seq, entry)
@@ -1042,7 +1037,6 @@ impl Fiber {
         let latest_timeout = self
             .cleanup_errors
             .lock()
-            .unwrap()
             .iter()
             .rev()
             .find(|(_, err)| err.kind == CleanupErrorKind::Timeout)
@@ -1097,11 +1091,11 @@ impl Fiber {
     }
 
     pub fn config(&self) -> Config {
-        self.config.lock().unwrap().clone()
+        self.config.lock().clone()
     }
 
     pub fn resolved(&self) -> Config {
-        self.resolved.lock().unwrap().clone()
+        self.resolved.lock().clone()
     }
 
     pub fn volatile_paths(&self) -> Vec<String> {
@@ -1112,11 +1106,11 @@ impl Fiber {
     }
 
     pub fn volatile_ref(&self, path: &str) -> Option<Arc<crate::VolatileRef>> {
-        self.volatile.lock().unwrap().get(path).cloned()
+        self.volatile.lock().get(path).cloned()
     }
 
     pub fn set_raw_config(&self, config: Config) {
-        *self.config.lock().unwrap() = config;
+        *self.config.lock() = config;
     }
 
     pub fn commit_volatile(self: &Arc<Self>, candidate: Config) -> Vec<String> {
@@ -1128,9 +1122,9 @@ impl Fiber {
             .as_ref()
             .map(|r| r.plugin.volatile_paths())
             .unwrap_or_default();
-        let _rb = self.update_rollback.lock().unwrap();
-        *self.resolved.lock().unwrap() = candidate.clone();
-        let mut table = self.volatile.lock().unwrap();
+        let _rb = self.update_rollback.lock();
+        *self.resolved.lock() = candidate.clone();
+        let mut table = self.volatile.lock();
         let mut changed = Vec::new();
         let mut handled: HashSet<String> = HashSet::new();
 
@@ -1208,11 +1202,11 @@ impl Fiber {
     }
 
     pub fn running_epoch(&self) -> Option<u64> {
-        *self.running.lock().unwrap()
+        *self.running.lock()
     }
 
     pub fn desired_epoch(&self) -> Option<u64> {
-        *self.desired.lock().unwrap()
+        *self.desired.lock()
     }
 
     pub fn ctx(&self) -> Ctx {
@@ -1225,8 +1219,8 @@ impl Fiber {
             return Vec::new();
         };
         let mut missing: Vec<String> = {
-            let inject = self.inject.lock().unwrap();
-            let deps = self.deps.lock().unwrap();
+            let inject = self.inject.lock();
+            let deps = self.deps.lock();
             let realm_for = |name: &str| self.store.realm_of(&ctx, name);
             inject
                 .0
@@ -1262,15 +1256,11 @@ impl Fiber {
     }
 
     pub fn ctx_opt(&self) -> Option<Ctx> {
-        let strong = self.ctx.lock().unwrap().clone();
+        let strong = self.ctx.lock().clone();
         if strong.is_some() {
             return strong;
         }
-        self.ctx_weak
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(Weak::upgrade)
+        self.ctx_weak.lock().as_ref().and_then(Weak::upgrade)
     }
 
     pub fn parent_ctx(&self) -> Option<Ctx> {
@@ -1393,9 +1383,9 @@ impl Fiber {
     }
 
     pub(crate) fn has_recorded_dep_on(&self, provider: &Arc<Fiber>) -> bool {
-        let cycle_blocked = self.cycle_blocked.lock().unwrap().clone();
+        let cycle_blocked = self.cycle_blocked.lock().clone();
         {
-            let deps = self.deps.lock().unwrap();
+            let deps = self.deps.lock();
             for ((_, name), impl_) in deps.iter() {
                 if cycle_blocked.contains(name.as_ref()) {
                     continue;
@@ -1410,7 +1400,7 @@ impl Fiber {
             }
         }
         {
-            let committed = self.committed.lock().unwrap();
+            let committed = self.committed.lock();
             if let Some(map) = committed.as_ref() {
                 for realm_map in map.values() {
                     for (name, impl_) in realm_map {
@@ -1432,7 +1422,7 @@ impl Fiber {
     }
 
     pub(crate) fn committed_owned_with_realm(self: &Arc<Self>) -> Vec<(Box<str>, RealmId)> {
-        let committed = self.committed.lock().unwrap();
+        let committed = self.committed.lock();
         let Some(map) = committed.as_ref() else {
             return Vec::new();
         };
@@ -1482,7 +1472,7 @@ impl Fiber {
             .ctx_opt()
             .map(|ctx| self.store.realm_of(&ctx, name))
             .unwrap_or_else(|| self.store.default_realm(name));
-        let deps = self.deps.lock().unwrap();
+        let deps = self.deps.lock();
         deps.get(&(realm, name.into()))
             .or_else(|| {
                 deps.iter()
@@ -1495,8 +1485,8 @@ impl Fiber {
     pub(crate) fn set_dep(&self, name: Box<str>, impl_: Arc<Impl>) {
         let realm = impl_.realm;
         let old = {
-            let _graph = self.store.dependency_lock.lock().unwrap();
-            self.deps.lock().unwrap().insert((realm, name), impl_)
+            let _graph = self.store.dependency_lock.lock();
+            self.deps.lock().insert((realm, name), impl_)
         };
         drop(old);
     }
@@ -1508,8 +1498,8 @@ impl Fiber {
 
     fn remove_dependency(&self, name: &str, realm: RealmId) {
         let removed = {
-            let _graph = self.store.dependency_lock.lock().unwrap();
-            self.deps.lock().unwrap().remove(&(realm, name.into()))
+            let _graph = self.store.dependency_lock.lock();
+            self.deps.lock().remove(&(realm, name.into()))
         };
         drop(removed);
     }
@@ -1524,7 +1514,7 @@ impl Fiber {
             if !seen.insert(Arc::as_ptr(&fiber) as usize) {
                 continue;
             }
-            let deps: Vec<Arc<Impl>> = fiber.deps.lock().unwrap().values().cloned().collect();
+            let deps: Vec<Arc<Impl>> = fiber.deps.lock().values().cloned().collect();
             for dep in deps {
                 if let Some(owner) = dep.fiber.upgrade() {
                     stack.push(owner);
@@ -1535,23 +1525,23 @@ impl Fiber {
     }
 
     pub(crate) fn is_cycle_blocked(&self, name: &str) -> bool {
-        self.cycle_blocked.lock().unwrap().contains(name)
+        self.cycle_blocked.lock().contains(name)
     }
 
     fn block_cycle(&self, name: &str) -> bool {
-        self.cycle_blocked.lock().unwrap().insert(name.into())
+        self.cycle_blocked.lock().insert(name.into())
     }
 
     fn clear_cycle_blocked(&self, name: &str) {
-        self.cycle_blocked.lock().unwrap().remove(name);
+        self.cycle_blocked.lock().remove(name);
     }
 
     pub(crate) fn insert_dependency(&self, name: &str, impl_: Arc<Impl>) -> bool {
         let realm = impl_.realm;
         let key: (RealmId, Box<str>) = (realm, name.into());
         let removed = {
-            let _graph = self.store.dependency_lock.lock().unwrap();
-            if let Some(existing) = self.deps.lock().unwrap().get(&key) {
+            let _graph = self.store.dependency_lock.lock();
+            if let Some(existing) = self.deps.lock().get(&key) {
                 if Arc::ptr_eq(existing, &impl_) {
                     return true;
                 }
@@ -1560,13 +1550,13 @@ impl Fiber {
                 if !std::ptr::eq(provider.as_ref(), self)
                     && provider.dependency_reaches(std::ptr::from_ref(self))
                 {
-                    let old = self.deps.lock().unwrap().remove(&key);
+                    let old = self.deps.lock().remove(&key);
                     drop(_graph);
                     drop(old);
                     return false;
                 }
             }
-            self.deps.lock().unwrap().insert(key, impl_)
+            self.deps.lock().insert(key, impl_)
         };
         drop(removed);
         true
@@ -1575,7 +1565,6 @@ impl Fiber {
     pub fn committed(&self, name: &str, realm: RealmId) -> Option<Arc<Impl>> {
         self.committed
             .lock()
-            .unwrap()
             .as_ref()?
             .get(&realm)?
             .get(name)
@@ -1583,14 +1572,14 @@ impl Fiber {
     }
 
     pub(crate) fn committed_insert(&self, name: Box<str>, impl_: Arc<Impl>) {
-        if let Some(map) = self.committed.lock().unwrap().as_mut() {
+        if let Some(map) = self.committed.lock().as_mut() {
             map.entry(impl_.realm).or_default().insert(name, impl_);
         }
     }
 
     pub(crate) fn committed_remove(&self, name: &str, realm: RealmId) {
         let removed = {
-            let mut committed = self.committed.lock().unwrap();
+            let mut committed = self.committed.lock();
             committed.as_mut().and_then(|map| {
                 let removed = map
                     .get_mut(&realm)
@@ -1605,21 +1594,21 @@ impl Fiber {
     }
 
     fn resnapshot(&self) {
-        let snapshot = { self.deps.lock().unwrap().clone() };
+        let snapshot = { self.deps.lock().clone() };
         let mut view: CommittedView = HashMap::new();
         for ((realm, name), impl_) in snapshot {
             view.entry(realm).or_default().insert(name, impl_);
         }
-        let old = self.committed.lock().unwrap().replace(view);
+        let old = self.committed.lock().replace(view);
         drop(old);
     }
 
     pub fn declares_inject(&self, name: &str) -> bool {
-        self.inject.lock().unwrap().contains(name)
+        self.inject.lock().contains(name)
     }
 
     pub fn declares_optional_inject(&self, name: &str) -> bool {
-        self.optional_inject.lock().unwrap().contains(name)
+        self.optional_inject.lock().contains(name)
     }
 
     pub fn add_inject(&self, name: &str) -> std::result::Result<(), String> {
@@ -1630,19 +1619,18 @@ impl Fiber {
                 self.uid()
             ));
         }
-        let mut inject = self.inject.lock().unwrap();
+        let mut inject = self.inject.lock();
         if !inject.contains(name) {
             inject.0.push((name.into(), Config::Null));
         }
         drop(inject);
-        self.optional_inject.lock().unwrap().remove(name);
+        self.optional_inject.lock().remove(name);
         Ok(())
     }
 
     pub fn inject_names(&self) -> Vec<String> {
         self.inject
             .lock()
-            .unwrap()
             .0
             .iter()
             .map(|(n, _)| n.to_string())
@@ -1660,7 +1648,7 @@ impl Fiber {
         if self.declares_inject(name) {
             return Ok(());
         }
-        self.optional_inject.lock().unwrap().insert(name.into());
+        self.optional_inject.lock().insert(name.into());
         Ok(())
     }
 
@@ -1668,7 +1656,6 @@ impl Fiber {
         let mut names: Vec<String> = self
             .optional_inject
             .lock()
-            .unwrap()
             .iter()
             .map(|name| name.to_string())
             .collect();
@@ -1747,11 +1734,11 @@ impl Fiber {
 
     pub fn refresh_desired(&self) {
         if self.is_disposed() || self.runtime.is_none() {
-            *self.desired.lock().unwrap() = None;
+            *self.desired.lock() = None;
             return;
         }
-        let inject = self.inject.lock().unwrap();
-        let deps = self.deps.lock().unwrap();
+        let inject = self.inject.lock();
+        let deps = self.deps.lock();
         let ctx = self.ctx_opt();
         let mut hash = self
             .revision
@@ -1781,7 +1768,7 @@ impl Fiber {
                 }
             }
         }
-        *self.desired.lock().unwrap() = if complete { Some(hash) } else { None };
+        *self.desired.lock() = if complete { Some(hash) } else { None };
     }
 
     pub fn effect<F>(self: &Arc<Self>, setup: F) -> Disposable
@@ -1831,10 +1818,7 @@ impl Fiber {
     }
 
     pub fn generation_cancel_token(&self) -> CancelToken {
-        let gate = self
-            .effect_gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let gate = self.effect_gate.lock();
         if gate.closed
             || self.is_disposed()
             || matches!(
@@ -1853,10 +1837,7 @@ impl Fiber {
     }
 
     pub(crate) fn can_spawn_native_task(&self) -> bool {
-        let gate = self
-            .effect_gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let gate = self.effect_gate.lock();
         !gate.closed
             && !self.is_disposed()
             && !matches!(
@@ -1868,10 +1849,7 @@ impl Fiber {
     pub(crate) fn cancel_on_drop(&self) {
         self.mark_effects_closed();
         let tokens: Vec<CancelToken> = {
-            let table = self
-                .native_tasks
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let table = self.native_tasks.lock();
             table.values().map(|slot| slot.cancel.clone()).collect()
         };
         for token in tokens {
@@ -1881,15 +1859,12 @@ impl Fiber {
 
     pub(crate) fn drain_effects_for_drop(&self) -> Vec<Disposable> {
         let mut entries = {
-            let mut list = self
-                .disposables
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut list = self.disposables.lock();
             std::mem::take(&mut *list)
         };
         let mut out = Vec::with_capacity(entries.len());
         while let Some(entry) = entries.pop() {
-            if let Some(d) = entry.cell.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            if let Some(d) = entry.cell.lock().take() {
                 out.push(d);
             }
         }
@@ -1897,13 +1872,9 @@ impl Fiber {
     }
 
     pub(crate) fn clear_deps_for_drop(&self) {
-        let old_deps = std::mem::take(&mut *self.deps.lock().unwrap_or_else(|p| p.into_inner()));
-        let old_committed = self
-            .committed
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take();
-        let old_hooks = std::mem::take(&mut *self.hooks.lock().unwrap_or_else(|p| p.into_inner()));
+        let old_deps = std::mem::take(&mut *self.deps.lock());
+        let old_committed = self.committed.lock().take();
+        let old_hooks = std::mem::take(&mut *self.hooks.lock());
         drop(old_deps);
         drop(old_committed);
         drop(old_hooks);
@@ -1961,7 +1932,7 @@ impl Fiber {
     }
 
     fn begin_effect(&self) -> Result<EffectRegistration<'_>> {
-        let mut gate = self.effect_gate.lock().unwrap();
+        let mut gate = self.effect_gate.lock();
         if gate.closed {
             return Err("cannot create effect on inactive context".into());
         }
@@ -1971,10 +1942,7 @@ impl Fiber {
 
     fn mark_effects_closed(&self) {
         let token = {
-            let mut gate = self
-                .effect_gate
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut gate = self.effect_gate.lock();
             gate.closed = true;
             gate.generation_cancel.clone()
         };
@@ -1983,14 +1951,14 @@ impl Fiber {
 
     async fn close_effects(&self) {
         self.mark_effects_closed();
-        if self.effect_gate.lock().unwrap().in_flight == 0 {
+        if self.effect_gate.lock().in_flight == 0 {
             return;
         }
         loop {
             let notified = self.effect_notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if self.effect_gate.lock().unwrap().in_flight == 0 {
+            if self.effect_gate.lock().in_flight == 0 {
                 return;
             }
             notified.await;
@@ -1998,7 +1966,7 @@ impl Fiber {
     }
 
     fn open_effects(&self) -> bool {
-        let mut gate = self.effect_gate.lock().unwrap();
+        let mut gate = self.effect_gate.lock();
         if self.is_disposed() {
             return false;
         }
@@ -2012,7 +1980,7 @@ impl Fiber {
     fn track_effect(self: &Arc<Self>, inner: Disposable) -> EffectHandle {
         let cell: Arc<Mutex<Option<Disposable>>> = Arc::new(Mutex::new(Some(inner)));
         let id = self.effect_sn.fetch_add(1, Ordering::SeqCst);
-        self.disposables.lock().unwrap().push(EffectEntry {
+        self.disposables.lock().push(EffectEntry {
             id,
             cell: cell.clone(),
         });
@@ -2024,10 +1992,7 @@ impl Fiber {
     }
 
     fn remove_effect(&self, id: u64) {
-        let mut list = self
-            .disposables
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut list = self.disposables.lock();
         if list.last().is_some_and(|entry| entry.id == id) {
             list.pop();
         } else {
@@ -2036,11 +2001,11 @@ impl Fiber {
     }
 
     pub fn effect_count(&self) -> usize {
-        self.disposables.lock().unwrap().len()
+        self.disposables.lock().len()
     }
 
     pub fn scoped_task_count(&self) -> usize {
-        self.native_tasks.lock().unwrap().len()
+        self.native_tasks.lock().len()
     }
 
     pub fn spawn_scoped<F, Fut>(
@@ -2089,7 +2054,7 @@ impl Fiber {
         let future: BoxFuture<()> = Box::pin(future);
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let id = self.native_task_sn.fetch_add(1, Ordering::SeqCst);
-        self.native_tasks.lock().unwrap().insert(
+        self.native_tasks.lock().insert(
             id,
             Arc::new(NativeTaskSlot {
                 cancel: cancel.clone(),
@@ -2133,7 +2098,7 @@ impl Fiber {
         let future: BoxFuture<()> = Box::pin(future);
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let id = self.native_task_sn.fetch_add(1, Ordering::SeqCst);
-        self.native_tasks.lock().unwrap().insert(
+        self.native_tasks.lock().insert(
             id,
             Arc::new(NativeTaskSlot {
                 cancel: cancel.clone(),
@@ -2161,7 +2126,7 @@ impl Fiber {
         deadline: Option<tokio::time::Instant>,
     ) {
         let tasks: Vec<Arc<NativeTaskSlot>> = {
-            let mut table = self.native_tasks.lock().unwrap();
+            let mut table = self.native_tasks.lock();
             table.drain().map(|(_, slot)| slot).collect()
         };
         for task in &tasks {
@@ -2169,7 +2134,7 @@ impl Fiber {
         }
         let mut pending: Vec<tokio::sync::oneshot::Receiver<()>> = tasks
             .into_iter()
-            .filter_map(|task| task.done.lock().unwrap().take())
+            .filter_map(|task| task.done.lock().take())
             .collect();
         if pending.is_empty() {
             return;
@@ -2221,7 +2186,7 @@ impl Fiber {
         self.effect(move |_| {
             let sn = fiber.hook_sn.fetch_add(1, Ordering::SeqCst);
             {
-                let mut hooks = fiber.hooks.lock().unwrap();
+                let mut hooks = fiber.hooks.lock();
                 let list = hooks.entry(name_owned.clone()).or_default();
                 if prepend {
                     list.insert(0, (sn, handler));
@@ -2233,7 +2198,7 @@ impl Fiber {
             let name2 = name_owned.clone();
             Disposable::sync(move || {
                 let removed = {
-                    let mut hooks = fiber2.hooks.lock().unwrap();
+                    let mut hooks = fiber2.hooks.lock();
                     let mut removed = Vec::new();
                     if let Some(list) = hooks.get_mut(&name2) {
                         let mut i = 0;
@@ -2258,7 +2223,6 @@ impl Fiber {
     pub(crate) fn own_hooks(&self, name: &str) -> Vec<Handler> {
         self.hooks
             .lock()
-            .unwrap()
             .get(name)
             .map(|list| list.iter().map(|(_, handler)| handler.clone()).collect())
             .unwrap_or_default()
@@ -2347,14 +2311,14 @@ impl Fiber {
                     }
                     break;
                 }
-                if this.error.lock().unwrap().is_some() {
+                if this.error.lock().is_some() {
                     break;
                 }
                 if this.runtime.is_none() {
                     break;
                 }
-                let desired = *this.desired.lock().unwrap();
-                let running = *this.running.lock().unwrap();
+                let desired = *this.desired.lock();
+                let running = *this.running.lock();
                 if desired == running {
                     break;
                 }
@@ -2369,12 +2333,12 @@ impl Fiber {
                             reason.clone(),
                         );
                         this.store.log(Level::Error, &this.name(), &reason);
-                        *this.error.lock().unwrap() = Some(reason.into());
-                        *this.running.lock().unwrap() = None;
+                        *this.error.lock() = Some(reason.into());
+                        *this.running.lock() = None;
                         this.close_effects().await;
                         this.dispose_native_tasks(None, None).await;
                         this.dispose_effects().await;
-                        let old_committed = this.committed.lock().unwrap().take();
+                        let old_committed = this.committed.lock().take();
                         drop(old_committed);
                         this.set_state(FiberState::Failed);
                     }
@@ -2426,15 +2390,15 @@ impl Fiber {
         }
         let Some(ctx) = self.ctx_opt() else { return };
         let (raw, loaded_rev) = {
-            let rb = self.update_rollback.lock().unwrap();
+            let rb = self.update_rollback.lock();
             if !rb.in_flight.is_empty() {
                 if let Some((base_rev, snap)) = &rb.baseline {
                     (snap.config.clone(), *base_rev)
                 } else {
-                    (self.config.lock().unwrap().clone(), rb.live_rev)
+                    (self.config.lock().clone(), rb.live_rev)
                 }
             } else {
-                (self.config.lock().unwrap().clone(), rb.live_rev)
+                (self.config.lock().clone(), rb.live_rev)
             }
         };
         let resolve_fut = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2484,10 +2448,10 @@ impl Fiber {
             }
         };
         {
-            let mut rb = self.update_rollback.lock().unwrap();
-            *self.volatile.lock().unwrap() = live_table.clone();
+            let mut rb = self.update_rollback.lock();
+            *self.volatile.lock() = live_table.clone();
             if rb.in_flight.is_empty() {
-                *self.resolved.lock().unwrap() = resolved.clone();
+                *self.resolved.lock() = resolved.clone();
             } else if let Some((rev, snap)) = rb.baseline.as_mut() {
                 if *rev == loaded_rev {
                     snap.resolved = resolved.clone();
@@ -2528,8 +2492,8 @@ impl Fiber {
         }
         match outcome {
             Ok(Ok(())) => {
-                *self.error.lock().unwrap() = None;
-                *self.running.lock().unwrap() = Some(epoch);
+                *self.error.lock() = None;
+                *self.running.lock() = Some(epoch);
                 self.set_state(FiberState::Active);
             }
             Ok(Err(err)) => self.fail(&ctx, err, gen).await,
@@ -2542,8 +2506,8 @@ impl Fiber {
 
     async fn fail(self: &Arc<Self>, _ctx: &Ctx, err: Error, gen: u64) {
         self.store.log(Level::Error, &self.name(), &err.to_string());
-        *self.error.lock().unwrap() = Some(err);
-        *self.running.lock().unwrap() = None;
+        *self.error.lock() = Some(err);
+        *self.running.lock() = None;
         let drain_budget = self
             .store
             .lifecycle_policy()
@@ -2576,15 +2540,15 @@ impl Fiber {
         }) else {
             self.dispose_effects().await;
             if self.load_gen.load(Ordering::SeqCst) == gen {
-                let old_committed = self.committed.lock().unwrap().take();
+                let old_committed = self.committed.lock().take();
                 drop(old_committed);
             }
             return Ok(());
         };
-        let mut entries = std::mem::take(&mut *self.disposables.lock().unwrap());
+        let mut entries = std::mem::take(&mut *self.disposables.lock());
         if entries.is_empty() {
             if self.load_gen.load(Ordering::SeqCst) == gen {
-                let old_committed = self.committed.lock().unwrap().take();
+                let old_committed = self.committed.lock().take();
                 drop(old_committed);
             }
             return Ok(());
@@ -2608,7 +2572,7 @@ impl Fiber {
             let _effect_bg = effect_bg_guard;
             this.run_disposable_entries(entries).await;
             if this.load_gen.load(Ordering::SeqCst) == gen {
-                let old_committed = this.committed.lock().unwrap().take();
+                let old_committed = this.committed.lock().take();
                 drop(old_committed);
             }
             drop(bg_guard);
@@ -2639,7 +2603,7 @@ impl Fiber {
             return false;
         }
         {
-            let gate = self.effect_gate.lock().unwrap();
+            let gate = self.effect_gate.lock();
             if !gate.closed || gate.in_flight != 0 {
                 return false;
             }
@@ -2647,13 +2611,13 @@ impl Fiber {
         if self.effect_bg_cleanups.load(Ordering::SeqCst) != 0 {
             return false;
         }
-        if !self.disposables.lock().unwrap().is_empty() {
+        if !self.disposables.lock().is_empty() {
             return false;
         }
-        if !self.native_tasks.lock().unwrap().is_empty() {
+        if !self.native_tasks.lock().is_empty() {
             return false;
         }
-        if self.committed.lock().unwrap().is_some() || self.running.lock().unwrap().is_some() {
+        if self.committed.lock().is_some() || self.running.lock().is_some() {
             return false;
         }
         self.store.impls_owned_by_with_realm(self).is_empty()
@@ -2679,9 +2643,9 @@ impl Fiber {
         if self.is_disposed() {
             self.dispose_effects().await;
             self.wait_effect_background_cleanups().await;
-            let old_committed = self.committed.lock().unwrap().take();
+            let old_committed = self.committed.lock().take();
             drop(old_committed);
-            *self.running.lock().unwrap() = None;
+            *self.running.lock() = None;
             self.set_state(FiberState::Disposed);
             return;
         }
@@ -2691,7 +2655,7 @@ impl Fiber {
             .await
             .is_err()
         {
-            *self.running.lock().unwrap() = None;
+            *self.running.lock() = None;
             let next = if self.is_disposed() {
                 FiberState::Disposed
             } else {
@@ -2700,12 +2664,12 @@ impl Fiber {
             self.set_state(next);
             return;
         }
-        *self.running.lock().unwrap() = None;
+        *self.running.lock() = None;
         let next = if self.is_disposed() {
             FiberState::Disposed
         } else {
             self.open_effects();
-            if self.error.lock().unwrap().is_some() {
+            if self.error.lock().is_some() {
                 FiberState::Failed
             } else {
                 FiberState::Pending
@@ -2821,7 +2785,7 @@ impl Fiber {
     async fn dispose_effects(self: &Arc<Self>) {
         let name = self.name();
         loop {
-            let Some(entry) = self.disposables.lock().unwrap().pop() else {
+            let Some(entry) = self.disposables.lock().pop() else {
                 break;
             };
             self.run_disposable_entry(&name, entry).await;
@@ -2836,7 +2800,7 @@ impl Fiber {
     }
 
     async fn run_disposable_entry(self: &Arc<Self>, name: &str, entry: EffectEntry) {
-        let Some(item) = entry.cell.lock().unwrap().take() else {
+        let Some(item) = entry.cell.lock().take() else {
             return;
         };
         let owner = Arc::downgrade(self);
@@ -2883,7 +2847,7 @@ impl Fiber {
         if self.runtime.is_none() {
             return Err("cannot restart root fiber".into());
         }
-        let old_err = self.error.lock().unwrap().take();
+        let old_err = self.error.lock().take();
         drop(old_err);
         self.revision.fetch_add(1, Ordering::SeqCst);
         self.refresh_desired();
@@ -2943,7 +2907,7 @@ impl Fiber {
         let Some(ctx) = self.ctx_opt() else {
             return Ok(None);
         };
-        let old_resolved = self.resolved.lock().unwrap().clone();
+        let old_resolved = self.resolved.lock().clone();
         let segments: Vec<Vec<String>> = volatile_paths
             .iter()
             .map(|p| crate::split_path(p))
@@ -2980,7 +2944,7 @@ impl Fiber {
             return Err("cannot update root fiber".into());
         }
         let my_rev = self.update_rev.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut resolved_for_loaded: Option<Config> = if self.running.lock().unwrap().is_some() {
+        let mut resolved_for_loaded: Option<Config> = if self.running.lock().is_some() {
             let Some(runtime) = self.runtime.clone() else {
                 return Err("fiber 没有 runtime：无法解析配置".into());
             };
@@ -3004,7 +2968,7 @@ impl Fiber {
             if self.is_disposed() {
                 return Err("cannot update disposed fiber".into());
             }
-            let now_loaded = self.running.lock().unwrap().is_some();
+            let now_loaded = self.running.lock().is_some();
             if now_loaded && resolved_for_loaded.is_none() {
                 drop(_commit);
                 let Some(runtime) = self.runtime.clone() else {
@@ -3024,7 +2988,7 @@ impl Fiber {
                 .clone()
                 .unwrap_or_else(|| config.clone());
             let latest = {
-                let mut committed_rev = self.committed_rev.lock().unwrap();
+                let mut committed_rev = self.committed_rev.lock();
                 if my_rev > *committed_rev {
                     *committed_rev = my_rev;
                     true
@@ -3042,22 +3006,22 @@ impl Fiber {
                 };
                 let mut snap_for_chain = None;
                 {
-                    let mut rb = self.update_rollback.lock().unwrap();
+                    let mut rb = self.update_rollback.lock();
                     let pre_commit = now_loaded.then(|| UpdateSnapshot {
-                        config: self.config.lock().unwrap().clone(),
-                        resolved: self.resolved.lock().unwrap().clone(),
-                        volatile: self.volatile.lock().unwrap().clone(),
+                        config: self.config.lock().clone(),
+                        resolved: self.resolved.lock().clone(),
+                        volatile: self.volatile.lock().clone(),
                     });
-                    *self.config.lock().unwrap() = config.clone();
+                    *self.config.lock() = config.clone();
                     if now_loaded {
-                        *self.resolved.lock().unwrap() = current_resolved.clone();
+                        *self.resolved.lock() = current_resolved.clone();
                         if let Some(table) = new_volatile {
-                            *self.volatile.lock().unwrap() = table;
+                            *self.volatile.lock() = table;
                         }
                         let snap = UpdateSnapshot {
                             config: config.clone(),
-                            resolved: self.resolved.lock().unwrap().clone(),
-                            volatile: self.volatile.lock().unwrap().clone(),
+                            resolved: self.resolved.lock().clone(),
+                            volatile: self.volatile.lock().clone(),
                         };
                         if rb.in_flight.is_empty() {
                             let base_rev = rb.live_rev;
@@ -3081,14 +3045,14 @@ impl Fiber {
                                 UpdateSnapshot {
                                     config: config.clone(),
                                     resolved: current_resolved.clone(),
-                                    volatile: self.volatile.lock().unwrap().clone(),
+                                    volatile: self.volatile.lock().clone(),
                                 },
                             ));
                         }
                     }
                 }
                 if let Some(snap) = snap_for_chain {
-                    self.quiescence.lock().unwrap().active_chains += 1;
+                    self.quiescence.lock().active_chains += 1;
                     chain = Some(UpdateChain {
                         fiber: self.clone(),
                         rev: my_rev,
@@ -3096,7 +3060,7 @@ impl Fiber {
                         settled: false,
                     });
                 }
-                *self.error.lock().unwrap() = None;
+                *self.error.lock() = None;
                 did_commit = true;
                 self.store.fire_commit(self, &config, no_save);
                 self.store.fire_commit_async(self, &config, no_save).await;
@@ -3179,7 +3143,7 @@ impl Fiber {
             tokio::pin!(notified);
             notified.as_mut().enable();
             {
-                let q = self.quiescence.lock().unwrap();
+                let q = self.quiescence.lock();
                 if q.active_chains == 0 && !q.replay_owed && !q.replay_scheduled {
                     return;
                 }
@@ -3189,10 +3153,10 @@ impl Fiber {
     }
 
     fn finish_update_chain(self: &Arc<Self>, rev: u64) {
-        let live_rev = self.update_rollback.lock().unwrap().live_rev;
+        let live_rev = self.update_rollback.lock().live_rev;
         let disposed = self.is_disposed();
         let (should_schedule, should_notify) = {
-            let mut q = self.quiescence.lock().unwrap();
+            let mut q = self.quiescence.lock();
             q.active_chains = q.active_chains.saturating_sub(1);
             if disposed || q.disposed {
                 q.disposed = true;
@@ -3228,7 +3192,7 @@ impl Fiber {
             }
             Err(_) => {
                 {
-                    let mut q = self.quiescence.lock().unwrap();
+                    let mut q = self.quiescence.lock();
                     q.replay_owed = false;
                     q.replay_scheduled = false;
                 }
@@ -3246,7 +3210,7 @@ impl Fiber {
                 let panicking = std::thread::panicking();
                 let disposed = self.fiber.is_disposed();
                 let should_reschedule = {
-                    let mut q = self.fiber.quiescence.lock().unwrap();
+                    let mut q = self.fiber.quiescence.lock();
                     q.replay_scheduled = false;
                     if panicking || disposed || q.disposed {
                         q.disposed |= disposed;
@@ -3272,7 +3236,7 @@ impl Fiber {
         let _gate = self.replay_gate.lock().await;
         loop {
             {
-                let mut q = self.quiescence.lock().unwrap();
+                let mut q = self.quiescence.lock();
                 if self.is_disposed() || q.disposed {
                     q.disposed = true;
                     q.replay_owed = false;
@@ -3284,11 +3248,11 @@ impl Fiber {
                 q.replay_owed = false;
             }
             let Some(ctx) = self.ctx_opt() else { break };
-            if self.running.lock().unwrap().is_none() || self.is_disposed() {
+            if self.running.lock().is_none() || self.is_disposed() {
                 break;
             }
             let rev = self.update_rev.load(Ordering::SeqCst);
-            let resolved = self.resolved.lock().unwrap().clone();
+            let resolved = self.resolved.lock().clone();
             let tail_resolved = resolved.clone();
             let tail: BoxFuture<Ret> = Box::pin(async move { Some(Dyn::new(tail_resolved)) });
             let args: Args = vec![
@@ -3311,7 +3275,7 @@ impl Fiber {
                 break;
             }
             {
-                let mut q = self.quiescence.lock().unwrap();
+                let mut q = self.quiescence.lock();
                 if self.is_disposed() || q.disposed {
                     q.disposed = true;
                     q.replay_owed = false;
@@ -3435,7 +3399,7 @@ impl Fiber {
     fn begin_dispose(self: &Arc<Self>) -> bool {
         self.mark_effects_closed();
         let notify_quiesce = {
-            let mut q = self.quiescence.lock().unwrap();
+            let mut q = self.quiescence.lock();
             q.disposed = true;
             q.replay_owed = false;
             q.active_chains == 0 && !q.replay_scheduled
@@ -3453,8 +3417,8 @@ impl Fiber {
             self.record_cleanup_error(CleanupErrorKind::InternalCleanup, reason.clone());
             self.store.log(Level::Error, &self.name(), &reason);
         }
-        *self.desired.lock().unwrap() = None;
-        *self.error.lock().unwrap() = None;
+        *self.desired.lock() = None;
+        *self.error.lock() = None;
         if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.set_state(FiberState::Disposed);
         })) {
@@ -3530,9 +3494,9 @@ impl Fiber {
         } else {
             drain.dispose_effects().await;
         }
-        let old_committed = self.committed.lock().unwrap().take();
+        let old_committed = self.committed.lock().take();
         drop(old_committed);
-        *self.running.lock().unwrap() = None;
+        *self.running.lock() = None;
         if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.set_state(FiberState::Disposed);
         })) {
@@ -3547,8 +3511,8 @@ impl Fiber {
     }
 
     pub(crate) fn clear_context(&self) {
-        let old_ctx = self.ctx.lock().unwrap().take();
-        let old_weak = self.ctx_weak.lock().unwrap().take();
+        let old_ctx = self.ctx.lock().take();
+        let old_weak = self.ctx_weak.lock().take();
         drop(old_ctx);
         drop(old_weak);
     }
@@ -3567,7 +3531,7 @@ struct DisposeDone(Arc<Fiber>);
 
 impl Drop for DisposeDone {
     fn drop(&mut self) {
-        if let Some(handle) = self.0.parent_effect.lock().unwrap().take() {
+        if let Some(handle) = self.0.parent_effect.lock().take() {
             handle.detach();
         }
         if let Some(runtime) = &self.0.runtime {
@@ -3583,7 +3547,7 @@ fn merge_cleanup_errors(
     collector: &Arc<Mutex<Vec<(u64, CleanupError)>>>,
     include_synthetic_bg: bool,
 ) -> Vec<CleanupError> {
-    let collected = collector.lock().unwrap().clone();
+    let collected = collector.lock().clone();
     let mut numbered: Vec<(u64, CleanupError)> = Vec::new();
     let mut synthetic: Vec<CleanupError> = Vec::new();
     for (seq, err) in pre_existing.into_iter().chain(collected).chain(bg_errors) {
@@ -3611,7 +3575,7 @@ fn merge_cleanup_errors(
 
 fn effect_handle(owner: Weak<Fiber>, id: u64, cell: Arc<Mutex<Option<Disposable>>>) -> Disposable {
     Disposable::new(move || {
-        let taken = cell.lock().unwrap().take();
+        let taken = cell.lock().take();
         if let Some(owner) = owner.upgrade() {
             owner.remove_effect(id);
         }

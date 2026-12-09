@@ -14,6 +14,7 @@ mod policy;
 mod scope;
 mod store;
 mod stream;
+pub mod sync;
 mod trace;
 mod volatile;
 

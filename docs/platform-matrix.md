@@ -40,3 +40,6 @@
 | 流的正常 close、消费端放弃与提供者失败为三个互斥终态（含 fail_after_drain 保帧） | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/stream.rs` |
 | 宿主鉴权钩子仅由宿主控制面安装，插件句柄无法覆盖或清空 | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/call_auth.rs` |
 | 强类型 Client 最短路径默认经完整治理管线且 T1 与 T3 载体语义等价（已验证核心矩阵） | 通过 | 待验证 | 待验证 | 待验证 | `crates/sdk/tests/mental_model_contract.rs` / `examples/modular-service-host/tests/carrier_equivalence.rs` |
+| 内核锁毒化不传播：持锁线程 panic 后同一把锁继续服务 | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/lock_discipline.rs` |
+| 调试构建检测跨锁类的加锁顺序反转 | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/lock_discipline.rs` |
+| 宿主鉴权钩子的替换与撤销并发执行不死锁 | 通过 | 待验证 | 待验证 | 待验证 | `crates/core/tests/lock_discipline.rs` |

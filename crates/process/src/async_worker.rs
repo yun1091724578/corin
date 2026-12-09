@@ -1743,6 +1743,23 @@ mod tests {
     use super::*;
     use std::io::BufReader;
 
+    struct Latch(tokio::sync::watch::Sender<bool>);
+
+    impl Latch {
+        fn new() -> Self {
+            Self(tokio::sync::watch::channel(false).0)
+        }
+
+        fn open(&self) {
+            self.0.send_replace(true);
+        }
+
+        async fn wait(&self) {
+            let mut rx = self.0.subscribe();
+            let _ = rx.wait_for(|open| *open).await;
+        }
+    }
+
     struct PipeReader {
         rx: std::sync::mpsc::Receiver<Vec<u8>>,
         buf: Vec<u8>,
@@ -1782,7 +1799,7 @@ mod tests {
     }
 
     struct TestAsyncHandler {
-        started: Arc<Notify>,
+        started: Arc<Latch>,
     }
 
     impl AsyncWorkerHandler for TestAsyncHandler {
@@ -1799,7 +1816,7 @@ mod tests {
             Box::pin(async move {
                 match req.method.as_str() {
                     "slow" => {
-                        started.notify_waiters();
+                        started.open();
                         tokio::select! {
                             _ = cancel.cancelled() => Err(WireErrorPayload::host_cancel("unknown", "cancelled")),
                             _ = tokio::time::sleep(Duration::from_secs(5)) => Ok(serde_json::json!({"ok": true})),
@@ -1850,7 +1867,7 @@ mod tests {
     async fn async_worker_handles_concurrent_ping_cancel_and_stream() {
         let (host_tx, worker_rx) = std::sync::mpsc::channel();
         let (worker_tx, host_rx) = std::sync::mpsc::channel();
-        let started = Arc::new(Notify::new());
+        let started = Arc::new(Latch::new());
         let handler = TestAsyncHandler {
             started: started.clone(),
         };
@@ -1872,7 +1889,7 @@ mod tests {
         let hello = recv_frames(&host_rx);
         assert!(matches!(hello.first(), Some(WorkerToHost::Hello { .. })));
 
-        let entered = started.notified();
+        let entered = started.wait();
         send_frame(
             &host_tx,
             &HostToWorker::Req {
@@ -1957,9 +1974,9 @@ mod tests {
         }
 
         struct ConfigAndDrainHandler {
-            cfg_entered: Arc<Notify>,
-            cfg_release: Arc<Notify>,
-            slow_entered: Arc<Notify>,
+            cfg_entered: Arc<Latch>,
+            cfg_release: Arc<Latch>,
+            slow_entered: Arc<Latch>,
         }
 
         impl AsyncWorkerHandler for ConfigAndDrainHandler {
@@ -1975,8 +1992,8 @@ mod tests {
                 let entered = self.cfg_entered.clone();
                 let release = self.cfg_release.clone();
                 Box::pin(async move {
-                    entered.notify_waiters();
-                    release.notified().await;
+                    entered.open();
+                    release.wait().await;
                     Ok(())
                 })
             }
@@ -1990,7 +2007,7 @@ mod tests {
                 let slow_entered = self.slow_entered.clone();
                 Box::pin(async move {
                     if req.method == "drainable" {
-                        slow_entered.notify_waiters();
+                        slow_entered.open();
                         cancel.cancelled().await;
                         tokio::time::sleep(Duration::from_millis(20)).await;
                         Ok(serde_json::json!({"drained": true}))
@@ -2003,9 +2020,9 @@ mod tests {
 
         let (host_tx, worker_rx) = std::sync::mpsc::channel();
         let (worker_tx, host_rx) = std::sync::mpsc::channel();
-        let cfg_entered = Arc::new(Notify::new());
-        let cfg_release = Arc::new(Notify::new());
-        let slow_entered = Arc::new(Notify::new());
+        let cfg_entered = Arc::new(Latch::new());
+        let cfg_release = Arc::new(Latch::new());
+        let slow_entered = Arc::new(Latch::new());
         let handler = ConfigAndDrainHandler {
             cfg_entered: cfg_entered.clone(),
             cfg_release: cfg_release.clone(),
@@ -2040,7 +2057,7 @@ mod tests {
             other => panic!("expected Hello frame, got {other:?}"),
         }
 
-        let cfg_wait = cfg_entered.notified();
+        let cfg_wait = cfg_entered.wait();
         send_frame(
             &host_tx,
             &HostToWorker::Configure {
@@ -2052,7 +2069,7 @@ mod tests {
         send_frame(&host_tx, &HostToWorker::Ping { seq: 99 });
         let pong = recv_frames(&host_rx);
         assert!(matches!(pong.first(), Some(WorkerToHost::Pong { seq: 99 })));
-        cfg_release.notify_waiters();
+        cfg_release.open();
         let cfg_res = recv_frames(&host_rx);
         assert!(matches!(
             cfg_res.first(),
@@ -2089,7 +2106,7 @@ mod tests {
             Some(WorkerToHost::Res { id: 11, err: Some(e), .. }) if e.certainty == "not_executed"
         ));
 
-        let slow_wait = slow_entered.notified();
+        let slow_wait = slow_entered.wait();
         send_frame(
             &host_tx,
             &HostToWorker::Req {
@@ -2215,13 +2232,13 @@ mod tests {
 
         struct BrokenAfterOneWriter {
             writes: usize,
-            broken_notify: Arc<Notify>,
+            broken_notify: Arc<Latch>,
         }
         impl Write for BrokenAfterOneWriter {
             fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
                 self.writes += 1;
                 if self.writes > 1 {
-                    self.broken_notify.notify_waiters();
+                    self.broken_notify.open();
                     return Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken"));
                 }
                 Ok(buf.len())
@@ -2232,9 +2249,9 @@ mod tests {
         }
 
         let (host_tx2, worker_rx2) = std::sync::mpsc::channel();
-        let broken_notify = Arc::new(Notify::new());
+        let broken_notify = Arc::new(Latch::new());
         let broken_notify_w = broken_notify.clone();
-        let broken_wait = broken_notify.notified();
+        let broken_wait = broken_notify.wait();
         let cfg = AsyncWorkerConfig {
             outbound_queue_capacity: 8,
             ..AsyncWorkerConfig::default()
@@ -2839,7 +2856,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn extern_service_worker_adapter_request_deadline_and_shutdown_abort_stubborn_producer() {
         struct StubbornStreamSvc {
-            started: Arc<Notify>,
+            started: Arc<Latch>,
             dropped: Arc<AtomicBool>,
         }
         impl corin_core::ExternService for StubbornStreamSvc {
@@ -2875,7 +2892,7 @@ mod tests {
                 Box::pin(async move {
                     let _guard = DropFlag(dropped);
                     let _ = sink.send(serde_json::json!({ "started": true })).await;
-                    started.notify_waiters();
+                    started.open();
                     std::future::pending::<()>().await;
                     Ok(())
                 })
@@ -2883,7 +2900,7 @@ mod tests {
         }
 
         {
-            let started = Arc::new(Notify::new());
+            let started = Arc::new(Latch::new());
             let dropped = Arc::new(AtomicBool::new(false));
             let (host_tx, host_rx_reader) = std::sync::mpsc::channel::<Vec<u8>>();
             let (worker_tx, host_rx) = std::sync::mpsc::channel::<Vec<u8>>();
@@ -2908,9 +2925,8 @@ mod tests {
                 f.iter().any(|x| matches!(x, WorkerToHost::Hello { .. }))
             });
 
-            let entered = started.notified();
+            let entered = started.wait();
             tokio::pin!(entered);
-            entered.as_mut().enable();
             send_frame(
                 &host_tx,
                 &HostToWorker::ReqStream {
@@ -2951,7 +2967,7 @@ mod tests {
         }
 
         {
-            let started = Arc::new(Notify::new());
+            let started = Arc::new(Latch::new());
             let dropped = Arc::new(AtomicBool::new(false));
             let (host_tx, host_rx_reader) = std::sync::mpsc::channel::<Vec<u8>>();
             let (worker_tx, host_rx) = std::sync::mpsc::channel::<Vec<u8>>();
@@ -3012,7 +3028,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn extern_service_worker_adapter_cancel_followed_by_ok_eof_still_returns_host_cancel() {
         struct CloseOkOnCancelSvc {
-            post_eof_entered: Arc<Notify>,
+            post_eof_entered: Arc<Latch>,
         }
         impl corin_core::ExternService for CloseOkOnCancelSvc {
             fn service(&self) -> &str {
@@ -3051,7 +3067,7 @@ mod tests {
                         Ok(())
                     } else {
                         sink.close();
-                        post_eof_entered.notify_waiters();
+                        post_eof_entered.open();
                         ctx.cancel().cancelled().await;
                         Ok(())
                     }
@@ -3059,7 +3075,7 @@ mod tests {
             }
         }
 
-        let post_eof_entered = Arc::new(Notify::new());
+        let post_eof_entered = Arc::new(Latch::new());
         let (host_tx, host_rx_reader) = std::sync::mpsc::channel::<Vec<u8>>();
         let (worker_tx, host_rx) = std::sync::mpsc::channel::<Vec<u8>>();
         let adapter = ExternServiceWorkerAdapter::new(Arc::new(CloseOkOnCancelSvc {
@@ -3119,9 +3135,8 @@ mod tests {
             "cancel followed by Ok(()) EOF must still report host_cancel, got: {seen1:?}"
         );
 
-        let entered = post_eof_entered.notified();
+        let entered = post_eof_entered.wait();
         tokio::pin!(entered);
-        entered.as_mut().enable();
         send_frame(
             &host_tx,
             &HostToWorker::ReqStream {
@@ -3363,7 +3378,7 @@ mod tests {
         }
 
         struct BurstThenBlockHandler {
-            queued_chunks: Arc<Notify>,
+            queued_chunks: Arc<Latch>,
         }
 
         impl AsyncWorkerHandler for BurstThenBlockHandler {
@@ -3390,7 +3405,7 @@ mod tests {
                     for i in 1..=8u64 {
                         sink.send(serde_json::json!({ "seq": i })).await?;
                     }
-                    queued_chunks.notify_waiters();
+                    queued_chunks.open();
                     for i in 9..=32u64 {
                         sink.send(serde_json::json!({ "seq": i })).await?;
                     }
@@ -3410,7 +3425,7 @@ mod tests {
 
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let _gate_drop_guard = OpenGateOnDrop(gate.clone());
-        let queued_chunks = Arc::new(Notify::new());
+        let queued_chunks = Arc::new(Latch::new());
         let (host_tx, host_rx_reader) = std::sync::mpsc::channel::<Vec<u8>>();
         let (worker_tx, host_rx) = std::sync::mpsc::channel::<Vec<u8>>();
         let cfg = AsyncWorkerConfig {
@@ -3442,9 +3457,8 @@ mod tests {
             f.iter().any(|x| matches!(x, WorkerToHost::Hello { .. }))
         });
 
-        let ready = queued_chunks.notified();
+        let ready = queued_chunks.wait();
         tokio::pin!(ready);
-        ready.as_mut().enable();
         send_frame(
             &host_tx,
             &HostToWorker::ReqStream {
@@ -3599,10 +3613,10 @@ mod tests {
     async fn non_cooperative_blocking_producer_hands_off_to_reaper_and_shutdown_reports_timed_out()
     {
         let block_gate = Arc::new((Mutex::new(false), Condvar::new()));
-        let blocking_entered = Arc::new(Notify::new());
+        let blocking_entered = Arc::new(Latch::new());
 
         struct BlockingDropSvc {
-            entered: Arc<Notify>,
+            entered: Arc<Latch>,
             gate: Arc<(Mutex<bool>, Condvar)>,
         }
         impl corin_core::ExternService for BlockingDropSvc {
@@ -3638,7 +3652,7 @@ mod tests {
                 Box::pin(async move {
                     let _ = sink.send(serde_json::json!({ "ready": true })).await;
                     tokio::task::yield_now().await;
-                    entered.notify_waiters();
+                    entered.open();
                     let (lock, cv) = &*gate;
                     let mut open = lock.lock().unwrap();
                     while !*open {
@@ -3683,9 +3697,8 @@ mod tests {
             f.iter().any(|x| matches!(x, WorkerToHost::Hello { .. }))
         });
 
-        let entered_fut = blocking_entered.notified();
+        let entered_fut = blocking_entered.wait();
         tokio::pin!(entered_fut);
-        entered_fut.as_mut().enable();
         send_frame(
             &host_tx,
             &HostToWorker::ReqStream {
@@ -3749,8 +3762,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancel_interrupts_stream_send_when_outbound_full_and_writer_blocked() {
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
-        let producer_cancelled = Arc::new(Notify::new());
-        let sent_enough = Arc::new(Notify::new());
+        let producer_cancelled = Arc::new(Latch::new());
+        let sent_enough = Arc::new(Latch::new());
 
         struct ReleaseOnDrop(Arc<(Mutex<bool>, Condvar)>);
         impl Drop for ReleaseOnDrop {
@@ -3788,8 +3801,8 @@ mod tests {
         }
 
         struct BurstSvc {
-            sent_enough: Arc<Notify>,
-            producer_cancelled: Arc<Notify>,
+            sent_enough: Arc<Latch>,
+            producer_cancelled: Arc<Latch>,
         }
         impl corin_core::ExternService for BurstSvc {
             fn service(&self) -> &str {
@@ -3832,7 +3845,7 @@ mod tests {
                         tokio::select! {
                             biased;
                             _ = cancel.cancelled() => {
-                                producer_cancelled.notify_waiters();
+                                producer_cancelled.open();
                                 return Err(Box::new(
                                     corin_core::ErrorPayload::new("producer observed cancel")
                                         .with_code("host_cancel")
@@ -3846,13 +3859,13 @@ mod tests {
                                     break;
                                 }
                                 if i == 10 {
-                                    sent_enough.notify_waiters();
+                                    sent_enough.open();
                                 }
                             }
                         }
                     }
                     cancel.cancelled().await;
-                    producer_cancelled.notify_waiters();
+                    producer_cancelled.open();
                     Ok(())
                 })
             }
@@ -3891,9 +3904,8 @@ mod tests {
             f.iter().any(|x| matches!(x, WorkerToHost::Hello { .. }))
         });
 
-        let ready = sent_enough.notified();
+        let ready = sent_enough.wait();
         tokio::pin!(ready);
-        ready.as_mut().enable();
         send_frame(
             &host_tx,
             &HostToWorker::ReqStream {
@@ -3913,9 +3925,8 @@ mod tests {
             .expect("burst producer must saturate outbound queue");
         tokio::time::sleep(Duration::from_millis(15)).await;
 
-        let cancel_seen = producer_cancelled.notified();
+        let cancel_seen = producer_cancelled.wait();
         tokio::pin!(cancel_seen);
-        cancel_seen.as_mut().enable();
         send_frame(
             &host_tx,
             &HostToWorker::Cancel {
@@ -4069,8 +4080,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn blocked_writer_and_full_outbound_never_block_control_dispatch_loop() {
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
-        let saturated = Arc::new(Notify::new());
-        let second_cancelled = Arc::new(Notify::new());
+        let saturated = Arc::new(Latch::new());
+        let second_cancelled = Arc::new(Latch::new());
 
         struct ReleaseOnDrop(Arc<(Mutex<bool>, Condvar)>);
         impl Drop for ReleaseOnDrop {
@@ -4108,8 +4119,8 @@ mod tests {
         }
 
         struct ControlLivenessHandler {
-            saturated: Arc<Notify>,
-            second_cancelled: Arc<Notify>,
+            saturated: Arc<Latch>,
+            second_cancelled: Arc<Latch>,
         }
         impl AsyncWorkerHandler for ControlLivenessHandler {
             fn capabilities(&self) -> Vec<String> {
@@ -4125,7 +4136,7 @@ mod tests {
                 Box::pin(async move {
                     if req.method == "wait_cancel" {
                         cancel.cancelled().await;
-                        cancelled_notify.notify_waiters();
+                        cancelled_notify.open();
                         return Err(WireErrorPayload::host_cancel("unknown", "cancelled"));
                     }
                     Ok(req.args)
@@ -4142,7 +4153,7 @@ mod tests {
                 Box::pin(async move {
                     for i in 1u64..=32 {
                         if i == 9 {
-                            saturated.notify_waiters();
+                            saturated.open();
                         }
                         if sender.send(Value::from(i)).await.is_err() {
                             return Err(WireErrorPayload::host_cancel("unknown", "cancelled"));
@@ -4188,9 +4199,8 @@ mod tests {
             f.iter().any(|x| matches!(x, WorkerToHost::Hello { .. }))
         });
 
-        let sat_fut = saturated.notified();
+        let sat_fut = saturated.wait();
         tokio::pin!(sat_fut);
-        sat_fut.as_mut().enable();
         send_frame(
             &host_tx,
             &HostToWorker::ReqStream {
@@ -4264,9 +4274,8 @@ mod tests {
             },
         );
 
-        let cancel_82 = second_cancelled.notified();
+        let cancel_82 = second_cancelled.wait();
         tokio::pin!(cancel_82);
-        cancel_82.as_mut().enable();
         send_frame(
             &host_tx,
             &HostToWorker::Cancel {
@@ -4304,12 +4313,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cloned_stream_sender_cannot_enqueue_chunks_after_stream_end() {
-        let late_send_failed = Arc::new(Notify::new());
-        let trigger_late_send = Arc::new(Notify::new());
+        let late_send_failed = Arc::new(Latch::new());
+        let trigger_late_send = Arc::new(Latch::new());
 
         struct StrayCloneHandler {
-            trigger: Arc<Notify>,
-            failed: Arc<Notify>,
+            trigger: Arc<Latch>,
+            failed: Arc<Latch>,
         }
         impl AsyncWorkerHandler for StrayCloneHandler {
             fn capabilities(&self) -> Vec<String> {
@@ -4336,7 +4345,7 @@ mod tests {
                     sender.send(Value::from("before-end")).await?;
                     let stray = sender.clone();
                     tokio::spawn(async move {
-                        trigger.notified().await;
+                        trigger.wait().await;
                         let send_err = stray
                             .send(Value::from("illegal-after-end"))
                             .await
@@ -4347,7 +4356,7 @@ mod tests {
                             .await
                             .expect_err("cloned try_send_draining must fail after StreamEnd");
                         assert_eq!(drain_err.category, "transport");
-                        failed.notify_waiters();
+                        failed.open();
                     });
                     Ok(())
                 })
@@ -4403,10 +4412,9 @@ mod tests {
             "expected pre-end chunk: {first_frames:?}"
         );
 
-        let done = late_send_failed.notified();
+        let done = late_send_failed.wait();
         tokio::pin!(done);
-        done.as_mut().enable();
-        trigger_late_send.notify_waiters();
+        trigger_late_send.open();
         tokio::time::timeout(Duration::from_secs(2), done)
             .await
             .expect("stray clone must fail immediately against closed stream fence");
