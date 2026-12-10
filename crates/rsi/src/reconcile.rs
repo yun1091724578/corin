@@ -1,7 +1,8 @@
 //! 声明式期望变体清单与事务化路由对账。
 //!
-//! 吸收声明式配置即数据与事务化替换报告的设计思想，但在 Corin 中以 T3 独立进程与
-//! [`VersionRouter`] 权重作为执行面，失败时原子回滚到对账前权重快照。
+//! 吸收声明式配置即数据与事务化替换报告的设计思想，在 Corin 中以 T3 独立进程与
+//! [`VersionRouter`] 权重作为执行面。校验失败时不触碰路由器；校验通过后由路由器在同一把锁内
+//! 整体提交整份清单（含服务键变更与旧版本排空），读者与并发对账都不会观察到半成品状态。
 
 use crate::router::VersionRouter;
 use serde::{Deserialize, Serialize};
@@ -44,7 +45,8 @@ pub struct ReconcileReport {
     pub outcome: ReconcileOutcome,
     /// 新增或更新权重的版本列表。
     pub updated: Vec<String>,
-    /// 被置零排空的旧版本列表。
+    /// 被置为排空状态的旧版本列表（与 [`VersionRouter::begin_drain`] 语义一致，可用
+    /// [`VersionRouter::wait_drained`] 等待）。
     pub drained: Vec<String>,
     /// 若被中止，记录原因。
     pub reason: Option<String>,
@@ -98,27 +100,11 @@ pub fn reconcile_router_weights(router: &VersionRouter, spec: &DesiredSpec) -> R
         };
     }
 
-    let current = router.weights();
-    let mut updated = Vec::new();
-    let mut drained = Vec::new();
-
-    for (ver, vspec) in &desired_map {
-        let same = current.get(*ver).copied() == Some(vspec.weight);
-        if !same {
-            router.register(
-                vspec.version.clone(),
-                vspec.service_key.clone(),
-                vspec.weight,
-            );
-            updated.push(vspec.version.clone());
-        }
-    }
-    for (existing_ver, existing_weight) in &current {
-        if !desired_map.contains_key(existing_ver.as_str()) && *existing_weight > 0 {
-            let _ = router.set_weight(existing_ver, 0);
-            drained.push(existing_ver.clone());
-        }
-    }
+    let desired: Vec<(&str, &str, u32)> = desired_map
+        .values()
+        .map(|v| (v.version.as_str(), v.service_key.as_str(), v.weight))
+        .collect();
+    let (updated, drained) = router.apply_desired(&desired);
 
     let outcome = if updated.is_empty() && drained.is_empty() {
         ReconcileOutcome::Skipped

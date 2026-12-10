@@ -347,7 +347,7 @@ impl ManagedChild {
         }
         if let Some(child) = self.child.as_mut() {
             #[cfg(unix)]
-            signal_process_group(child.id(), 9);
+            let _ = signal_process_group(child.id(), POSIX_SIGKILL);
             let _ = child.kill();
         }
     }
@@ -377,18 +377,19 @@ impl Drop for ManagedChild {
     }
 }
 
+/// Send `sig` to the whole process group led by `pid`. Returns `true` when at least one process in
+/// the group still exists to receive it (`kill(-pgid, sig) == 0`); `sig == 0` is a pure liveness probe.
 #[cfg(unix)]
-fn signal_process_group(pid: u32, sig: i32) {
+fn signal_process_group(pid: u32, sig: i32) -> bool {
     extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
     if let Ok(pgid) = i32::try_from(pid) {
         if pgid > 0 {
-            unsafe {
-                let _ = kill(-pgid, sig);
-            }
+            return unsafe { kill(-pgid, sig) } == 0;
         }
     }
+    false
 }
 
 #[cfg(windows)]
@@ -416,13 +417,19 @@ pub fn kill_process_tree(child: &mut Child) {
 const POSIX_SIGTERM: i32 = 15;
 #[cfg(unix)]
 const POSIX_SIGKILL: i32 = 9;
+#[cfg(unix)]
+const POSIX_SIGNAL_PROBE: i32 = 0;
 
+/// Terminate the managed process group: SIGTERM, then wait until **every** process in the group is
+/// gone (not just the leader) before declaring success; escalate to SIGKILL for any survivors.
 #[cfg(unix)]
 pub fn kill_process_tree(child: &mut Child) {
     let pid = child.id();
     signal_process_group(pid, POSIX_SIGTERM);
     for _ in 0..10 {
-        if let Ok(Some(_)) = child.try_wait() {
+        let _ = child.try_wait();
+        if !signal_process_group(pid, POSIX_SIGNAL_PROBE) {
+            let _ = child.wait();
             return;
         }
         std::thread::sleep(Duration::from_millis(10));

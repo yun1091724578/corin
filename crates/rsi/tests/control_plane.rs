@@ -137,3 +137,67 @@ fn reconcile_router_weights_is_declarative_and_aborts_atomically_on_invalid_spec
     assert_eq!(router.weights().get("v1").copied(), Some(0));
     assert_eq!(router.weights().get("v2").copied(), Some(100));
 }
+
+#[test]
+fn reconcile_detects_service_key_change_and_retargets_new_leases() {
+    let router = VersionRouter::new();
+    let spec = |key: &str| DesiredSpec {
+        variants: vec![VariantSpec {
+            version: "v1".into(),
+            service_key: key.into(),
+            weight: 100,
+        }],
+    };
+    assert_eq!(
+        reconcile_router_weights(&router, &spec("old")).outcome,
+        ReconcileOutcome::Replaced
+    );
+    let report = reconcile_router_weights(&router, &spec("new"));
+    assert_eq!(report.outcome, ReconcileOutcome::Replaced);
+    assert_eq!(report.updated, vec!["v1".to_string()]);
+    let lease = router.acquire("s").unwrap();
+    assert_eq!(lease.service_key(), "new");
+}
+
+#[tokio::test]
+async fn reconcile_drains_removed_versions_with_router_drain_semantics() {
+    let router = VersionRouter::new();
+    let only = |version: &str| DesiredSpec {
+        variants: vec![VariantSpec {
+            version: version.into(),
+            service_key: format!("solver@{version}"),
+            weight: 100,
+        }],
+    };
+    reconcile_router_weights(&router, &only("v1"));
+    let old = router.acquire("pinned").unwrap();
+    assert_eq!(old.version(), "v1");
+
+    let report = reconcile_router_weights(&router, &only("v2"));
+    assert_eq!(report.drained, vec!["v1".to_string()]);
+    assert_eq!(
+        reconcile_router_weights(&router, &only("v2")).outcome,
+        ReconcileOutcome::Skipped,
+        "re-applying the same manifest must be idempotent"
+    );
+
+    let waiter = {
+        let router = router.clone();
+        tokio::spawn(async move { router.wait_drained("v1").await })
+    };
+    tokio::task::yield_now().await;
+    assert!(!waiter.is_finished(), "must wait for in-flight v1 lease");
+    drop(old);
+    tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+        .await
+        .expect("reported drained version must be waitable")
+        .unwrap()
+        .unwrap();
+
+    let next = router.acquire("pinned").unwrap();
+    assert_eq!(
+        next.version(),
+        "v2",
+        "session pinned to a drained version must move to the new version"
+    );
+}

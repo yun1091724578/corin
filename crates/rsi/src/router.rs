@@ -167,17 +167,72 @@ impl VersionRouter {
                 .versions
                 .get_mut(version)
                 .ok_or_else(|| format!("cannot drain unknown version {version:?}"))?;
-            slot.weight = 0;
-            slot.draining = true;
-            if slot.in_flight == 0 {
-                slot.drained = true;
-            }
-            slot.in_flight == 0
+            mark_draining(slot)
         };
         if notify {
             self.inner.drained_notify.notify_waiters();
         }
         Ok(())
+    }
+
+    /// Atomically apply a validated desired variant set under a single router lock.
+    ///
+    /// A variant counts as unchanged only when its `service_key` and `weight` both match and it is
+    /// not draining. Registered versions absent from `desired` go through the same
+    /// [`VersionRouter::begin_drain`] state transition, so pinned sessions stop resurrecting them
+    /// and [`VersionRouter::wait_drained`] can wait for them. Readers never observe a partially
+    /// applied manifest. Returns `(updated, drained)` version names.
+    pub(crate) fn apply_desired(
+        &self,
+        desired: &[(&str, &str, u32)],
+    ) -> (Vec<String>, Vec<String>) {
+        let mut updated = Vec::new();
+        let mut drained = Vec::new();
+        let notify = {
+            let mut state = self.inner.state.lock();
+            let mut notify = false;
+            for &(version, service_key, weight) in desired {
+                match state.versions.get_mut(version) {
+                    Some(slot)
+                        if !slot.draining
+                            && slot.weight == weight
+                            && &*slot.service_key == service_key => {}
+                    Some(slot) => {
+                        notify |= slot.draining;
+                        slot.service_key = Arc::from(service_key);
+                        slot.weight = weight;
+                        slot.draining = false;
+                        slot.drained = false;
+                        updated.push(version.to_string());
+                    }
+                    None => {
+                        state.versions.insert(
+                            version.to_string(),
+                            VersionSlot {
+                                service_key: Arc::from(service_key),
+                                weight,
+                                draining: false,
+                                drained: false,
+                                in_flight: 0,
+                            },
+                        );
+                        updated.push(version.to_string());
+                    }
+                }
+            }
+            for (name, slot) in state.versions.iter_mut() {
+                if slot.draining || desired.iter().any(|(v, _, _)| *v == name.as_str()) {
+                    continue;
+                }
+                notify |= mark_draining(slot);
+                drained.push(name.clone());
+            }
+            notify
+        };
+        if notify {
+            self.inner.drained_notify.notify_waiters();
+        }
+        (updated, drained)
     }
 
     pub async fn wait_drained(&self, version: &str) -> Result<(), String> {
@@ -300,6 +355,15 @@ impl VersionRouter {
             .map(|slot| slot.in_flight)
             .unwrap_or(0)
     }
+}
+
+fn mark_draining(slot: &mut VersionSlot) -> bool {
+    slot.weight = 0;
+    slot.draining = true;
+    if slot.in_flight == 0 {
+        slot.drained = true;
+    }
+    slot.in_flight == 0
 }
 
 fn pick_weighted(

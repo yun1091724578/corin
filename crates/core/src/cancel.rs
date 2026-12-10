@@ -5,6 +5,10 @@
 //! - [`CancelToken::cancel`] **幂等**，并迭代级联取消全部派生子令牌（防环、防栈溢出）；
 //! - [`CancelToken::cancelled`] 挂起直到取消；**已取消时立即就绪**。
 //!
+//! 引用拓扑：父节点仅弱引用子节点（丢弃子令牌即可回收），子节点强引用其父节点。
+//! 因此只要叶子令牌仍存活，其到根的整条祖先链就存活，中间令牌句柄被释放不会切断取消传播；
+//! 令牌取消后立即释放对祖先的强引用。
+//!
 //! 内核本身不因取消而强杀阻塞系统调用，而是将令牌随 `CallContext` / `Call` 传给提供者与载体层协作结算。
 
 use crate::sync::Mutex;
@@ -22,6 +26,9 @@ struct Inner {
     cancelled: AtomicBool,
     notify: tokio::sync::Notify,
     children: Mutex<Vec<Weak<Inner>>>,
+    /// Strong upward links keep every ancestor alive while this token is alive, so dropping an
+    /// intermediate token handle never breaks cascade from the root.
+    parents: Mutex<Vec<Arc<Inner>>>,
 }
 
 impl CancelToken {
@@ -37,6 +44,7 @@ impl CancelToken {
                 cancelled: AtomicBool::new(true),
                 notify: tokio::sync::Notify::new(),
                 children: Mutex::new(Vec::new()),
+                parents: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -84,6 +92,8 @@ impl CancelToken {
         };
         if already {
             child.cancel();
+        } else {
+            child.inner.parents.lock().push(Arc::clone(&self.inner));
         }
     }
 
@@ -98,6 +108,7 @@ impl CancelToken {
                 let mut guard = node.children.lock();
                 std::mem::take(&mut *guard)
             };
+            drop(std::mem::take(&mut *node.parents.lock()));
             node.notify.notify_waiters();
             for weak in children {
                 if let Some(child) = weak.upgrade() {
@@ -131,5 +142,48 @@ impl std::fmt::Debug for CancelToken {
         f.debug_struct("CancelToken")
             .field("cancelled", &self.is_cancelled())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_cancel_reaches_leaf_after_intermediate_handles_are_dropped() {
+        let root = CancelToken::new();
+        let leaf = root.child().child();
+        let combined_leaf = CancelToken::link_all([&root.child()]).child();
+        root.cancel();
+        assert!(leaf.is_cancelled(), "grandchild must observe root cancel");
+        assert!(
+            combined_leaf.is_cancelled(),
+            "link_all descendant must observe root cancel"
+        );
+    }
+
+    #[test]
+    fn dropping_a_child_does_not_leak_it_through_parent() {
+        let root = CancelToken::new();
+        let child = root.child();
+        let weak = Arc::downgrade(&child.inner);
+        drop(child);
+        assert!(
+            weak.upgrade().is_none(),
+            "parent must only hold weak links to children"
+        );
+    }
+
+    #[test]
+    fn cancelled_token_releases_its_ancestors() {
+        let root = CancelToken::new();
+        let weak_root = Arc::downgrade(&root.inner);
+        let leaf = root.child();
+        leaf.cancel();
+        drop(root);
+        assert!(
+            weak_root.upgrade().is_none(),
+            "cancelled leaf must not pin its ancestors"
+        );
     }
 }
