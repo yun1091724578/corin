@@ -11,6 +11,10 @@
 
 ## 版本摘要
 
+- **`1.3.0`**（tag `v1.3.0`）：
+  - **注册表并发快照与实例隔离**：`provide_checked` 单次读取并返回通过谓词校验的同一份值；`Impl` 引入单调注册 ID，卸载清理仅移除旧注册实例自身的依赖与提交记录，不误删同槽位新注册实例。
+  - **T3 协议分帧与 JSON Schema 严格语义**：`read_bounded_line` 使恰好等于上限的 CRLF 边界与读取分块无关；本地 `$ref` 按 RFC 6901 支持数组下标；`integer`、`const`、`enum`、`uniqueItems` 与混合整数/浮点边界比较全部改为无精度损失的数学数值语义。
+  - **审计落盘与 Windows GNU 文档测试**：`AuditLedger::append` 写入后调用 `sync_data()` 确保崩溃持久性；`cargo.cmd` 为 `RUSTDOCFLAGS` 补齐 Windows GNU 自包含链接参数。
 - **`1.2.1`**（tag `v1.2.1`）：
   - **取消级联与进程树清理修复**：`CancelToken` 维护向上强引用链并在取消时立即释放，修复中间派生句柄 drop 后祖先 `cancel()` 无法抵达叶子令牌的问题；Unix `kill_process_tree` 改为按完整进程组探测存活成员（`kill(-pgid, 0)`）并先收割组长僵尸，避免组长先退出时跳过后代强杀。
   - **RSI 路由对账原子化与排空语义统一**：`VersionRouter::apply_desired` 在单把锁内同时比对 `service_key` 与权重并以 `mark_draining` 语义排空移除版本，消除对账窗口内的零权重瞬间与仅改 `service_key` 被跳过的问题。
