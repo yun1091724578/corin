@@ -11,6 +11,9 @@
 
 ## 版本摘要
 
+- **`1.2.1`**（tag `v1.2.1`）：
+  - **取消级联与进程树清理修复**：`CancelToken` 维护向上强引用链并在取消时立即释放，修复中间派生句柄 drop 后祖先 `cancel()` 无法抵达叶子令牌的问题；Unix `kill_process_tree` 改为按完整进程组探测存活成员（`kill(-pgid, 0)`）并先收割组长僵尸，避免组长先退出时跳过后代强杀。
+  - **RSI 路由对账原子化与排空语义统一**：`VersionRouter::apply_desired` 在单把锁内同时比对 `service_key` 与权重并以 `mark_draining` 语义排空移除版本，消除对账窗口内的零权重瞬间与仅改 `service_key` 被跳过的问题。
 - **`1.2.0`**（tag `v1.2.0`）：
   - **公开契约面 rustdoc 与 SDK 可编译 doctest**：全面恢复 `corin-core`、`corin-macros`、`corin-process`、`corin` 一线公开 API 契约文档（`ErrorPayload`、`MethodAllowList`、`AsyncStream`/`StreamSink`、`CancelToken`、`CallInterceptor`、`TraceSink`、`App`、`Ctx`、`FiberState`、`Plugin`、`SandboxPolicy`、`WorkerSpec`、`ProcessServiceConfig` 及全部过程宏），并在 `corin` SDK 根目录提供可编译运行的 `GreeterClient` 最短路径 doctest。
   - **文档与 doctest 硬门禁**：`cargo xtask ci` 新增 `rustdoc` 门禁（`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` + `cargo test --doc --workspace --locked`），确保 docs.rs 零断链、零警告且示例代码永不漂移。

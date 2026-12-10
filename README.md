@@ -2,7 +2,7 @@
 
 Rust 确定性插件运行时与跨载体服务框架：确定性生命周期监督树（Fiber）+ 强类型跨载体服务契约（T1 / T3）+ 统一治理控制面。
 
-> 心智模型受 [Cordis](https://github.com/shigma/cordis) 与 Erlang/OTP 启发，现以独立品牌 **Corin `1.2.0`** 面向 Rust 双载体（T1 进程内 / T3 独立进程故障域）演进。
+> 心智模型受 [Cordis](https://github.com/shigma/cordis) 与 Erlang/OTP 启发，现以独立品牌 **Corin `1.2.1`** 面向 Rust 双载体（T1 进程内 / T3 独立进程故障域）演进。
 
 ## 使用者只需记住的 5 条核心规则（[ADR 0015](docs/adr/0015-mental-model-and-contract-convergence.md)）
 
@@ -85,7 +85,7 @@ Windows GNU 工具链（非 ASCII 路径 / 本地离线缓存）请使用 `.\car
 
 ## 发布状态与文档索引
 
-**可发布 crate（`1.2.0`）**：`corin-core`、`corin-macros`、`corin-process`、`corin`（库名 `corin`）。
+**可发布 crate（`1.2.1`）**：`corin-core`、`corin-macros`、`corin-process`、`corin`（库名 `corin`）。
 
 - 支持契约与证据索引：[`docs/support-contract.md`](docs/support-contract.md)
 - 平台实测矩阵快照：[`docs/platform-matrix.md`](docs/platform-matrix.md)
