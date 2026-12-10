@@ -828,9 +828,25 @@ impl Fiber {
         drop(old);
     }
 
-    pub(crate) fn remove_dep(&self, name: &str, realm: RealmId) {
-        self.remove_dependency(name, realm);
-        self.refresh_desired();
+    pub(crate) fn remove_dep_for_impl(&self, name: &str, realm: RealmId, impl_id: u64) {
+        let removed = {
+            let _graph = self.store.dependency_lock.lock();
+            let mut deps = self.deps.lock();
+            let key: (RealmId, Box<str>) = (realm, name.into());
+            if deps
+                .get(&key)
+                .is_some_and(|existing| existing.id == impl_id)
+            {
+                deps.remove(&key)
+            } else {
+                None
+            }
+        };
+        let did_remove = removed.is_some();
+        drop(removed);
+        if did_remove {
+            self.refresh_desired();
+        }
     }
 
     pub(super) fn remove_dependency(&self, name: &str, realm: RealmId) {
@@ -914,10 +930,17 @@ impl Fiber {
         }
     }
 
-    pub(crate) fn committed_remove(&self, name: &str, realm: RealmId) {
+    pub(crate) fn committed_remove_for_impl(&self, name: &str, realm: RealmId, impl_id: u64) {
         let removed = {
             let mut committed = self.committed.lock();
             committed.as_mut().and_then(|map| {
+                let matches = map
+                    .get(&realm)
+                    .and_then(|realm_map| realm_map.get(name))
+                    .is_some_and(|existing| existing.id == impl_id);
+                if !matches {
+                    return None;
+                }
                 let removed = map
                     .get_mut(&realm)
                     .and_then(|realm_map| realm_map.remove(name));

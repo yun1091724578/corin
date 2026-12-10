@@ -58,7 +58,10 @@ pub struct ServiceInfo {
     pub methods: Vec<String>,
 }
 
+static NEXT_IMPL_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 pub struct Impl {
+    pub(crate) id: u64,
     pub name: Box<str>,
     pub value: Mutex<Dyn>,
     pub fiber: Weak<Fiber>,
@@ -75,6 +78,7 @@ impl Impl {
         realm: RealmId,
     ) -> Self {
         Self {
+            id: NEXT_IMPL_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             name,
             value: Mutex::new(value),
             fiber,

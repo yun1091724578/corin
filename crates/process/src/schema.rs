@@ -88,6 +88,16 @@ pub fn validate_json_schema_definition(schema: &Value) -> std::result::Result<()
     validate_definition_at(schema, schema, "$", 0)
 }
 
+fn parse_rfc6901_array_index(seg: &str) -> Option<usize> {
+    if seg == "0" {
+        return Some(0);
+    }
+    if seg.is_empty() || seg.starts_with('0') || !seg.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    seg.parse::<usize>().ok()
+}
+
 fn resolve_local_ref<'a>(root: &'a Value, ref_str: &str) -> std::result::Result<&'a Value, String> {
     let pointer = if let Some(rest) = ref_str.strip_prefix("#/") {
         rest
@@ -101,9 +111,12 @@ fn resolve_local_ref<'a>(root: &'a Value, ref_str: &str) -> std::result::Result<
     let mut cursor = root;
     for raw_seg in pointer.split('/') {
         let seg = raw_seg.replace("~1", "/").replace("~0", "~");
-        cursor = cursor
-            .get(&seg)
-            .ok_or_else(|| format!("unresolved local $ref `{ref_str}`"))?;
+        cursor = match cursor {
+            Value::Object(map) => map.get(&seg),
+            Value::Array(arr) => parse_rfc6901_array_index(&seg).and_then(|idx| arr.get(idx)),
+            _ => None,
+        }
+        .ok_or_else(|| format!("unresolved local $ref `{ref_str}`"))?;
     }
     Ok(cursor)
 }
@@ -277,19 +290,82 @@ pub fn validate_json_schema_prevalidated(
     validate_at(schema, schema, instance, "$", 0)
 }
 
+fn number_as_i128(n: &serde_json::Number) -> Option<i128> {
+    if let Some(i) = n.as_i64() {
+        Some(i128::from(i))
+    } else {
+        n.as_u64().map(i128::from)
+    }
+}
+
+fn compare_i128_f64(i: i128, f: f64) -> Option<std::cmp::Ordering> {
+    if f.is_nan() {
+        return None;
+    }
+    if f == f64::INFINITY {
+        return Some(std::cmp::Ordering::Less);
+    }
+    if f == f64::NEG_INFINITY {
+        return Some(std::cmp::Ordering::Greater);
+    }
+    const TWO_127: f64 = 170_141_183_460_469_231_731_687_303_715_884_105_728.0;
+    if f >= TWO_127 {
+        return Some(std::cmp::Ordering::Less);
+    }
+    if f < -TWO_127 {
+        return Some(std::cmp::Ordering::Greater);
+    }
+    let trunc = f.trunc();
+    let f_int = trunc as i128;
+    match i.cmp(&f_int) {
+        std::cmp::Ordering::Equal => {
+            let frac = f - trunc;
+            if frac > 0.0 {
+                Some(std::cmp::Ordering::Less)
+            } else if frac < 0.0 {
+                Some(std::cmp::Ordering::Greater)
+            } else {
+                Some(std::cmp::Ordering::Equal)
+            }
+        }
+        other => Some(other),
+    }
+}
+
 fn compare_numbers(
     inst: &serde_json::Number,
     bound: &serde_json::Number,
 ) -> Option<std::cmp::Ordering> {
-    if let (Some(a), Some(b)) = (inst.as_i64(), bound.as_i64()) {
-        return Some(a.cmp(&b));
+    match (number_as_i128(inst), number_as_i128(bound)) {
+        (Some(a), Some(b)) => Some(a.cmp(&b)),
+        (Some(a), None) => compare_i128_f64(a, bound.as_f64()?),
+        (None, Some(b)) => compare_i128_f64(b, inst.as_f64()?).map(std::cmp::Ordering::reverse),
+        (None, None) => inst.as_f64()?.partial_cmp(&bound.as_f64()?),
     }
-    if let (Some(a), Some(b)) = (inst.as_u64(), bound.as_u64()) {
-        return Some(a.cmp(&b));
+}
+
+fn is_json_integer(n: &serde_json::Number) -> bool {
+    if n.is_i64() || n.is_u64() {
+        return true;
     }
-    match (inst.as_f64(), bound.as_f64()) {
-        (Some(a), Some(b)) => a.partial_cmp(&b),
-        _ => None,
+    n.as_f64()
+        .is_some_and(|f| f.is_finite() && f.fract() == 0.0)
+}
+
+fn json_values_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            compare_numbers(x, y) == Some(std::cmp::Ordering::Equal)
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(l, r)| json_values_equal(l, r))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|ov| json_values_equal(v, ov)))
+        }
+        _ => a == b,
     }
 }
 
@@ -354,13 +430,16 @@ fn validate_at(
     }
 
     if let Some(expected_const) = obj.get("const") {
-        if expected_const != instance {
+        if !json_values_equal(expected_const, instance) {
             return Err(format!("{path}: value does not equal `const`"));
         }
     }
 
     if let Some(allowed_values) = obj.get("enum").and_then(Value::as_array) {
-        if !allowed_values.iter().any(|cand| cand == instance) {
+        if !allowed_values
+            .iter()
+            .any(|cand| json_values_equal(cand, instance))
+        {
             return Err(format!("{path}: value is not in `enum`"));
         }
     }
@@ -438,7 +517,10 @@ fn validate_at(
             }
             if obj.get("uniqueItems").and_then(Value::as_bool) == Some(true) {
                 for i in 0..arr.len() {
-                    if arr[i + 1..].iter().any(|other| other == &arr[i]) {
+                    if arr[i + 1..]
+                        .iter()
+                        .any(|other| json_values_equal(other, &arr[i]))
+                    {
                         return Err(format!("{path}: duplicate items violate uniqueItems"));
                     }
                 }
@@ -486,7 +568,7 @@ fn check_type(expected: &Value, instance: &Value, path: &str) -> std::result::Re
         match ty {
             "null" => instance.is_null(),
             "boolean" => instance.is_boolean(),
-            "integer" => instance.as_i64().is_some() || instance.as_u64().is_some(),
+            "integer" => instance.as_number().is_some_and(is_json_integer),
             "number" => instance.is_number(),
             "string" => instance.is_string(),
             "array" => instance.is_array(),
@@ -681,5 +763,47 @@ mod tests {
                 "direct validate_json_schema must reject unvisited malformed nested schema: {bad_schema}"
             );
         }
+    }
+
+    #[test]
+    fn local_ref_resolves_rfc6901_array_indices() {
+        let schema = json!({
+            "allOf": [
+                { "type": "integer", "minimum": 10 }
+            ],
+            "$ref": "#/allOf/0"
+        });
+        validate_json_schema_definition(&schema).unwrap();
+        assert!(validate_json_schema(&schema, &json!(10)).is_ok());
+        assert!(validate_json_schema(&schema, &json!(9)).is_err());
+
+        let leading_zero = json!({
+            "allOf": [ { "type": "string" } ],
+            "$ref": "#/allOf/00"
+        });
+        assert!(validate_json_schema_definition(&leading_zero).is_err());
+    }
+
+    #[test]
+    fn mathematical_number_semantics_for_integer_equality_and_exact_bounds() {
+        let int_schema = json!({ "type": "integer" });
+        assert!(validate_json_schema(&int_schema, &json!(1.0)).is_ok());
+        assert!(validate_json_schema(&int_schema, &json!(-0.0)).is_ok());
+        assert!(validate_json_schema(&int_schema, &json!(1.5)).is_err());
+
+        let const_schema = json!({ "const": 1 });
+        assert!(validate_json_schema(&const_schema, &json!(1.0)).is_ok());
+
+        let enum_schema = json!({ "enum": [1, 2] });
+        assert!(validate_json_schema(&enum_schema, &json!(1.0)).is_ok());
+
+        let unique_schema = json!({ "type": "array", "uniqueItems": true });
+        assert!(validate_json_schema(&unique_schema, &json!([1, 1.0])).is_err());
+        assert!(validate_json_schema(&unique_schema, &json!([1, 2.0])).is_ok());
+
+        let big_min = json!({ "type": "number", "minimum": 9007199254740993_i64 });
+        assert!(validate_json_schema(&big_min, &json!(9007199254740992.0_f64)).is_err());
+        assert!(validate_json_schema(&big_min, &json!(9007199254740993_i64)).is_ok());
+        assert!(validate_json_schema(&big_min, &json!(9007199254740994.0_f64)).is_ok());
     }
 }

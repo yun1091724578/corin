@@ -109,14 +109,14 @@ impl Store {
                 return None;
             }
         }
+        let value = impl_.get();
         if let Some(check) = impl_.check.clone() {
-            let value = impl_.get();
             let passed = crate::sync::catch_foreign(|| check(&value)).unwrap_or(false);
             if !passed {
                 return None;
             }
         }
-        Some((impl_.get(), owner_fiber))
+        Some((value, owner_fiber))
     }
 
     pub fn provide(
@@ -157,12 +157,23 @@ impl Store {
             }
             fiber_for_setup.set_dep(name_owned.clone(), impl_.clone());
             fiber_for_setup.committed_insert(name_owned.clone(), impl_.clone());
+            let impl_id = impl_.id;
             let store2 = Arc::clone(&store);
             let hook_ctx2 = event::HookCtx::from_ctx(&ctx);
             let name2 = name_owned.clone();
             Ok(Disposable::new(move || {
                 Box::pin(async move {
-                    let removed = { store2.impls.lock().remove(&realm) };
+                    let removed = {
+                        let mut impls = store2.impls.lock();
+                        if impls
+                            .get(&realm)
+                            .is_some_and(|existing| existing.id == impl_id)
+                        {
+                            impls.remove(&realm)
+                        } else {
+                            None
+                        }
+                    };
                     drop(removed);
                     let Some(ctx2) = hook_ctx2.upgrade() else {
                         return;
@@ -284,8 +295,8 @@ impl Store {
                         }
                     }
                     if let Some(provider) = provider_fiber {
-                        provider.remove_dep(&name2, realm);
-                        provider.committed_remove(&name2, realm);
+                        provider.remove_dep_for_impl(&name2, realm, impl_id);
+                        provider.committed_remove_for_impl(&name2, realm, impl_id);
                     }
                 })
             }))
@@ -596,5 +607,104 @@ impl Store {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{plugin_fn, App, Config, Ctx, Disposable, Dyn, Inject};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    #[tokio::test]
+    async fn provide_checked_returns_exact_value_that_passed_predicate() {
+        let app = App::new();
+        let ctx_for_check = app.root.clone();
+        let armed = Arc::new(AtomicBool::new(false));
+        let armed_cb = Arc::clone(&armed);
+
+        let _disp = app
+            .root
+            .provide_checked(
+                "checked_svc",
+                Dyn::new(1_u32),
+                Arc::new(move |val| {
+                    let is_one = val.downcast::<u32>().as_deref().copied() == Some(1);
+                    if is_one && armed_cb.swap(false, Ordering::SeqCst) {
+                        let _ = ctx_for_check.set("checked_svc", Dyn::new(999_u32));
+                    }
+                    is_one
+                }),
+            )
+            .unwrap();
+
+        armed.store(true, Ordering::SeqCst);
+        let got = app.root.get("checked_svc").unwrap();
+        assert_eq!(got.downcast::<u32>().as_deref().copied(), Some(1));
+        assert!(app.root.get("checked_svc").is_none());
+        app.close().await;
+    }
+
+    #[tokio::test]
+    async fn old_registration_cleanup_preserves_reregistered_records() {
+        let app = App::new();
+        let first_disp = app.root.provide("rebind_svc", Dyn::new(10_u32)).unwrap();
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let block_once = Arc::new(AtomicBool::new(true));
+        let started_cb = Arc::clone(&started);
+        let release_cb = Arc::clone(&release);
+        let block_once_cb = Arc::clone(&block_once);
+
+        let consumer = app
+            .plugin(
+                plugin_fn(
+                    "blocking-consumer",
+                    Inject::of(&["rebind_svc"]),
+                    move |ctx: Ctx, _| {
+                        let started = Arc::clone(&started_cb);
+                        let release = Arc::clone(&release_cb);
+                        let block_once = Arc::clone(&block_once_cb);
+                        Box::pin(async move {
+                            ctx.effect(move |_| {
+                                Disposable::new(move || {
+                                    Box::pin(async move {
+                                        if block_once.swap(false, Ordering::SeqCst) {
+                                            started.notify_one();
+                                            release.notified().await;
+                                        }
+                                    })
+                                })
+                            });
+                            Ok(())
+                        })
+                    },
+                ),
+                Config::Null,
+            )
+            .await
+            .unwrap();
+        consumer.settle().await;
+
+        let dispose_task = tokio::spawn(async move {
+            first_disp.run().await;
+        });
+        started.notified().await;
+
+        let _second_disp = app.root.provide("rebind_svc", Dyn::new(20_u32)).unwrap();
+        release.notify_one();
+        dispose_task.await.unwrap();
+
+        assert_eq!(
+            app.root
+                .get("rebind_svc")
+                .and_then(|v| v.downcast::<u32>().as_deref().copied()),
+            Some(20)
+        );
+        let root_fiber = app.root.fiber_opt().unwrap();
+        let realm = app.root.store.realm_of(&app.root, "rebind_svc");
+        assert!(root_fiber.committed("rebind_svc", realm).is_some());
+        app.close().await;
     }
 }

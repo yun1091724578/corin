@@ -354,6 +354,8 @@ pub fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Re
         if available.is_empty() {
             return if buf.is_empty() {
                 Ok(BoundedLine::Eof)
+            } else if buf.len() > max_bytes {
+                Ok(BoundedLine::TooLong(buf.len()))
             } else {
                 Ok(BoundedLine::TruncatedEof(buf))
             };
@@ -378,8 +380,11 @@ pub fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Re
             return Ok(BoundedLine::Line(buf));
         }
         let avail_len = available.len();
-        if buf.len().saturating_add(avail_len) > max_bytes {
-            let total = buf.len().saturating_add(avail_len);
+        let next_len = buf.len().saturating_add(avail_len);
+        let pending_trailing_cr =
+            next_len == max_bytes.saturating_add(1) && available.last() == Some(&b'\r');
+        if next_len > max_bytes && !pending_trailing_cr {
+            let total = next_len;
             reader.consume(avail_len);
             let total = drain_to_eol(reader, total)?;
             return Ok(BoundedLine::TooLong(total));
@@ -626,6 +631,49 @@ mod c_proc_2_wire_tests {
         assert!(matches!(
             read_bounded_line(&mut reader, 6).unwrap(),
             BoundedLine::Line(v) if v == b"ok"
+        ));
+    }
+
+    #[test]
+    fn bounded_line_crlf_at_max_bytes_is_chunk_boundary_independent() {
+        let mut split_cr_lf = BufReader::new(ChunkedReader {
+            chunks: &[b"12345\r", b"\nnext\n"],
+            idx: 0,
+        });
+        assert!(matches!(
+            read_bounded_line(&mut split_cr_lf, 5).unwrap(),
+            BoundedLine::Line(v) if v == b"12345"
+        ));
+        assert!(matches!(
+            read_bounded_line(&mut split_cr_lf, 5).unwrap(),
+            BoundedLine::Line(v) if v == b"next"
+        ));
+
+        let mut split_before_cr = BufReader::new(ChunkedReader {
+            chunks: &[b"12345", b"\r", b"\n"],
+            idx: 0,
+        });
+        assert!(matches!(
+            read_bounded_line(&mut split_before_cr, 5).unwrap(),
+            BoundedLine::Line(v) if v == b"12345"
+        ));
+
+        let mut cr_then_non_lf = BufReader::new(ChunkedReader {
+            chunks: &[b"12345\r", b"x\n"],
+            idx: 0,
+        });
+        assert!(matches!(
+            read_bounded_line(&mut cr_then_non_lf, 5).unwrap(),
+            BoundedLine::TooLong(_)
+        ));
+
+        let mut cr_then_eof = BufReader::new(ChunkedReader {
+            chunks: &[b"12345\r"],
+            idx: 0,
+        });
+        assert!(matches!(
+            read_bounded_line(&mut cr_then_eof, 5).unwrap(),
+            BoundedLine::TooLong(6)
         ));
     }
 }

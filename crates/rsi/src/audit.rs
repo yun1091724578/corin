@@ -65,7 +65,8 @@ impl AuditLedger {
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
         let mut file = self.file.lock();
         writeln!(file, "{line}")?;
-        file.flush()
+        file.flush()?;
+        file.sync_data()
     }
 
     /// 读取账本中全部有效血缘记录。
