@@ -198,3 +198,65 @@ async fn drain_timeout_reports_outstanding_generation() {
         report.errors
     );
 }
+
+#[test]
+fn timed_calls_without_runtime_reject_before_provider_entry() {
+    let app = App::new();
+    let writes = Arc::new(AtomicUsize::new(0));
+    app.root
+        .provide_iface("demo@1", Arc::new(Store(writes.clone())))
+        .unwrap();
+    let opts = || CallOptions::new().with_timeout(Duration::from_secs(1));
+    let mut future = app
+        .root
+        .call_iface_with("demo@1", 1, "slow_reply", Config::Null, opts());
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(matches!(
+        future.as_mut().poll(&mut cx),
+        std::task::Poll::Ready(Err(_))
+    ));
+    assert!(app
+        .root
+        .call_iface_stream_with("demo@1", 1, "slow_reply", Config::Null, opts())
+        .is_err());
+    assert_eq!(writes.load(SeqCst), 0);
+}
+
+#[tokio::test]
+async fn apply_blocking_work_drains_on_dispose() {
+    let app = App::new();
+    let release = Arc::new(std::sync::Barrier::new(2));
+    let gate = release.clone();
+    let fiber = app
+        .plugin(
+            corin_core::plugin_fn("apply-io", corin_core::Inject::default(), move |_, _| {
+                let gate = gate.clone();
+                Box::pin(async move {
+                    let child = CancelToken::new();
+                    let cancel = child.clone();
+                    let result = corin_core::run_tracked_blocking_io(child, move |_| {
+                        cancel.cancel();
+                        gate.wait();
+                    })
+                    .await;
+                    assert!(matches!(
+                        result,
+                        Err(corin_core::BlockingError::CancelledInFlight(_))
+                    ));
+                    Ok(())
+                })
+            }),
+            Config::Null,
+        )
+        .await
+        .unwrap();
+    let dispose = fiber.dispose();
+    tokio::pin!(dispose);
+    let early = tokio::time::timeout(Duration::from_millis(40), &mut dispose).await;
+    release.wait();
+    assert!(early.is_err());
+    tokio::time::timeout(Duration::from_secs(2), dispose)
+        .await
+        .unwrap();
+    app.close().await;
+}

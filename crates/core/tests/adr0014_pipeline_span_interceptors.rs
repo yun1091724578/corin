@@ -1008,3 +1008,45 @@ async fn no_fiber_async_interceptor_on_non_native_traced_service_records_trace()
     );
     app.close().await;
 }
+
+#[tokio::test]
+async fn stream_deadline_during_validation_is_settled_once_as_timeout() {
+    struct SlowValidation;
+    impl ExternService for SlowValidation {
+        fn service(&self) -> &str {
+            "delayed"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn methods(&self) -> Vec<String> {
+            vec!["read".into()]
+        }
+        fn has_method(&self, _: &str) -> bool {
+            std::thread::sleep(Duration::from_millis(15));
+            true
+        }
+        fn trace_native_calls(&self) -> bool {
+            true
+        }
+        fn call(&self, _: CallContext, _: String, _: Config) -> BoxFuture<Result<Config>> {
+            panic!("expired request reached provider")
+        }
+    }
+    let app = App::new();
+    let sink = Arc::new(RecordingSink::default());
+    assert!(app.set_trace_sink(sink.clone()));
+    app.root
+        .provide_iface("delayed@1", Arc::new(SlowValidation))
+        .unwrap();
+    let _ = sink.take();
+    let opts = corin_core::CallOptions::new().with_timeout(Duration::from_millis(5));
+    let result = app
+        .root
+        .call_iface_stream_with("delayed@1", 1, "read", Config::Null, opts);
+    assert!(result.is_err());
+    let records = sink.take();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].outcome, Outcome::Err("host.timeout".into()));
+    app.close().await;
+}

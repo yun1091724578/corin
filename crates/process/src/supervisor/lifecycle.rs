@@ -306,7 +306,7 @@ impl WorkerSupervisor {
                 error_codes: spec.error_codes.clone(),
                 writer,
                 pending,
-                proc_handle: Mutex::new(managed),
+                proc_handle: Mutex::new(Some(managed)),
             });
             *live_slot.lock() = Some(Arc::downgrade(&live));
 

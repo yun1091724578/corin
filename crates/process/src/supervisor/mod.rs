@@ -179,7 +179,7 @@ pub(super) struct LiveWorker {
     error_codes: WireErrorCodes,
     writer: Arc<FrameWriter>,
     pending: Arc<PendingTable>,
-    proc_handle: Mutex<ManagedChild>,
+    proc_handle: Mutex<Option<ManagedChild>>,
 }
 
 impl Drop for LiveWorker {
@@ -189,6 +189,14 @@ impl Drop for LiveWorker {
             "worker dropped before completing in-flight requests",
         ));
         self.writer.close_immediate();
+        if let Some(mut child) = self.proc_handle.lock().take() {
+            if !child.is_reaped() {
+                child.terminate_fast();
+                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    runtime.spawn_blocking(move || drop(child));
+                }
+            }
+        }
     }
 }
 
@@ -197,15 +205,18 @@ impl LiveWorker {
         self.pending.fail_all(err);
         self.writer.close_immediate();
         if let Some(mut handle) = self.proc_handle.try_lock() {
-            handle.terminate_fast();
+            if let Some(child) = handle.as_mut() {
+                child.terminate_fast();
+            }
         }
     }
 
     pub(super) fn kill_and_reap_blocking(&self, err: WireErrorPayload) {
         self.pending.fail_all(err);
         self.writer.close_immediate();
-        let mut handle = self.proc_handle.lock();
-        handle.terminate_and_reap();
+        if let Some(mut child) = self.proc_handle.lock().take() {
+            child.terminate_and_reap();
+        }
     }
 
     pub(super) fn graceful_shutdown_blocking(&self, grace: Duration) {
@@ -224,7 +235,9 @@ impl LiveWorker {
         loop {
             let done = {
                 let mut handle = self.proc_handle.lock();
-                handle.is_reaped() || matches!(handle.try_wait(), Ok(Some(_)) | Err(_))
+                handle.as_mut().is_none_or(|child| {
+                    child.is_reaped() || matches!(child.try_wait(), Ok(Some(_)) | Err(_))
+                })
             };
             if done {
                 return;
@@ -234,8 +247,9 @@ impl LiveWorker {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let mut handle = self.proc_handle.lock();
-        handle.terminate_and_reap();
+        if let Some(mut child) = self.proc_handle.lock().take() {
+            child.terminate_and_reap();
+        }
     }
 }
 

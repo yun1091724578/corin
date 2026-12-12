@@ -176,3 +176,43 @@ fn stderr_drain_retains_only_the_tail() {
     assert!(log.ends_with("done"));
     assert!(log.len() <= 8192);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn unpublished_worker_releases_process_lease_off_runtime_thread() {
+    struct Lease(Option<tokio::sync::oneshot::Sender<std::thread::ThreadId>>);
+    impl Drop for Lease {
+        fn drop(&mut self) {
+            let _ = self.0.take().unwrap().send(std::thread::current().id());
+        }
+    }
+    let (send, released) = tokio::sync::oneshot::channel();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .arg("--list")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let child = command.spawn().unwrap();
+    let pid = child.id();
+    let child = ManagedChild::attach(child, JobLimits::default())
+        .unwrap()
+        .with_lease(Arc::new(Lease(Some(send))));
+    let (hello, _rx) = tokio::sync::oneshot::channel();
+    let worker = LiveWorker {
+        pid,
+        binary_sha256: None,
+        supports_stream: AtomicBool::new(false),
+        sandbox_capabilities: SandboxCapabilities::default(),
+        error_codes: WireErrorCodes::default(),
+        writer: Arc::new(FrameWriter::new(1024, WireErrorCodes::default())),
+        pending: Arc::new(PendingTable::new(hello)),
+        proc_handle: Mutex::new(Some(child)),
+    };
+    drop(worker);
+    let thread = tokio::time::timeout(Duration::from_secs(5), released)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(thread, std::thread::current().id());
+}

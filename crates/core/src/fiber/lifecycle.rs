@@ -230,6 +230,7 @@ impl Fiber {
                 return;
             }
         };
+        let apply = crate::blocking::scope(Some(self.blocking_group()), apply);
         let apply_timeout = self
             .store
             .lifecycle_policy()

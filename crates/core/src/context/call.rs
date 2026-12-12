@@ -156,7 +156,15 @@ impl Context {
                     .call(call_ctx, trace_method.clone(), effective_args)
                     .await
             };
-            let result = if let Some(at) = deadline {
+            let result = if deadline.is_some() && tokio::runtime::Handle::try_current().is_err() {
+                Err(Box::new(
+                    crate::ErrorPayload::new("timed calls require a Tokio runtime")
+                        .with_code("host.lifecycle")
+                        .with_category("lifecycle")
+                        .with_certainty("not_executed")
+                        .with_retry("safe"),
+                ) as crate::Error)
+            } else if let Some(at) = deadline {
                 tokio::pin!(dispatch);
                 tokio::select! {
                     biased;
@@ -256,12 +264,15 @@ impl Context {
             }
             return Err(err);
         }
-        if iface.is_async_stream() {
+        let async_stream = iface.is_async_stream();
+        if async_stream || deadline.is_some() {
             let lifecycle_err = if tokio::runtime::Handle::try_current().is_err() {
                 Some(crate::StreamError::new(
                     crate::StreamErrorKind::LifecycleUnavailable,
-                    "异步流式调用必须在 Tokio 运行时内发起",
+                    "异步或带超时的流式调用必须在 Tokio 运行时内发起",
                 ))
+            } else if !async_stream {
+                None
             } else {
                 match self.fiber_opt() {
                     Some(fiber) if fiber.can_spawn_native_task() => None,
@@ -396,7 +407,16 @@ impl Context {
                 })
             } else {
                 if let Some(at) = deadline.filter(|at| at.expired()) {
-                    return Err(Box::new(at.error(false)));
+                    let err = at.error(false);
+                    if let Some(mut guard) =
+                        shared_settlement.as_ref().and_then(SettlementSlot::take)
+                    {
+                        guard.settle_with_error(
+                            crate::trace::Outcome::Err(err.code.clone().into()),
+                            &err,
+                        );
+                    }
+                    return Err(Box::new(err));
                 }
                 progress.try_enter();
                 match crate::sync::catch_foreign(|| {
