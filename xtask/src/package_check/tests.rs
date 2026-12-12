@@ -235,24 +235,10 @@ fn a_crate_from_before_the_packaging_start_is_stale() {
 
 #[test]
 fn package_lists_are_derived_from_one_table() {
-    assert_eq!(ALL_PACKAGES.len(), 4);
-    assert_eq!(
-        HEAD_PACKAGES.len() + TAIL_PACKAGES.len(),
-        ALL_PACKAGES.len()
-    );
-    for package in TAIL_PACKAGES {
-        assert!(!HEAD_PACKAGES.contains(package));
+    assert_eq!([HEAD_PACKAGES, TAIL_PACKAGES].concat(), ALL_PACKAGES);
+    for package in ALL_PACKAGES {
+        assert!(CONSUMER_MANIFEST.contains(&format!("{package} = ")));
     }
-    for package in CONSUMER_PACKAGES {
-        assert!(
-            ALL_PACKAGES.contains(package),
-            "{package} 不在 ALL_PACKAGES 里"
-        );
-    }
-    assert_eq!(
-        CONSUMER_PACKAGES,
-        &[CORE_PACKAGE, MACROS_PACKAGE, PROCESS_PACKAGE, SDK_PACKAGE][..]
-    );
 }
 
 #[test]

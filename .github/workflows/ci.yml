@@ -76,7 +76,8 @@ jobs:
         shell: bash
         run: |
           cargo package -p corin-core -p corin-macros --no-verify --locked
-          cargo package -p corin-process -p corin --no-verify --locked \
+          cargo package -p corin-process -p corin-sandbox -p corin --no-verify --locked \
+            --config 'patch.crates-io.corin-process.path="crates/process"' \
             --config 'patch.crates-io.corin-core.path="crates/core"' \
             --config 'patch.crates-io.corin-macros.path="crates/macros"'
 

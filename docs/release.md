@@ -7,9 +7,15 @@
 1. `corin-core`
 2. `corin-macros`
 3. `corin-process`
-4. `corin`（库名 `corin`）
+4. `corin-sandbox`
+5. `corin`（库名 `corin`）
 
 ## 版本摘要
+
+- **`1.4.0`**（tag `v1.4.0`）
+  - 调用预算覆盖准入与拦截器，子调用继承剩余预算。启用超时的调用需在带时间驱动的 Tokio 运行时内执行。
+  - `Mounted<T>` 和 `run_tracked_blocking_io` 支持按插件世代管理实例与在途工作。T3 取消启动时将子进程回收移出运行时执行线程。
+  - 首次发布可选 `corin-sandbox`。宿主可将 `OfflineSandbox` 注入 `ProcessLauncher`。已有启动器可沿用默认 `spawn_managed`。Linux 从早期源码版本升级前先停用旧租约，Windows 对无法证明归属的旧配置拒绝自动清理。详见[支持契约](support-contract.md)。
 
 - **`1.3.0`**（tag `v1.3.0`）：
   - **注册表并发快照与实例隔离**：`provide_checked` 单次读取并返回通过谓词校验的同一份值；`Impl` 引入单调注册 ID，卸载清理仅移除旧注册实例自身的依赖与提交记录，不误删同槽位新注册实例。
@@ -44,7 +50,7 @@
 ## 发布前门禁
 
 - `cargo xtask ci`：格式检查、公开 API 清单检查、支持契约与平台矩阵检查、架构分层/unsafe 边界/无注释硬门禁、`clippy -D warnings --all-features`、全量测试、编译期负例门禁（`compile-fail`）与独立外部消费者测试。
-- `cargo xtask package-check`：在隔离目录用打包产物（`core` / `macros` / `process` / `sdk`）构建外部消费者并验证 T1 + T3 调用闭环（验证无本地 `path` 后门）。
+- `cargo xtask package-check`：在隔离目录用打包产物（`core` / `macros` / `process` / `sandbox` / `sdk`）构建外部消费者并验证 T1 + T3 调用闭环（验证无本地 `path` 后门）。
 - 平台实测快照见 [`docs/platform-matrix.md`](platform-matrix.md)；夜间长稳检查见 [`.github/workflows/nightly-soak.yml`](../.github/workflows/nightly-soak.yml)。
 - 许可证：`MIT OR Apache-2.0`（根目录 `LICENSE-MIT` / `LICENSE-APACHE`）。
 

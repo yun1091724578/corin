@@ -32,7 +32,7 @@ cargo xtask <命令>
                    检查保证 × 平台矩阵结构（默认 docs/support-contract.md +
                    docs/platform-matrix.md；不验证真实平台结果）
   package-check [--keep] [--offline|--online] [--reuse-dir] [--dir <绝对路径>]
-                   打包 core/macros/process/sdk 四个 .crate → 解包到 ASCII 临时目录
+                   打包 core/macros/process/sandbox/sdk 五个 .crate → 解包到 ASCII 临时目录
                    → 用**产物**（不是仓库源码 path）构建一个隔离消费者 → 跑通 T1/T3
                    公开服务契约与关闭断言；失败保留目录并打印路径。反后门判据：消费者清单
                    里不得出现仓库源码 path（文本 + cargo metadata 双向核对）。默认 --locked

@@ -41,6 +41,8 @@ impl SdkProbe for SdkProbeImpl {
 
 #[tokio::main]
 async fn main() {
+    fn assert_launcher<T: corin_process::ProcessLauncher>() {}
+    assert_launcher::<corin_sandbox::OfflineSandbox>();
     if std::env::args().nth(1).as_deref() == Some("--t3-worker") {
         if let Err(err) = corin_process::serve_service(
             SdkProbeService,

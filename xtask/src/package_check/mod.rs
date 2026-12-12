@@ -15,14 +15,20 @@ use helpers::{
     write_marker, Captured, RemoveOutcome,
 };
 
-const ALL_PACKAGES: [&str; 4] = ["corin-core", "corin-macros", "corin-process", "corin"];
-const HEAD_PACKAGES: &[&str] = &[ALL_PACKAGES[0], ALL_PACKAGES[1]];
-const TAIL_PACKAGES: &[&str] = &[ALL_PACKAGES[2], ALL_PACKAGES[3]];
-const CORE_PACKAGE: &str = ALL_PACKAGES[0];
-const MACROS_PACKAGE: &str = ALL_PACKAGES[1];
-const PROCESS_PACKAGE: &str = ALL_PACKAGES[2];
-const SDK_PACKAGE: &str = ALL_PACKAGES[3];
-const CONSUMER_PACKAGES: &[&str] = &[CORE_PACKAGE, MACROS_PACKAGE, PROCESS_PACKAGE, SDK_PACKAGE];
+const CORE_PACKAGE: &str = "corin-core";
+const MACROS_PACKAGE: &str = "corin-macros";
+const PROCESS_PACKAGE: &str = "corin-process";
+const SANDBOX_PACKAGE: &str = "corin-sandbox";
+const SDK_PACKAGE: &str = "corin";
+const HEAD_PACKAGES: &[&str] = &[CORE_PACKAGE, MACROS_PACKAGE];
+const TAIL_PACKAGES: &[&str] = &[PROCESS_PACKAGE, SANDBOX_PACKAGE, SDK_PACKAGE];
+const ALL_PACKAGES: [&str; 5] = [
+    CORE_PACKAGE,
+    MACROS_PACKAGE,
+    PROCESS_PACKAGE,
+    SANDBOX_PACKAGE,
+    SDK_PACKAGE,
+];
 
 const CONSUMER_MANIFEST: &str = include_str!("../package_check_assets/consumer_cargo.toml.in");
 const CONSUMER_MAIN: &str = include_str!("../package_check_assets/consumer_main.rs.in");
@@ -466,11 +472,12 @@ impl Check {
             .filter(|path| path.is_dir())
             .collect::<Vec<_>>();
         let mut found = Vec::new();
+        let version = workspace_version(&self.repo)?;
         for package in ALL_PACKAGES {
-            let prefix = format!("{package}-");
+            let expected = format!("{package}-{version}");
             let dir = entries.iter().find(|path| {
                 path.file_name()
-                    .map(|name| name.to_string_lossy().starts_with(&prefix))
+                    .map(|name| name == expected.as_str())
                     .unwrap_or(false)
             });
             match dir {
@@ -587,7 +594,7 @@ impl Check {
         let version = prepared.version.as_str();
         let patch = self.root().join("package-patch.toml");
         let mut text = format!(
-            "# 只在这一次 `cargo package` 里生效：让 process/sdk 被打包时改写出来的 registry\n\
+            "# 只在这一次 `cargo package` 里生效：让 process/sandbox/sdk 被打包时改写出来的 registry\n\
              # 依赖（^{version}）能被解析。它不进产物、不影响消费者。\n\
              #\n\
              # 为什么指 workspace 里的 path 包而不是解包副本：解包副本是一个新的\n\
@@ -597,6 +604,7 @@ impl Check {
         for (package, relative) in [
             (CORE_PACKAGE, "crates/core"),
             (MACROS_PACKAGE, "crates/macros"),
+            (PROCESS_PACKAGE, "crates/process"),
         ] {
             let dir = self.repo.join(relative);
             if !dir.join("Cargo.toml").exists() {
@@ -678,6 +686,7 @@ impl Check {
         let core = self.directory_of(unpacked, CORE_PACKAGE)?;
         let macros = self.directory_of(unpacked, MACROS_PACKAGE)?;
         let process = self.directory_of(unpacked, PROCESS_PACKAGE)?;
+        let sandbox = self.directory_of(unpacked, SANDBOX_PACKAGE)?;
         let sdk = self.directory_of(unpacked, SDK_PACKAGE)?;
         let version = unpacked_version(&core)?;
 
@@ -686,6 +695,7 @@ impl Check {
             .replace("{{CORE}}", &toml_path(&core))
             .replace("{{MACROS}}", &toml_path(&macros))
             .replace("{{PROCESS}}", &toml_path(&process))
+            .replace("{{SANDBOX}}", &toml_path(&sandbox))
             .replace("{{SDK}}", &toml_path(&sdk));
         let dir = root.join("consumer");
         let manifest = dir.join("Cargo.toml");
@@ -703,7 +713,7 @@ impl Check {
             &unpacked_root,
             &self.repo,
         )?;
-        for package in CONSUMER_PACKAGES {
+        for package in &ALL_PACKAGES {
             let dir = self.directory_of(unpacked, package)?;
             if !manifest_text.contains(&toml_path(&dir)) {
                 return Err(format!(
@@ -778,7 +788,7 @@ impl Check {
                     "依赖 {name} 解析到了仓库源码：{manifest}（消费者必须只用打包产物）"
                 ));
             }
-            if CONSUMER_PACKAGES.contains(&name) {
+            if ALL_PACKAGES.contains(&name) {
                 if !manifest_path.starts_with(&unpacked_root) {
                     return Err(format!(
                         "依赖 {name} 不在解包目录内：{manifest}（registry 版本没被 patch 掉？）"
@@ -787,14 +797,14 @@ impl Check {
                 seen.push(name);
             }
         }
-        for package in CONSUMER_PACKAGES {
+        for package in &ALL_PACKAGES {
             if !seen.contains(package) {
                 return Err(format!(
                     "消费者依赖图里缺少 {package}（cargo metadata 没解析到它，检查可能无从谈起）"
                 ));
             }
         }
-        println!("[package-check] 溯源通过：core/macros/process/sdk 全部来自解包目录");
+        println!("[package-check] 溯源通过：core/macros/process/sandbox/sdk 全部来自解包目录");
         Ok(())
     }
 
@@ -985,7 +995,7 @@ impl Check {
         }
         println!("  判据①：消费者 Cargo.toml 的 path 全部落在解包目录内（无仓库源码 path）");
         println!(
-            "  判据②：cargo metadata 里 core/macros/process/sdk 全部来自解包目录，依赖图无仓库源码"
+            "  判据②：cargo metadata 里 core/macros/process/sandbox/sdk 全部来自解包目录，依赖图无仓库源码"
         );
         println!(
             "  未上传 registry：只执行 cargo package（不执行 publish）；CARGO_HOME = {}",
