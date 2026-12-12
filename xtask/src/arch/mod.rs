@@ -27,6 +27,7 @@ pub(super) const UNSAFE_ALLOWED_CRATE_SRC_FILES: &[&str] = &[
     "crates/process/src/os_job.rs",
     "crates/process/src/sandbox.rs",
     "crates/sandbox/src/windows.rs",
+    "crates/sandbox/src/linux.rs",
 ];
 
 pub(super) const ASYNC_WORKER_MAX_PROD_LINES: usize = 1850;

@@ -27,7 +27,7 @@ pub struct OfflineSandbox {
     #[cfg(windows)]
     profile: std::sync::Arc<windows::Profile>,
     #[cfg(target_os = "linux")]
-    lease: std::sync::Arc<std::os::unix::net::UnixListener>,
+    lease: std::sync::Arc<std::fs::File>,
     #[cfg(target_os = "linux")]
     launcher: PathBuf,
 }
@@ -44,7 +44,7 @@ pub struct WorkspaceLease {
     #[cfg(windows)]
     guard: std::fs::File,
     #[cfg(target_os = "linux")]
-    guard: std::os::unix::net::UnixListener,
+    guard: std::fs::File,
 }
 
 impl WorkspaceLease {
@@ -78,7 +78,11 @@ impl WorkspaceLease {
             let guard = windows::lock(&root)?;
             #[cfg(target_os = "linux")]
             let guard = linux::acquire(&root)?;
-            let identity = std::fs::read_to_string(root.join("identity"))?;
+            use std::io::Read;
+            let mut identity = String::new();
+            open_single_link(&root.join("identity"))?
+                .take(33)
+                .read_to_string(&mut identity)?;
             if identity.len() != 32 || !identity.bytes().all(|c| c.is_ascii_hexdigit()) {
                 return Err(unsupported("invalid sandbox identity"));
             }
@@ -246,6 +250,11 @@ pub fn open_single_link(path: &Path) -> io::Result<std::fs::File> {
     }
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -254,10 +263,7 @@ pub fn open_single_link(path: &Path) -> io::Result<std::fs::File> {
     let file = opts.open(path)?;
     let meta = file.metadata()?;
     #[cfg(windows)]
-    let single = windows::single_link(&file)? && {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x400 == 0
-    };
+    let single = windows::single_link(&file)?;
     #[cfg(unix)]
     let single = {
         use std::os::unix::fs::MetadataExt;

@@ -118,6 +118,8 @@
 
 `corin-process::sandbox::launch_managed` 为 T3 和其他标准输入输出协议统一检查隔离能力、接管进程树并回收失败实例。普通启动器保留原有启动行为。Windows 后端使用挂起创建，只有在进程令牌、Job Object 和最终能力检查成功后才恢复执行。使用 `ManagedChild::take_stdio` 获取传输流，使用 `id` 获取进程标识。只有标准库启动的进程能通过 `child_mut` 访问 `std::process::Child`。
 
+Windows 在创建 AppContainer 前先持久化目录、身份和随机标记。重新打开时先按当前用户、包 SID 和配置描述核对归属，拒绝接管不匹配的配置。兼容由旧版成功创建后写入的 v1 记录。无法证明归属的旧孤立配置需要人工核查。Linux 对私有目录描述符持有非阻塞独占 flock，快照打开文件时拒绝跟随末级符号链接。升级前应停止仍使用旧版抽象套接字租约的进程。
+
 管理和执行共用独占租约。`WorkspaceLease::provision` 创建新目录，`WorkspaceLease::acquire` 取得现有目录的管理权限。租约不实现 `ProcessLauncher`，管理操作不创建或回收 AppContainer 配置。需要启动工具时，`into_sandbox` 消费租约且中途不解锁。受管子进程继续持有执行资源直到回收。重复调用 `ManagedChild::with_lease` 会保留所有已绑定的资源。使用管道接收诊断输出时，可调用 `StderrTail::drain` 持续读取，只保留最近 8 KiB。
 
 独立的 `corin-sandbox` 通过 `ProcessLauncher` 注入。其 `OfflineSandbox` 只接受自行创建的本地目录布局和对应的严格策略。宿主负责选择可信父目录、安装程序、准入策略和资源额度。Windows AppContainer 以无网络能力的包身份执行，使用独立的工作区 ACL、私有临时存储、最小环境和标准流句柄白名单。该模型允许操作系统授予 AppContainer 的公共资源，不等于完整文件系统虚拟化。Windows 使用独占文件句柄持有租约，异常退出后只对身份和规范路径记录匹配的配置尝试恢复。没有可信租约记录的旧配置仍可能阻止重开。

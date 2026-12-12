@@ -6,11 +6,8 @@ use corin_process::{
 use std::{
     fs, io,
     os::{
-        linux::net::SocketAddrExt,
-        unix::{
-            fs::{DirBuilderExt, MetadataExt},
-            net::{SocketAddr, UnixListener},
-        },
+        fd::AsRawFd,
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     },
     path::Path,
     process::{Command, Stdio},
@@ -27,9 +24,15 @@ pub(super) fn provision(root: &Path) -> io::Result<()> {
     fs::write(root.join("identity"), id)
 }
 
-pub(super) fn acquire(root: &Path) -> io::Result<UnixListener> {
-    let meta = fs::metadata(root)?;
-    if meta.mode() & 0o077 != 0
+/// Lock the private inode directly. The descriptor stays owned for the lease lifetime.
+pub(super) fn acquire(root: &Path) -> io::Result<fs::File> {
+    let dir = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root)?;
+    let meta = dir.metadata()?;
+    if meta.uid() != unsafe { libc::geteuid() }
+        || meta.mode() & 0o077 != 0
         || ["/usr", "/lib", "/lib64", "/bin", "/dev", "/proc", "/sys"]
             .iter()
             .any(|p| root.starts_with(p))
@@ -38,8 +41,10 @@ pub(super) fn acquire(root: &Path) -> io::Result<UnixListener> {
             "use a private sandbox outside system directories",
         ));
     }
-    let name = format!("corin-offline-{}-{}", meta.dev(), meta.ino());
-    UnixListener::bind_addr(&SocketAddr::from_abstract_name(name)?)
+    if unsafe { libc::flock(dir.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(dir)
 }
 
 /// Bubblewrap exits without executing the payload on a namespace or bind failure.
@@ -117,6 +122,24 @@ mod tests {
         net::TcpListener,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn private_directory_lease_and_snapshot_links() {
+        let root = std::env::temp_dir().join(format!("corin-lock-{}", std::process::id()));
+        provision(&root).unwrap();
+        let lease = acquire(&root).unwrap();
+        assert!(acquire(&root).is_err());
+        let alias = root.join("alias");
+        let id = root.join("identity");
+        std::os::unix::fs::symlink(&id, &alias).unwrap();
+        assert!(crate::open_single_link(&alias).is_err());
+        fs::remove_file(&alias).unwrap();
+        fs::hard_link(&id, &alias).unwrap();
+        assert!(crate::open_single_link(&id).is_err());
+        drop(lease);
+        drop(acquire(&root).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     #[ignore = "requires rootless bubblewrap, Python and user namespaces"]

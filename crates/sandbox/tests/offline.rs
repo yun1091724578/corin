@@ -179,6 +179,10 @@ fn maintenance_never_touches_profile_state_and_hands_over_the_same_lease() {
     assert!(OfflineSandbox::open(&root).is_err());
     drop(lease);
     let record = root.join("profile.lease");
+    let alias = root.join("alias");
+    fs::hard_link(&record, &alias).unwrap();
+    assert!(WorkspaceLease::acquire(&root).is_err());
+    fs::remove_file(&alias).unwrap();
     fs::write(&record, b"unrelated record").unwrap();
     drop(WorkspaceLease::acquire(&root).unwrap());
     assert_eq!(fs::read(&record).unwrap(), b"unrelated record");
@@ -190,4 +194,29 @@ fn maintenance_never_touches_profile_state_and_hands_over_the_same_lease() {
     drop(home);
     assert!(fs::read(&record).unwrap().is_empty());
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn intent_is_not_ownership_and_stale_records_can_reopen() {
+    use corin_sandbox::WorkspaceLease;
+    let root = std::env::temp_dir().join(format!("corin-intent-{}", std::process::id()));
+    let other = root.with_extension("other");
+    drop(WorkspaceLease::provision(&root).unwrap());
+    drop(WorkspaceLease::provision(&other).unwrap());
+    let id = fs::read_to_string(root.join("identity")).unwrap();
+    fs::write(other.join("identity"), &id).unwrap();
+    let record = root.join("profile.lease");
+    fs::write(
+        &record,
+        format!("corin-v2\n{id}\n{}\n{}", root.display(), "a".repeat(32)),
+    )
+    .unwrap();
+    let live = OfflineSandbox::open(&root).unwrap();
+    for _ in 0..2 {
+        assert!(OfflineSandbox::open(&other).is_err());
+    }
+    drop(live);
+    drop(OfflineSandbox::open(&root).unwrap());
+    fs::remove_dir_all(&other).unwrap();
+    fs::remove_dir_all(&root).unwrap();
 }

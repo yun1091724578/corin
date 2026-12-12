@@ -86,14 +86,19 @@ pub(super) struct Profile {
 
 pub(super) fn lock(root: &Path) -> io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
+        .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
         .share_mode(0)
         .open(root.join("profile.lease"))
-        .map_err(|e| io::Error::new(e.kind(), format!("sandbox busy or lease unavailable: {e}")))
+        .map_err(|e| io::Error::new(e.kind(), format!("sandbox busy or lease unavailable: {e}")))?;
+    if !file.metadata()?.is_file() || !single_link(&file)? {
+        return Err(super::unsupported("invalid sandbox lease file"));
+    }
+    Ok(file)
 }
 impl Profile {
     /// Recover only a previously acquired profile bound to this exact host directory.
@@ -103,58 +108,134 @@ impl Profile {
         mut lease: std::fs::File,
     ) -> io::Result<Self> {
         use std::io::{Read, Seek, Write};
-        let record = format!(
-            "corin-v1\n{identity}\n{}",
-            root.to_str()
-                .ok_or_else(|| super::unsupported("non-Unicode sandbox directory"))?
-        );
+        let root = root
+            .to_str()
+            .ok_or_else(|| super::unsupported("non-Unicode sandbox directory"))?;
+        let legacy = format!("corin-v1\n{identity}\n{root}");
+        let prefix = format!("corin-v2\n{identity}\n{root}\n");
         let mut previous = String::new();
         Read::take(&mut lease, 65536).read_to_string(&mut previous)?;
         let name = wide(format!("Corin.Offline.{identity}"))?;
-        if previous == record {
-            let status = unsafe { DeleteAppContainerProfile(name.as_ptr()) };
-            if status < 0 {
-                return Err(io::Error::other(format!(
-                    "cannot recover AppContainer: {status:#x}"
-                )));
+        let old_nonce = previous
+            .strip_prefix(&prefix)
+            .filter(|v| v.len() == 32 && v.bytes().all(|c| c.is_ascii_hexdigit()));
+        let nonce = match old_nonce {
+            Some(n) => n.to_owned(),
+            None => random_id()?,
+        };
+        let description = wide(format!("Corin.{nonce}"))?;
+        let legacy_owner = previous == legacy;
+        let expected = if legacy_owner { &name } else { &description };
+        if let Some(matches) = profile_matches(identity, expected)? {
+            if !matches || (!legacy_owner && old_nonce.is_none()) {
+                return Err(io::Error::other(
+                    "AppContainer is owned by another workspace",
+                ));
             }
+            remove_profile(&name)?;
+        }
+        if old_nonce.is_none() {
+            lease.rewind()?;
+            lease.set_len(0)?;
+            lease.write_all(format!("{prefix}{nonce}").as_bytes())?;
+            lease.sync_all()?;
         }
         let mut sid = null_mut();
-        let result = unsafe {
+        let hr = unsafe {
             CreateAppContainerProfile(
                 name.as_ptr(),
                 name.as_ptr(),
-                name.as_ptr(),
+                description.as_ptr(),
                 null(),
                 0,
                 &mut sid,
             )
         };
-        if result < 0 {
+        if hr < 0 {
             return Err(io::Error::other(format!(
-                "AppContainer profile unavailable (0x{result:08x})"
+                "AppContainer profile unavailable (0x{hr:08x})"
             )));
         }
         drop(Sid(sid));
-        let mut profile = Self {
+        Ok(Self {
             name,
             _lease: lease,
-        };
-        if previous != record {
-            profile._lease.rewind()?;
-            profile._lease.set_len(0)?;
-            profile._lease.write_all(record.as_bytes())?;
-            profile._lease.sync_all()?;
-        }
-        Ok(profile)
+        })
     }
 }
 impl Drop for Profile {
     fn drop(&mut self) {
-        if unsafe { DeleteAppContainerProfile(self.name.as_ptr()) } >= 0 {
+        if remove_profile(&self.name).is_ok() {
             let _ = self._lease.set_len(0);
         }
     }
+}
+
+fn remove_profile(name: &[u16]) -> io::Result<()> {
+    let hr = unsafe { DeleteAppContainerProfile(name.as_ptr()) };
+    if hr >= 0 || matches!(hr as u32, 0x80070490 | 0x80070002 | 0x80070003) {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "cannot remove AppContainer: {hr:#x}"
+    )))
+}
+
+/// Query before creation because even ERROR_ALREADY_EXISTS can change the description.
+/// The returned strings and SIDs are borrowed only until NetworkIsolationFreeAppContainers.
+fn profile_matches(identity: &str, description: &[u16]) -> io::Result<Option<bool>> {
+    use windows_sys::Win32::NetworkManagement::WindowsFirewall::{
+        NetworkIsolationEnumAppContainers, NetworkIsolationFreeAppContainers,
+    };
+    let sid = package(identity)?;
+    let user = token_info(&token(unsafe { GetCurrentProcess() })?, TokenUser)?;
+    let owner = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    let mut count = 0;
+    let mut list = null_mut();
+    unsafe {
+        let status = NetworkIsolationEnumAppContainers(0, &mut count, &mut list);
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        if list.is_null() {
+            return Ok(None);
+        }
+        let found = (0..count as usize).find_map(|i| {
+            let item = &*list.add(i);
+            if item.appContainerSid.is_null()
+                || item.userSid.is_null()
+                || EqualSid(item.appContainerSid.cast(), sid.0) == 0
+                || EqualSid(item.userSid.cast(), owner) == 0
+            {
+                return None;
+            }
+            Some(
+                !item.description.is_null()
+                    && description
+                        .iter()
+                        .enumerate()
+                        .all(|(j, c)| *item.description.add(j) == *c),
+            )
+        });
+        NetworkIsolationFreeAppContainers(list);
+        Ok(found)
+    }
+}
+
+fn random_id() -> io::Result<String> {
+    let mut random = [0u8; 16];
+    let status = unsafe {
+        BCryptGenRandom(
+            null_mut(),
+            random.as_mut_ptr(),
+            16,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::other("cannot create sandbox identity"));
+    }
+    Ok(format!("{:032x}", u128::from_le_bytes(random)))
 }
 fn package(identity: &str) -> io::Result<Sid> {
     let mut sid = null_mut();
@@ -260,19 +341,7 @@ pub(super) fn provision(root: &Path) -> io::Result<()> {
         .parent()
         .ok_or_else(|| super::unsupported("sandbox requires a new directory"))?;
     validate_volume(&parent.canonicalize()?)?;
-    let mut random = [0u8; 16];
-    let status = unsafe {
-        BCryptGenRandom(
-            null_mut(),
-            random.as_mut_ptr(),
-            16,
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
-    };
-    if status != 0 {
-        return Err(io::Error::other("cannot create sandbox identity"));
-    }
-    let identity = format!("{:032x}", u128::from_le_bytes(random));
+    let identity = random_id()?;
     let sid = sid_text(package(&identity)?.0)?;
     let user = token_info(&token(unsafe { GetCurrentProcess() })?, TokenUser)?;
     let owner = sid_text(unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid })?;
@@ -521,6 +590,9 @@ pub(super) fn single_link(file: &std::fs::File) -> io::Result<bool> {
     unsafe {
         let mut info = zeroed();
         ok(GetFileInformationByHandle(file.as_raw_handle(), &mut info))?;
-        Ok(info.nNumberOfLinks == 1)
+        Ok(info.nNumberOfLinks == 1
+            && info.dwFileAttributes
+                & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+                == 0)
     }
 }
