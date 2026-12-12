@@ -46,7 +46,6 @@ mod win_job {
     use std::ffi::c_void;
     use std::io;
     use std::os::windows::io::AsRawHandle;
-    use std::process::Child;
 
     pub(crate) const JOB_OBJECT_BASIC_UI_RESTRICTIONS: u32 = 4;
     pub(crate) const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
@@ -151,7 +150,7 @@ mod win_job {
             Ok(job)
         }
 
-        pub(crate) fn assign(&self, child: &Child) -> io::Result<()> {
+        pub(crate) fn assign(&self, child: &impl AsRawHandle) -> io::Result<()> {
             let proc_handle = child.as_raw_handle();
             let ok = unsafe { AssignProcessToJobObject(self.0, proc_handle) };
             if ok == 0 {
@@ -205,13 +204,99 @@ mod win_job {
 #[cfg(windows)]
 pub(crate) use win_job::WinJobHandle;
 
+#[cfg(windows)]
+mod suspended {
+    use std::io;
+    use std::os::windows::{
+        io::{AsRawHandle, OwnedHandle, RawHandle},
+        process::ExitStatusExt,
+    };
+    use std::process::ExitStatus;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn TerminateProcess(handle: RawHandle, code: u32) -> i32;
+        fn WaitForSingleObject(handle: RawHandle, ms: u32) -> u32;
+        fn GetExitCodeProcess(handle: RawHandle, code: *mut u32) -> i32;
+        fn ResumeThread(handle: RawHandle) -> u32;
+    }
+
+    /// A newly created Windows process with its primary thread still suspended.
+    /// Dropping the owner before activation also reaps the process.
+    pub struct SuspendedChild {
+        pub process: OwnedHandle,
+        pub thread: OwnedHandle,
+        pub pid: u32,
+        pub stdin: Option<std::fs::File>,
+        pub stdout: Option<std::fs::File>,
+        pub stderr: Option<std::fs::File>,
+        /// Keep native backend resources alive until process termination.
+        pub lease: Option<std::sync::Arc<dyn Send + Sync>>,
+    }
+    impl SuspendedChild {
+        pub(super) fn resume(&self) -> io::Result<()> {
+            if unsafe { ResumeThread(self.thread.as_raw_handle()) } != 1 {
+                return Err(io::Error::other(
+                    "primary thread was not suspended exactly once",
+                ));
+            }
+            Ok(())
+        }
+        pub(super) fn try_wait(&self) -> io::Result<Option<ExitStatus>> {
+            let h = self.process.as_raw_handle();
+            let mut code = 0;
+            match unsafe { WaitForSingleObject(h, 0) } {
+                258 => Ok(None),
+                0 if unsafe { GetExitCodeProcess(h, &mut code) } != 0 => {
+                    Ok(Some(ExitStatus::from_raw(code)))
+                }
+                _ => Err(io::Error::last_os_error()),
+            }
+        }
+    }
+    impl Drop for SuspendedChild {
+        fn drop(&mut self) {
+            let h = self.process.as_raw_handle();
+            unsafe {
+                if WaitForSingleObject(h, 0) == 258 {
+                    TerminateProcess(h, 1);
+                    WaitForSingleObject(h, 5000);
+                }
+            }
+        }
+    }
+}
+#[cfg(windows)]
+pub use suspended::SuspendedChild;
+
+pub type ProcessInput = Box<dyn std::io::Write + Send>;
+pub type ProcessOutput = Box<dyn std::io::Read + Send>;
+pub type ProcessStdio = (
+    Option<ProcessInput>,
+    Option<ProcessOutput>,
+    Option<ProcessOutput>,
+);
+
+enum ChildOwner {
+    Standard(Child),
+    #[cfg(windows)]
+    Native(Box<SuspendedChild>),
+}
+
 pub struct ManagedChild {
-    child: Option<Child>,
+    child: Option<ChildOwner>,
+    leases: Vec<std::sync::Arc<dyn Send + Sync>>,
     #[cfg(windows)]
     job: Option<WinJobHandle>,
 }
 
 impl ManagedChild {
+    /// Hold a host resource for the lifetime of the supervised process.
+    pub fn with_lease(mut self, lease: std::sync::Arc<dyn Send + Sync>) -> Self {
+        self.leases.push(lease);
+        self
+    }
+
     pub fn attach(child: Child, limits: JobLimits) -> io::Result<Self> {
         let (managed, _) = Self::attach_with_ui_restrictions(child, limits, false)?;
         Ok(managed)
@@ -261,12 +346,74 @@ impl ManagedChild {
 
         Ok((
             Self {
-                child: Some(child),
+                child: Some(ChildOwner::Standard(child)),
+                leases: Vec::new(),
                 #[cfg(windows)]
                 job,
             },
             ui_applied,
         ))
+    }
+
+    /// Attach before running the first instruction. Activation belongs to launch_managed.
+    #[cfg(windows)]
+    pub fn attach_suspended(
+        child: SuspendedChild,
+        limits: JobLimits,
+        deny_ui: bool,
+    ) -> io::Result<Self> {
+        let job = WinJobHandle::create(limits)?;
+        if deny_ui {
+            job.apply_ui_restrictions()?;
+        }
+        job.assign(&child.process)?;
+        Ok(Self {
+            child: Some(ChildOwner::Native(Box::new(child))),
+            leases: Vec::new(),
+            job: Some(job),
+        })
+    }
+
+    pub(crate) fn activate(&mut self) -> io::Result<()> {
+        #[cfg(windows)]
+        if let Some(ChildOwner::Native(native)) = &self.child {
+            native.resume()?;
+        }
+        Ok(())
+    }
+
+    pub fn id(&self) -> Option<u32> {
+        self.child.as_ref().map(|owner| match owner {
+            ChildOwner::Standard(child) => child.id(),
+            #[cfg(windows)]
+            ChildOwner::Native(child) => child.pid,
+        })
+    }
+
+    pub fn take_stdio(&mut self) -> ProcessStdio {
+        fn boxed(
+            input: Option<impl std::io::Write + Send + 'static>,
+            out: Option<impl std::io::Read + Send + 'static>,
+            err: Option<impl std::io::Read + Send + 'static>,
+        ) -> ProcessStdio {
+            (
+                input.map(|x| Box::new(x) as ProcessInput),
+                out.map(|x| Box::new(x) as ProcessOutput),
+                err.map(|x| Box::new(x) as ProcessOutput),
+            )
+        }
+        #[cfg(windows)]
+        if let Some(ChildOwner::Native(native)) = &mut self.child {
+            return boxed(
+                native.stdin.take(),
+                native.stdout.take(),
+                native.stderr.take(),
+            );
+        }
+        match self.child_mut() {
+            Some(child) => boxed(child.stdin.take(), child.stdout.take(), child.stderr.take()),
+            None => (None, None, None),
+        }
     }
 
     pub fn is_tree_isolated(&self) -> bool {
@@ -279,10 +426,10 @@ impl ManagedChild {
             extern "C" {
                 fn getpgid(pid: i32) -> i32;
             }
-            let Some(child) = self.child.as_ref() else {
+            let Some(id) = self.id() else {
                 return false;
             };
-            let Ok(pid) = i32::try_from(child.id()) else {
+            let Ok(pid) = i32::try_from(id) else {
                 return false;
             };
             unsafe { getpgid(pid) == pid }
@@ -304,8 +451,13 @@ impl ManagedChild {
         }
     }
 
+    /// Only standard library children expose a Child. Use take_stdio and id for either carrier.
     pub fn child_mut(&mut self) -> Option<&mut Child> {
-        self.child.as_mut()
+        match self.child.as_mut()? {
+            ChildOwner::Standard(child) => Some(child),
+            #[cfg(windows)]
+            ChildOwner::Native(_) => None,
+        }
     }
 
     pub fn is_reaped(&self) -> bool {
@@ -313,28 +465,19 @@ impl ManagedChild {
     }
 
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        match self.child.as_mut() {
-            Some(child) => {
-                #[cfg(unix)]
-                let pid = child.id();
-                match child.try_wait()? {
-                    Some(status) => {
-                        #[cfg(unix)]
-                        {
-                            let _ = pid;
-                        }
-                        self.child = None;
-                        #[cfg(windows)]
-                        {
-                            self.job.take();
-                        }
-                        Ok(Some(status))
-                    }
-                    None => Ok(None),
-                }
-            }
-            None => Ok(None),
+        let status = match self.child.as_mut() {
+            Some(ChildOwner::Standard(child)) => child.try_wait()?,
+            #[cfg(windows)]
+            Some(ChildOwner::Native(child)) => child.try_wait()?,
+            None => None,
+        };
+        if status.is_some() {
+            #[cfg(windows)]
+            self.job.take();
+            self.child.take();
+            self.leases.clear();
         }
+        Ok(status)
     }
 
     pub fn terminate_fast(&mut self) {
@@ -345,7 +488,7 @@ impl ManagedChild {
                 return;
             }
         }
-        if let Some(child) = self.child.as_mut() {
+        if let Some(child) = self.child_mut() {
             #[cfg(unix)]
             let _ = signal_process_group(child.id(), POSIX_SIGKILL);
             let _ = child.kill();
@@ -353,19 +496,20 @@ impl ManagedChild {
     }
 
     pub fn terminate_and_reap(&mut self) {
+        let _leases = std::mem::take(&mut self.leases);
         #[cfg(windows)]
         {
             if let Some(job) = self.job.take() {
                 job.terminate();
                 drop(job);
-                if let Some(mut child) = self.child.take() {
+                if let Some(ChildOwner::Standard(mut child)) = self.child.take() {
                     let _ = child.kill();
                     let _ = child.wait();
                 }
                 return;
             }
         }
-        if let Some(mut child) = self.child.take() {
+        if let Some(ChildOwner::Standard(mut child)) = self.child.take() {
             kill_process_tree(&mut child);
         }
     }

@@ -27,7 +27,7 @@ pub mod sync;
 mod trace;
 mod volatile;
 
-pub use blocking::{run_blocking_io, BlockingError};
+pub use blocking::{run_blocking_io, run_tracked_blocking_io, BlockingError};
 pub use cancel::CancelToken;
 pub use context::{
     CallContext, CallOptions, CallerIdentity, Context, Ctx, MethodUnauthorized, ResolvedConfig,

@@ -4,6 +4,7 @@
 //! 如需强制某项内核隔离能力，请使用 [`SandboxPolicy::strict`] 并搭配自定义 [`ProcessLauncher`]，
 //! 平台或启动器未满足要求时在启动前即 fail-closed 拒绝。
 
+use crate::os_job::{JobLimits, ManagedChild};
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
@@ -120,6 +121,71 @@ pub trait ProcessLauncher: Send + Sync + fmt::Debug {
     fn supported_capabilities(&self, policy: &SandboxPolicy) -> SandboxCapabilities;
 
     fn spawn(&self, cmd: &mut Command, policy: &SandboxPolicy) -> io::Result<LaunchedProcess>;
+
+    /// Native backends may return a suspended child. Callers use launch_managed.
+    fn spawn_managed(
+        &self,
+        cmd: &mut Command,
+        policy: &SandboxPolicy,
+        limits: JobLimits,
+    ) -> io::Result<(ManagedChild, SandboxCapabilities)> {
+        let launched = self.spawn(cmd, policy)?;
+        let (child, ui) = ManagedChild::attach_with_ui_restrictions(
+            launched.child,
+            limits,
+            policy.deny_ui_access,
+        )?;
+        let mut caps = launched.capabilities;
+        caps.ui_isolated |= ui;
+        Ok((child, caps))
+    }
+}
+
+fn merge_host_capabilities(
+    mut caps: SandboxCapabilities,
+    limits: JobLimits,
+    policy: &SandboxPolicy,
+    post_managed: Option<&ManagedChild>,
+) -> SandboxCapabilities {
+    match post_managed {
+        None => {
+            caps.process_tree_isolated = caps.process_tree_isolated || cfg!(unix) || cfg!(windows);
+            caps.resource_limits_applied =
+                caps.resource_limits_applied || (cfg!(windows) && limits.has_explicit_limits());
+            caps.ui_isolated = caps.ui_isolated || (cfg!(windows) && policy.deny_ui_access);
+        }
+        Some(managed) => {
+            caps.process_tree_isolated = caps.process_tree_isolated || managed.is_tree_isolated();
+            caps.resource_limits_applied = caps.resource_limits_applied
+                || (limits.has_explicit_limits() && managed.has_job_limits());
+        }
+    }
+    caps
+}
+
+/// Common admission for T3 and other protocols. Failed postchecks drop the managed tree.
+pub fn launch_managed(
+    cmd: &mut Command,
+    launcher: &dyn ProcessLauncher,
+    policy: &SandboxPolicy,
+    limits: JobLimits,
+) -> io::Result<(ManagedChild, SandboxCapabilities)> {
+    let validate = |caps| {
+        policy
+            .validate_against(caps)
+            .map_err(|e| io::Error::new(io::ErrorKind::Unsupported, e))
+    };
+    validate(merge_host_capabilities(
+        launcher.supported_capabilities(policy),
+        limits,
+        policy,
+        None,
+    ))?;
+    let (mut child, caps) = launcher.spawn_managed(cmd, policy, limits)?;
+    let actual = merge_host_capabilities(caps, limits, policy, Some(&child));
+    validate(actual)?;
+    child.activate()?;
+    Ok((child, actual))
 }
 
 #[derive(Debug, Default)]
@@ -188,6 +254,21 @@ mod tests {
         SandboxPolicy,
     };
     use std::path::PathBuf;
+
+    #[test]
+    fn managed_preflight_only_claims_host_supported_controls() {
+        let policy = SandboxPolicy::strict().with_deny_ui_access(true);
+        let pre = super::merge_host_capabilities(
+            DefaultProcessLauncher.supported_capabilities(&policy),
+            crate::JobLimits::default(),
+            &policy,
+            None,
+        );
+        assert!(!pre.env_filtered);
+        assert!(pre.process_tree_isolated);
+        assert_eq!(pre.ui_isolated, cfg!(windows));
+        assert!(!pre.resource_limits_applied);
+    }
 
     #[test]
     fn strict_sandbox_rejects_unsupported_capabilities_before_spawn() {

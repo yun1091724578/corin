@@ -112,6 +112,7 @@ struct StreamState {
 }
 
 struct StreamFault {
+    payload: Option<Arc<crate::ErrorPayload>>,
     error: Option<crate::Error>,
     message: String,
 }
@@ -120,6 +121,7 @@ impl StreamFault {
     fn from_message(message: String) -> Self {
         Self {
             error: None,
+            payload: None,
             message,
         }
     }
@@ -127,6 +129,9 @@ impl StreamFault {
     fn from_error(err: crate::Error) -> Self {
         let message = err.to_string();
         Self {
+            payload: err
+                .downcast_ref::<crate::ErrorPayload>()
+                .map(|p| Arc::new(p.clone())),
             error: Some(err),
             message,
         }
@@ -285,6 +290,16 @@ pub(crate) struct WeakStreamWatcher {
 }
 
 impl WeakStreamWatcher {
+    pub(crate) fn failure(&self) -> Option<Arc<crate::ErrorPayload>> {
+        let state = self.state.upgrade()?;
+        let life = state.life.lock();
+        life.fault
+            .as_ref()
+            .or(life.trailing_fault.as_ref())?
+            .payload
+            .clone()
+    }
+
     pub(crate) fn failed_code(&self) -> Option<Box<str>> {
         self.state.upgrade().and_then(|s| s.failed_code())
     }

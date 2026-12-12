@@ -100,7 +100,7 @@ async fn extern_service_worker_adapter_request_deadline_and_shutdown_abort_stubb
         assert!(
             seen.iter().any(|f| matches!(
                 f,
-                WorkerToHost::StreamEnd { id: 13, err: Some(e) } if e.code == "host.timeout"
+                WorkerToHost::StreamEnd { id: 13, err: Some(e) } if e.code == "host.timeout" && e.certainty=="unknown" && e.retry=="unknown"
             )),
             "pure request deadline must settle as host.timeout, got: {seen:?}"
         );

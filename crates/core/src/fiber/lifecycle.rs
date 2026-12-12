@@ -277,6 +277,7 @@ impl Fiber {
         self.close_effects().await;
         self.dispose_native_tasks(drain_budget, drain_deadline)
             .await;
+        self.drain_blocking(drain_deadline).await;
         self.dispose_effects_for_fail(gen).await;
         if !self.is_disposed() {
             self.set_state(FiberState::Failed);
@@ -383,6 +384,19 @@ impl Fiber {
         self.store.impls_owned_by_with_realm(self).is_empty()
     }
 
+    async fn drain_blocking(&self, drain_deadline: Option<tokio::time::Instant>) {
+        let group = self.blocking_group();
+        let pending = group.drain(drain_deadline).await;
+        if pending > 0 {
+            self.unload_drain_timed_out.store(true, Ordering::SeqCst);
+            let generation = self.load_gen.load(Ordering::SeqCst);
+            let reason = format!("generation {generation} still has {pending} blocking operations after drain timeout");
+            self.record_cleanup_error(CleanupErrorKind::Timeout, reason.clone());
+            group.track_until_idle(self.defer_background_cleanup());
+            self.store.log(Level::Error, &self.name(), &reason);
+        }
+    }
+
     pub(super) async fn unload(self: &Arc<Self>) {
         if self.is_disposed_quiescent() {
             return;
@@ -400,6 +414,7 @@ impl Fiber {
             .await;
         self.wait_for_dependents(drain_budget, drain_deadline).await;
         self.wait_in_flight_calls(drain_deadline).await;
+        self.drain_blocking(drain_deadline).await;
         if self.is_disposed() {
             self.dispose_effects().await;
             self.wait_effect_background_cleanups().await;

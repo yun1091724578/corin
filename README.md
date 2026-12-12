@@ -56,7 +56,7 @@ async fn run() -> corin::core::Result<()> {
 
 ## 定位与演进方向
 
-本仓是**可信组件**的插件式服务运行时 / SDK，作为 **Agent 底座 + 单进程模块化服务宿主 + 自演进（RSI）部署与观测地板** 的共享内核；**不是**分布式网络微服务框架，也**不提供** OS 安全沙箱或无感状态迁移。支持契约与证据索引见 [`docs/support-contract.md`](docs/support-contract.md)。
+本仓是**可信组件**的插件式服务运行时 / SDK，作为 **Agent 底座 + 单进程模块化服务宿主 + 自演进（RSI）部署与观测地板** 的共享内核；**不是**分布式网络微服务框架，不提供无感状态迁移。默认 T3 只隔离故障。需要在单用户 Windows 或 Linux 环境中限制工具进程时，宿主可显式注入独立的 [corin-sandbox](crates/sandbox/src/lib.rs) 后端。支持契约与证据索引见 [`docs/support-contract.md`](docs/support-contract.md)。
 
 - **零 `unsafe` 共享内核（`corin-core`）**：服务组合、依赖树与声明式 `optional_inject`、生命周期与 `apply`/`drain`/`dispose` 三段停机预算、`Ctx::spawn_scoped`、正交控制面 `CallContext`（协作取消、`correlation_id`、Call Span 树、宿主绑定身份）、内置 `ErrorPayload`、通用 `MethodAllowList` / `CallInterceptor` / `TraceSink`。
 - **双载体主轴（T1 + T3）**：

@@ -153,7 +153,7 @@ async fn call_options_timeout_correlation_and_stream_timeout() {
     .unwrap();
     assert_eq!(res, Config::from("opts-corr"));
     assert_eq!(seen_corr.lock().unwrap().as_deref(), Some("opts-corr"));
-    assert_eq!(*seen_deadline.lock().unwrap(), Some(500));
+    assert!(matches!(*seen_deadline.lock().unwrap(), Some(1..=500)));
 
     let err1 = app
         .root
@@ -170,7 +170,7 @@ async fn call_options_timeout_correlation_and_stream_timeout() {
     assert_eq!(p1.code, "host.timeout");
     assert_eq!(p1.category, "timeout");
     assert_eq!(p1.certainty, "unknown");
-    assert_eq!(p1.retry, "safe");
+    assert_eq!(p1.retry, "unknown");
     for _ in 0..50 {
         if cancelled_flag.load(Ordering::SeqCst) {
             break;

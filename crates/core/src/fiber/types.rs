@@ -91,6 +91,7 @@ pub enum UpdateOutcome {
 }
 
 pub(super) struct EffectGate {
+    pub(super) blocking: crate::blocking::BlockingGroup,
     pub(super) closed: bool,
     pub(super) in_flight: usize,
     pub(super) generation_cancel: CancelToken,

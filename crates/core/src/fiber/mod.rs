@@ -109,6 +109,7 @@ impl Fiber {
             effect_sn: AtomicU64::new(1),
             parent_effect: Mutex::new(None),
             effect_gate: Mutex::new(EffectGate {
+                blocking: Default::default(),
                 closed: false,
                 in_flight: 0,
                 generation_cancel: CancelToken::new(),
@@ -204,6 +205,7 @@ impl Fiber {
             effect_sn: AtomicU64::new(1),
             parent_effect: Mutex::new(None),
             effect_gate: Mutex::new(EffectGate {
+                blocking: Default::default(),
                 closed: false,
                 in_flight: 0,
                 generation_cancel: CancelToken::new(),

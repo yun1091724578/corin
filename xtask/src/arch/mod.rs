@@ -26,6 +26,7 @@ pub(super) const JOB_WRITE_GRANTS: &[(&str, &str, &str)] = &[];
 pub(super) const UNSAFE_ALLOWED_CRATE_SRC_FILES: &[&str] = &[
     "crates/process/src/os_job.rs",
     "crates/process/src/sandbox.rs",
+    "crates/sandbox/src/windows.rs",
 ];
 
 pub(super) const ASYNC_WORKER_MAX_PROD_LINES: usize = 1850;
@@ -42,6 +43,7 @@ pub(super) const SYNC_DISCIPLINE_SRC_DIRS: &[&str] = &[
     "crates/core/src",
     "crates/components/src",
     "crates/process/src",
+    "crates/sandbox/src",
     "crates/rsi/src",
     "crates/sdk/src",
 ];
@@ -109,6 +111,12 @@ pub(super) const CRATE_RULES: &[CrateRule] = &[
         name: "corin-process",
         tier: 2,
         forbidden_deps: &["reqwest", "corin", "corin-macros", "corin-components"],
+        forbidden_tokio_features: &["full"],
+    },
+    CrateRule {
+        name: "corin-sandbox",
+        tier: 3,
+        forbidden_deps: &["corin", "corin-core", "corin-macros", "tokio", "reqwest"],
         forbidden_tokio_features: &["full"],
     },
     CrateRule {

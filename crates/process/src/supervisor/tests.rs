@@ -1,6 +1,5 @@
 use super::*;
 use crate::os_job::default_safe_env_allowlist;
-use crate::sandbox::DefaultProcessLauncher;
 use crate::transport::FrameWriter;
 use crate::transport::SendFrameError;
 use serde_json::json;
@@ -140,22 +139,40 @@ fn update_config_paths_handles_nested_dot_paths_and_rejects_invalid_paths_atomic
     assert_eq!(latest[" "], json!(2));
 }
 
-#[test]
-fn merge_host_sandbox_capabilities_is_symmetric_across_pre_and_post_launch() {
-    let mut spec = WorkerSpec::new(
-        std::env::temp_dir().join("dummy-worker"),
+#[tokio::test]
+async fn waiting_for_start_gate_respects_local_call_budget() {
+    let spec = WorkerSpec::new(
+        PathBuf::from("unused"),
         std::env::temp_dir(),
         default_safe_env_allowlist(),
     );
-    spec.sandbox = SandboxPolicy::strict().with_deny_ui_access(true);
-    let launcher = DefaultProcessLauncher;
-    let pre = super::merge_host_sandbox_capabilities(
-        launcher.supported_capabilities(&spec.sandbox),
-        &spec,
-        None,
+    let sup = WorkerSupervisor::new(spec, Value::Null);
+    let _held = sup.start_gate.lock().await;
+    let cancel = CancelToken::new();
+    let err = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        sup.call("test", Value::Null, Some(20), None, None, &cancel, &cancel),
+    )
+    .await
+    .expect("blocked on startup gate")
+    .unwrap_err();
+    assert_eq!(
+        (
+            err.code.as_str(),
+            err.certainty.as_str(),
+            err.retry.as_str()
+        ),
+        ("host.timeout", "not_executed", "safe")
     );
-    assert!(pre.env_filtered);
-    assert!(pre.process_tree_isolated);
-    assert_eq!(pre.ui_isolated, cfg!(windows));
-    assert!(!pre.resource_limits_applied);
+    assert!(!cancel.is_cancelled());
+}
+
+#[test]
+fn stderr_drain_retains_only_the_tail() {
+    let tail = Arc::new(crate::StderrTail::default());
+    let data = "x".repeat(128 * 1024) + "done";
+    tail.drain(Box::new(std::io::Cursor::new(data))).unwrap();
+    let log = tail.snapshot_lossy_after_drain(std::time::Duration::from_secs(2));
+    assert!(log.ends_with("done"));
+    assert!(log.len() <= 8192);
 }

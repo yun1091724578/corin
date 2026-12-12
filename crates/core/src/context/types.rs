@@ -1,3 +1,4 @@
+use super::deadline::Deadline;
 use crate::dyn_value::{BoxFuture, Config, Result};
 use crate::fiber::Fiber;
 use crate::scope::Scope;
@@ -77,6 +78,7 @@ impl std::error::Error for MethodUnauthorized {}
 /// 单次受管服务调用的正交控制面选项（取消令牌、超时/截止时间、关联标识）。
 #[derive(Clone, Debug, Default)]
 pub struct CallOptions {
+    inherited: Option<Deadline>,
     pub(super) cancel: Option<crate::CancelToken>,
     pub(super) timeout: Option<std::time::Duration>,
     pub(super) correlation_id: Option<Arc<str>>,
@@ -112,11 +114,15 @@ impl CallOptions {
     }
 
     pub fn timeout(&self) -> Option<std::time::Duration> {
-        self.timeout
+        match (self.inherited, self.timeout) {
+            (Some(parent), Some(limit)) => Some(parent.remaining().min(limit)),
+            (Some(parent), None) => Some(parent.remaining()),
+            (None, own) => own,
+        }
     }
 
     pub fn deadline_ms(&self) -> Option<u64> {
-        self.timeout
+        self.timeout()
             .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
     }
 
@@ -235,7 +241,7 @@ pub struct CallContext {
     pub(super) caller_meta: Option<Config>,
     pub(super) caller: CallerIdentity,
     pub(super) correlation_id: Option<Arc<str>>,
-    pub(super) deadline_ms: Option<u64>,
+    pub(super) deadline: Option<Deadline>,
     pub(super) call_id: u64,
     pub(super) parent_call_id: u64,
     pub(super) cancel_slot: Arc<CallCancelSlot>,
@@ -253,7 +259,7 @@ impl CallContext {
                 is_root: true,
             },
             correlation_id: None,
-            deadline_ms: None,
+            deadline: None,
             call_id: 0,
             parent_call_id: 0,
             cancel_slot: Arc::new(CallCancelSlot::new(None, None)),
@@ -277,7 +283,7 @@ impl CallContext {
     }
 
     pub fn with_deadline_ms(mut self, deadline_ms: u64) -> Self {
-        self.deadline_ms = Some(deadline_ms);
+        self.deadline = Some(Deadline::new(std::time::Duration::from_millis(deadline_ms)));
         self
     }
 
@@ -316,7 +322,18 @@ impl CallContext {
     }
 
     pub fn deadline_ms(&self) -> Option<u64> {
-        self.deadline_ms
+        self.deadline.map(Deadline::milliseconds)
+    }
+
+    /// Derive a child call with the same cancellation lineage and an upper bound
+    /// on its lifetime. A local timeout can shorten the inherited budget.
+    pub fn child_options(&self) -> CallOptions {
+        CallOptions {
+            cancel: Some(self.cancel().child()),
+            inherited: self.deadline,
+            correlation_id: self.correlation_id.clone(),
+            timeout: None,
+        }
     }
 
     pub fn cancel(&self) -> &crate::CancelToken {
@@ -427,14 +444,14 @@ impl Drop for RootKeepalive {
 
 pub(super) struct CallProgress {
     pub(super) entered_interceptors: std::sync::atomic::AtomicUsize,
-    pub(super) entered_provider: std::sync::atomic::AtomicBool,
+    phase: std::sync::atomic::AtomicU8,
 }
 
 impl CallProgress {
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             entered_interceptors: std::sync::atomic::AtomicUsize::new(0),
-            entered_provider: std::sync::atomic::AtomicBool::new(false),
+            phase: std::sync::atomic::AtomicU8::new(Self::PENDING),
         })
     }
 
@@ -443,14 +460,27 @@ impl CallProgress {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    pub(super) fn mark_provider_entered(&self) {
-        self.entered_provider
-            .store(true, std::sync::atomic::Ordering::Release);
+    const PENDING: u8 = 0;
+    const ENTERED: u8 = 1;
+    const CLOSED: u8 = 2;
+
+    pub(super) fn try_enter(&self) -> bool {
+        use std::sync::atomic::Ordering::*;
+        self.phase
+            .compare_exchange(Self::PENDING, Self::ENTERED, AcqRel, Acquire)
+            .is_ok()
+    }
+
+    /// Linearize the timer against dispatch. Only the winner may claim no execution.
+    pub(super) fn close_admission(&self) -> bool {
+        use std::sync::atomic::Ordering::*;
+        self.phase
+            .compare_exchange(Self::PENDING, Self::CLOSED, AcqRel, Acquire)
+            == Err(Self::ENTERED)
     }
 
     pub(super) fn entered_provider(&self) -> bool {
-        self.entered_provider
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.phase.load(std::sync::atomic::Ordering::Acquire) == Self::ENTERED
     }
 }
 
@@ -482,11 +512,12 @@ impl Drop for InFlightCallGuard {
 }
 
 pub(super) struct PreparedIfaceCall {
+    pub(super) blocking: Option<crate::blocking::BlockingGroup>,
     pub(super) started: std::time::Instant,
     pub(super) traced: bool,
     pub(super) has_interceptors: bool,
     pub(super) correlation_id: Option<Arc<str>>,
-    pub(super) timeout: Option<std::time::Duration>,
+    pub(super) deadline: Option<Deadline>,
     pub(super) caller_uid: u64,
     pub(super) callee_uid: u64,
     pub(super) callee_plugin: String,

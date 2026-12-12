@@ -1,3 +1,4 @@
+use crate::os_job::{ProcessInput, ProcessOutput};
 use crate::wire::{
     read_bounded_line, BoundedLine, HostToWorker, WireErrorCodes, WireErrorPayload, WorkerHello,
     WorkerToHost,
@@ -6,7 +7,6 @@ use corin_core::sync::{Condvar, Mutex};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufReader, Read, Write};
-use std::process::{ChildStderr, ChildStdin, ChildStdout};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -234,12 +234,30 @@ impl PendingTable {
 }
 
 #[derive(Default)]
-pub(crate) struct StderrTail {
+pub struct StderrTail {
     state: Mutex<(VecDeque<u8>, bool)>,
     done_cv: Condvar,
 }
 
 impl StderrTail {
+    /// Drain a diagnostic pipe independently of protocol traffic until EOF.
+    /// Only the bounded tail survives. Closing the child closes its writer.
+    pub fn drain(self: &Arc<Self>, mut reader: ProcessOutput) -> std::io::Result<()> {
+        let tail = Arc::clone(self);
+        spawn_io_thread("corin-process-stderr", move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => tail.push(&buf[..n]),
+                }
+            }
+            tail.mark_done();
+        })?;
+        Ok(())
+    }
+
     fn push(&self, chunk: &[u8]) {
         let mut guard = self.state.lock();
         for &b in chunk {
@@ -256,7 +274,7 @@ impl StderrTail {
         self.done_cv.notify_all();
     }
 
-    pub(crate) fn snapshot_lossy_after_drain(&self, timeout: std::time::Duration) -> String {
+    pub fn snapshot_lossy_after_drain(&self, timeout: std::time::Duration) -> String {
         let deadline = std::time::Instant::now() + timeout;
         let mut guard = self.state.lock();
         while !guard.1 {
@@ -544,9 +562,9 @@ where
 }
 
 pub(crate) struct PipeHandles {
-    pub(crate) stdin: ChildStdin,
-    pub(crate) stdout: ChildStdout,
-    pub(crate) stderr: ChildStderr,
+    pub(crate) stdin: ProcessInput,
+    pub(crate) stdout: ProcessOutput,
+    pub(crate) stderr: ProcessOutput,
 }
 
 pub(crate) fn start_pipe_io(
@@ -585,18 +603,7 @@ pub(crate) fn start_pipe_io(
         drop(pipe);
     })?;
 
-    let tail_clone = Arc::clone(&stderr_tail);
-    if let Err(e) = spawn_io_thread("corin-worker-stderr", move || {
-        let mut reader = stderr;
-        let mut buf = [0u8; 4096];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => tail_clone.push(&buf[..n]),
-            }
-        }
-        tail_clone.mark_done();
-    }) {
+    if let Err(e) = stderr_tail.drain(stderr) {
         writer.close_immediate();
         return Err(e);
     }

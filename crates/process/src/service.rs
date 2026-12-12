@@ -1,8 +1,8 @@
 use crate::schema::{
     validate_json_schema_definition, validate_json_schema_prevalidated, MethodIoSchema,
 };
-use crate::supervisor::{WorkerCallMeta, WorkerSpec, WorkerSupervisor};
-use crate::wire::{WireCallerIdentity, WireErrorPayload};
+use crate::supervisor::{ForwardStream, WorkerSpec, WorkerSupervisor};
+use crate::wire::WireErrorPayload;
 use corin_core::{
     BoxFuture, CallContext, Config, Ctx, Dyn, Error, ErrorPayload, ExternService, Inject, Plugin,
     Result, StreamSink, STREAM_WINDOW,
@@ -171,22 +171,6 @@ impl ProcessService {
         Ok(self.io_schemas.get(method).and_then(|s| s.output.clone()))
     }
 
-    fn build_call_meta(&self, call_ctx: &CallContext) -> WorkerCallMeta {
-        let deadline_ms = match (call_ctx.deadline_ms(), self.default_deadline_ms) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        };
-        WorkerCallMeta {
-            deadline_ms,
-            correlation_id: call_ctx.correlation_id().map(str::to_string),
-            caller: Some(WireCallerIdentity::from(call_ctx.caller())),
-            call_id: (call_ctx.call_id() != 0).then_some(call_ctx.call_id()),
-            parent_call_id: (call_ctx.parent_call_id() != 0).then_some(call_ctx.parent_call_id()),
-        }
-    }
-
     pub fn supervisor(&self) -> &Arc<WorkerSupervisor> {
         &self.supervisor
     }
@@ -247,18 +231,13 @@ impl ExternService for ProcessService {
         };
 
         let supervisor = Arc::clone(&self.supervisor);
-        let meta = self.build_call_meta(&call_ctx);
+        let limit = self.default_deadline_ms;
 
         Box::pin(async move {
-            let cancel = call_ctx.cancel().clone();
-            let caller_cancel = call_ctx.caller_cancel().clone();
-            let (outcome, worker_sha) = supervisor
-                .call_with_meta(&method, args, meta, &cancel, &caller_cancel)
-                .await;
-            if let Some(sha) = worker_sha {
-                call_ctx.record_variant_sha256(sha);
-            }
-            let reply = outcome.map_err(|e| e.to_corin_error())?;
+            let reply = supervisor
+                .forward(&call_ctx, &method, args, limit)
+                .await
+                .map_err(|e| e.to_corin_error())?;
 
             if let Some(schema) = output_schema.as_deref() {
                 if let Err(detail) = validate_json_schema_prevalidated(schema, &reply) {
@@ -290,27 +269,23 @@ impl ExternService for ProcessService {
         };
 
         let supervisor = Arc::clone(&self.supervisor);
-        let meta = self.build_call_meta(&call_ctx);
+        let limit = self.default_deadline_ms;
         let window = self.stream_window;
 
         Box::pin(async move {
-            let cancel = call_ctx.cancel().clone();
-            let caller_cancel = call_ctx.caller_cancel().clone();
-            let (outcome, worker_sha) = supervisor
-                .call_stream(
+            let outcome = supervisor
+                .forward_stream(
+                    &call_ctx,
                     &method,
                     args,
-                    meta,
                     sink,
-                    output_schema.as_deref(),
-                    window,
-                    &cancel,
-                    &caller_cancel,
+                    ForwardStream {
+                        limit_ms: limit,
+                        output_schema: output_schema.as_deref(),
+                        window,
+                    },
                 )
                 .await;
-            if let Some(sha) = worker_sha {
-                call_ctx.record_variant_sha256(sha);
-            }
             outcome.map_err(|e| e.to_corin_error())
         })
     }

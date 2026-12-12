@@ -106,6 +106,13 @@ pub struct WorkerCallMeta {
     pub parent_call_id: Option<u64>,
 }
 
+/// Options for forwarding a streaming request through an existing supervisor.
+pub struct ForwardStream<'a> {
+    pub limit_ms: Option<u64>,
+    pub output_schema: Option<&'a Value>,
+    pub window: usize,
+}
+
 pub(super) enum InFlightKind {
     Request,
     Stream,
@@ -260,6 +267,7 @@ pub(super) struct SupervisorState {
 type ShaCacheEntry = (std::path::PathBuf, u64, std::time::SystemTime, Arc<str>);
 
 pub struct WorkerSupervisor {
+    required_capabilities: Vec<String>,
     spec: WorkerSpec,
     state: Mutex<SupervisorState>,
     start_gate: AsyncMutex<()>,
@@ -269,7 +277,17 @@ pub struct WorkerSupervisor {
 }
 
 impl WorkerSupervisor {
-    pub fn new(mut spec: WorkerSpec, initial_config: Value) -> Arc<Self> {
+    pub fn new(spec: WorkerSpec, initial_config: Value) -> Arc<Self> {
+        Self::with_required_capabilities(spec, initial_config, Vec::new())
+    }
+
+    /// Require these advertised methods or semantic capabilities on every
+    /// worker generation, before sending configuration or business requests.
+    pub fn with_required_capabilities(
+        mut spec: WorkerSpec,
+        initial_config: Value,
+        required_capabilities: Vec<String>,
+    ) -> Arc<Self> {
         spec.max_frame_bytes = if spec.max_frame_bytes == 0 {
             DEFAULT_MAX_FRAME_BYTES
         } else {
@@ -280,6 +298,7 @@ impl WorkerSupervisor {
         }
         Arc::new(Self {
             spec,
+            required_capabilities,
             state: Mutex::new(SupervisorState {
                 phase: SupervisorPhase::Idle,
                 latest_config: initial_config,
@@ -667,29 +686,6 @@ impl Drop for WorkerSupervisor {
             }
         }
     }
-}
-
-pub(super) fn merge_host_sandbox_capabilities(
-    mut caps: SandboxCapabilities,
-    spec: &WorkerSpec,
-    post_managed: Option<(&ManagedChild, bool)>,
-) -> SandboxCapabilities {
-    caps.env_filtered = caps.env_filtered || !spec.inherit_all_env;
-    match post_managed {
-        None => {
-            caps.process_tree_isolated = caps.process_tree_isolated || cfg!(unix) || cfg!(windows);
-            caps.resource_limits_applied = caps.resource_limits_applied
-                || (cfg!(windows) && spec.job_limits.has_explicit_limits());
-            caps.ui_isolated = caps.ui_isolated || (cfg!(windows) && spec.sandbox.deny_ui_access);
-        }
-        Some((managed, ui_applied)) => {
-            caps.process_tree_isolated = caps.process_tree_isolated || managed.is_tree_isolated();
-            caps.resource_limits_applied = caps.resource_limits_applied
-                || (spec.job_limits.has_explicit_limits() && managed.has_job_limits());
-            caps.ui_isolated = caps.ui_isolated || ui_applied;
-        }
-    }
-    caps
 }
 
 pub(super) fn cancel_payload(

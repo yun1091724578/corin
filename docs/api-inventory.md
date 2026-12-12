@@ -1,7 +1,7 @@
 # 契约公开面清单（受控子集）
 
 > 由 `cargo xtask inventory --write` 生成；`cargo xtask inventory --check` 在 CI 比对。
-> 范围：`corin-core` / `corin-macros` / `corin-process` 的受控公开入口（`ErrorPayload` 字段见 `crates/core/src/error.rs`）。**不是**所有 crate 的 `pub`。
+> 范围：`corin-core` / `corin-macros` / `corin-process` / `corin` / `corin-sandbox` 的受控公开入口（`ErrorPayload` 字段见 `crates/core/src/error.rs`）。**不是**所有 crate 的 `pub`。
 > 新增/删除受控入口必须同步本文件。
 
 ## 核心 / 宏 / T3 载体公开入口（受控子集）
@@ -25,6 +25,16 @@
 | `CallContext::with_deadline_ms` | fn | `crates/core/src/context.rs` |
 | `CallContext::with_span_ids` | fn | `crates/core/src/context.rs` |
 | `BlockingError` | enum | `crates/core/src/blocking.rs` |
+| `CallContext::child_options` | fn | `crates/core/src/context.rs` |
+| `run_tracked_blocking_io` | fn | `crates/core/src/blocking.rs` |
+| `Mounted::publish` | fn | `crates/sdk/src/mounted.rs` |
+| `Mounted::current` | fn | `crates/sdk/src/mounted.rs` |
+| `Mounted` | struct | `crates/sdk/src/mounted.rs` |
+| `WorkerSupervisor::with_required_capabilities` | fn | `crates/process/src/supervisor/mod.rs` |
+| `WorkerSupervisor::forward` | fn | `crates/process/src/supervisor/calls.rs` |
+| `WorkerSupervisor::forward_stream` | fn | `crates/process/src/supervisor/calls.rs` |
+| `ForwardStream` | struct | `crates/process/src/supervisor/mod.rs` |
+| `ExternServiceWorkerAdapter::with_capability` | fn | `crates/process/src/async_worker/adapter.rs` |
 | `run_blocking_io` | fn | `crates/core/src/blocking.rs` |
 | `ExternService::is_method_stream` | fn | `crates/core/src/dyn_value.rs` |
 | `CallInvocation` | struct | `crates/core/src/interceptor.rs` |
@@ -150,6 +160,17 @@
 | `run_stdio_worker` | fn | `crates/process/src/worker.rs` |
 | `CAPABILITY_STREAM` | const | `crates/process/src/wire.rs` |
 | `WorkerCallMeta` | struct | `crates/process/src/supervisor.rs` |
+| `launch_managed` | fn | `crates/process/src/sandbox.rs` |
+| `ProcessLauncher::spawn_managed` | fn | `crates/process/src/sandbox.rs` |
+| `ManagedChild::take_stdio` | fn | `crates/process/src/os_job.rs` |
+| `ManagedChild::attach_suspended` | fn | `crates/process/src/os_job.rs` |
+| `WorkspaceLease` | struct | `crates/sandbox/src/lib.rs` |
+| `WorkspaceLease::provision` | fn | `crates/sandbox/src/lib.rs` |
+| `WorkspaceLease::acquire` | fn | `crates/sandbox/src/lib.rs` |
+| `WorkspaceLease::into_sandbox` | fn | `crates/sandbox/src/lib.rs` |
+| `OfflineSandbox` | struct | `crates/sandbox/src/lib.rs` |
+| `OfflineSandbox::initialize` | fn | `crates/sandbox/src/lib.rs` |
+| `OfflineSandbox::open` | fn | `crates/sandbox/src/lib.rs` |
 | `SandboxEnforcement` | enum | `crates/process/src/sandbox.rs` |
 | `SandboxPolicy` | struct | `crates/process/src/sandbox.rs` |
 | `SandboxCapabilities` | struct | `crates/process/src/sandbox.rs` |

@@ -23,6 +23,7 @@ pub mod service;
 pub mod supervisor;
 #[cfg(feature = "host")]
 mod transport;
+pub use transport::StderrTail;
 pub mod wire;
 pub mod worker;
 

@@ -79,7 +79,7 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         item: "CallContext::deadline_ms",
         kind: "fn",
         source: "crates/core/src/context.rs",
-        marker: "pub fn deadline_ms(&self) -> Option<u64> {\n        self.deadline_ms\n    }",
+        marker: "pub fn deadline_ms(&self) -> Option<u64> {\n        self.deadline.map(Deadline::milliseconds)\n    }",
     },
     PublicItem {
         item: "CallContext::with_caller",
@@ -97,7 +97,7 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         item: "CallContext::with_deadline_ms",
         kind: "fn",
         source: "crates/core/src/context.rs",
-        marker: "pub fn with_deadline_ms(mut self, deadline_ms: u64) -> Self {\n        self.deadline_ms = Some(deadline_ms);",
+        marker: "pub fn with_deadline_ms(mut self, deadline_ms: u64) -> Self {\n        self.deadline = Some(Deadline::new(",
     },
     PublicItem {
         item: "CallContext::with_span_ids",
@@ -110,6 +110,66 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         kind: "enum",
         source: "crates/core/src/blocking.rs",
         marker: "pub enum BlockingError",
+    },
+    PublicItem {
+        item: "CallContext::child_options",
+        kind: "fn",
+        source: "crates/core/src/context.rs",
+        marker: "pub fn child_options(",
+    },
+    PublicItem {
+        item: "run_tracked_blocking_io",
+        kind: "fn",
+        source: "crates/core/src/blocking.rs",
+        marker: "pub async fn run_tracked_blocking_io",
+    },
+    PublicItem {
+        item: "Mounted::publish",
+        kind: "fn",
+        source: "crates/sdk/src/mounted.rs",
+        marker: "pub fn publish(",
+    },
+    PublicItem {
+        item: "Mounted::current",
+        kind: "fn",
+        source: "crates/sdk/src/mounted.rs",
+        marker: "pub fn current(",
+    },
+    PublicItem {
+        item: "Mounted",
+        kind: "struct",
+        source: "crates/sdk/src/mounted.rs",
+        marker: "pub struct Mounted",
+    },
+    PublicItem {
+        item: "WorkerSupervisor::with_required_capabilities",
+        kind: "fn",
+        source: "crates/process/src/supervisor/mod.rs",
+        marker: "pub fn with_required_capabilities(",
+    },
+    PublicItem {
+        item: "WorkerSupervisor::forward",
+        kind: "fn",
+        source: "crates/process/src/supervisor/calls.rs",
+        marker: "pub async fn forward(",
+    },
+    PublicItem {
+        item: "WorkerSupervisor::forward_stream",
+        kind: "fn",
+        source: "crates/process/src/supervisor/calls.rs",
+        marker: "pub async fn forward_stream(",
+    },
+    PublicItem {
+        item: "ForwardStream",
+        kind: "struct",
+        source: "crates/process/src/supervisor/mod.rs",
+        marker: "pub struct ForwardStream",
+    },
+    PublicItem {
+        item: "ExternServiceWorkerAdapter::with_capability",
+        kind: "fn",
+        source: "crates/process/src/async_worker/adapter.rs",
+        marker: "pub fn with_capability(",
     },
     PublicItem {
         item: "run_blocking_io",
@@ -862,6 +922,72 @@ const PUBLIC_ITEMS: &[PublicItem] = &[
         marker: "pub struct WorkerCallMeta",
     },
     PublicItem {
+        item: "launch_managed",
+        kind: "fn",
+        source: "crates/process/src/sandbox.rs",
+        marker: "pub fn launch_managed(",
+    },
+    PublicItem {
+        item: "ProcessLauncher::spawn_managed",
+        kind: "fn",
+        source: "crates/process/src/sandbox.rs",
+        marker: "fn spawn_managed(",
+    },
+    PublicItem {
+        item: "ManagedChild::take_stdio",
+        kind: "fn",
+        source: "crates/process/src/os_job.rs",
+        marker: "pub fn take_stdio(",
+    },
+    PublicItem {
+        item: "ManagedChild::attach_suspended",
+        kind: "fn",
+        source: "crates/process/src/os_job.rs",
+        marker: "pub fn attach_suspended(",
+    },
+    PublicItem {
+        item: "WorkspaceLease",
+        kind: "struct",
+        source: "crates/sandbox/src/lib.rs",
+        marker: "pub struct WorkspaceLease",
+    },
+    PublicItem {
+        item: "WorkspaceLease::provision",
+        kind: "fn",
+        source: "crates/sandbox/src/lib.rs",
+        marker: "pub fn provision(",
+    },
+    PublicItem {
+        item: "WorkspaceLease::acquire",
+        kind: "fn",
+        source: "crates/sandbox/src/lib.rs",
+        marker: "pub fn acquire(",
+    },
+    PublicItem {
+        item: "WorkspaceLease::into_sandbox",
+        kind: "fn",
+        source: "crates/sandbox/src/lib.rs",
+        marker: "pub fn into_sandbox(",
+    },
+    PublicItem {
+        item: "OfflineSandbox",
+        kind: "struct",
+        source: "crates/sandbox/src/lib.rs",
+        marker: "pub struct OfflineSandbox",
+    },
+    PublicItem {
+        item: "OfflineSandbox::initialize",
+        kind: "fn",
+        source: "crates/sandbox/src/lib.rs",
+        marker: "pub fn initialize(",
+    },
+    PublicItem {
+        item: "OfflineSandbox::open",
+        kind: "fn",
+        source: "crates/sandbox/src/lib.rs",
+        marker: "pub fn open(",
+    },
+    PublicItem {
         item: "SandboxEnforcement",
         kind: "enum",
         source: "crates/process/src/sandbox.rs",
@@ -989,7 +1115,7 @@ pub fn render(root: &Path) -> Result<String, String> {
         "> 由 `cargo xtask inventory --write` 生成；`cargo xtask inventory --check` 在 CI 比对。\n",
     );
     out.push_str(
-        "> 范围：`corin-core` / `corin-macros` / `corin-process` 的受控公开入口（`ErrorPayload` 字段见 `crates/core/src/error.rs`）。**不是**所有 crate 的 `pub`。\n",
+        "> 范围：`corin-core` / `corin-macros` / `corin-process` / `corin` / `corin-sandbox` 的受控公开入口（`ErrorPayload` 字段见 `crates/core/src/error.rs`）。**不是**所有 crate 的 `pub`。\n",
     );
     out.push_str("> 新增/删除受控入口必须同步本文件。\n\n");
 
@@ -1068,7 +1194,7 @@ mod tests {
 
     #[test]
     fn real_catalog_counts_are_pinned() {
-        assert_eq!(PUBLIC_ITEMS.len(), 152, "受控公开入口数量漂移");
+        assert_eq!(PUBLIC_ITEMS.len(), 173, "受控公开入口数量漂移");
     }
 
     #[test]

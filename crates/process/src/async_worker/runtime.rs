@@ -601,7 +601,7 @@ async fn run_with_deadline<T>(
                         "host.timeout",
                         "timeout",
                         "unknown",
-                        "safe",
+                        "unknown",
                         format!("worker request exceeded deadline_ms={ms}"),
                     ))
                 }

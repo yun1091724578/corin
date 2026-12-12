@@ -66,6 +66,15 @@ pub(super) fn check_metadata_dag(
         let Some(manifest_path) = pkg.get("manifest_path").and_then(JsonValue::as_str) else {
             continue;
         };
+        let dependencies = pkg.get("dependencies").and_then(JsonValue::as_array);
+        if let Some(deps) = dependencies {
+            adj.insert(
+                name.to_string(),
+                deps.iter()
+                    .filter_map(|dep| dep.get("name")?.as_str().map(str::to_owned))
+                    .collect(),
+            );
+        }
         if !is_under_crates_dir(manifest_path, repo_root) {
             continue;
         }
@@ -77,15 +86,15 @@ pub(super) fn check_metadata_dag(
             continue;
         };
         let mut tokio_dep_keys: BTreeSet<String> = BTreeSet::from(["tokio".to_string()]);
-        if let Some(deps) = pkg.get("dependencies").and_then(JsonValue::as_array) {
+        if let Some(deps) = dependencies {
             for dep in deps {
-                let kind = dep.get("kind").and_then(JsonValue::as_str);
-                if kind == Some("dev") {
-                    continue;
-                }
                 let Some(dep_name) = dep.get("name").and_then(JsonValue::as_str) else {
                     continue;
                 };
+                let dev = dep.get("kind").and_then(JsonValue::as_str) == Some("dev");
+                if dev && !rule_map.contains_key(dep_name) {
+                    continue;
+                }
                 if rule.forbidden_deps.contains(&dep_name) {
                     violations.push(format!("{name} (tier {}) 禁止依赖 `{dep_name}`", rule.tier));
                 }
@@ -105,9 +114,6 @@ pub(super) fn check_metadata_dag(
                     }
                 }
                 if let Some(target_rule) = rule_map.get(dep_name) {
-                    adj.entry(name.to_string())
-                        .or_default()
-                        .push(dep_name.to_string());
                     if target_rule.tier > rule.tier {
                         violations.push(format!(
                             "逆向跨层依赖：{name} (tier {}) 不得依赖 {dep_name} (tier {})",

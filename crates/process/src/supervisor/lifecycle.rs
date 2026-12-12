@@ -1,9 +1,9 @@
 use super::{
-    build_worker_command, cancel_payload, merge_host_sandbox_capabilities,
-    resolve_worker_binary_path, LiveWorker, SupervisorPhase, SupervisorState, WorkerSupervisor,
+    build_worker_command, cancel_payload, resolve_worker_binary_path, LiveWorker, SupervisorPhase,
+    SupervisorState, WorkerSupervisor,
 };
 use crate::blocking::{run_blocking_io, BlockingError};
-use crate::os_job::ManagedChild;
+use crate::sandbox::launch_managed;
 use crate::sandbox::{DefaultProcessLauncher, ProcessLauncher};
 use crate::transport::{start_pipe_io, PendingTable, PipeHandles, SendFrameError, StderrTail};
 use crate::wire::{sha256_file_hex, HostToWorker, WireErrorPayload};
@@ -230,78 +230,31 @@ impl WorkerSupervisor {
                 .launcher
                 .as_deref()
                 .unwrap_or(&default_launcher);
-            let pre_caps = merge_host_sandbox_capabilities(
-                launcher.supported_capabilities(&spec.sandbox),
-                &spec,
-                None,
-            );
-            if let Err(msg) = spec.sandbox.validate_against(pre_caps) {
-                return Err(WireErrorPayload::new(
-                    "process.sandbox_unsupported",
-                    "policy",
-                    "not_executed",
-                    "never",
-                    msg,
-                ));
-            }
-
-            let mut cmd = build_worker_command(&spec, &spawn_target);
-            let launched = launcher.spawn(&mut cmd, &spec.sandbox).map_err(|e| {
-                WireErrorPayload::unavailable(
-                    &spec.error_codes,
-                    format!("failed to spawn worker `{}`: {e}", spec.binary_path.display()),
-                )
+            let mut cmd=build_worker_command(&spec,&spawn_target);
+            let (mut managed,mut final_caps)=launch_managed(&mut cmd,launcher,&spec.sandbox,spec.job_limits).map_err(|e|{
+                if e.kind()==std::io::ErrorKind::Unsupported {
+                    WireErrorPayload::new("process.sandbox_unsupported","policy","not_executed","never",e.to_string())
+                } else {
+                    WireErrorPayload::unavailable(&spec.error_codes,format!("failed to launch worker {}: {e}",spec.binary_path.display()))
+                }
             })?;
-            let pid = launched.child.id();
-
-            let (mut managed, ui_applied) = ManagedChild::attach_with_ui_restrictions(
-                launched.child,
-                spec.job_limits,
-                spec.sandbox.deny_ui_access,
-            )
-            .map_err(|e| {
-                WireErrorPayload::unavailable(
-                    &spec.error_codes,
-                    format!("failed applying OS resource limits to worker: {e}"),
-                )
-            })?;
-
-            let final_caps = merge_host_sandbox_capabilities(
-                launched.capabilities,
-                &spec,
-                Some((&managed, ui_applied)),
-            );
-            if let Err(msg) = spec.sandbox.validate_against(final_caps) {
-                managed.terminate_and_reap();
-                return Err(WireErrorPayload::new(
-                    "process.sandbox_unsupported",
-                    "policy",
-                    "not_executed",
-                    "never",
-                    msg,
-                ));
-            }
-
-            let (stdin, stdout, stderr) = {
-                let Some(child_ref) = managed.child_mut() else {
-                    return Err(WireErrorPayload::unavailable(
-                        &spec.error_codes,
-                        "worker child handle missing after spawn",
-                    ));
-                };
-                let Some(stdin) = child_ref.stdin.take() else {
+            final_caps.env_filtered|=!spec.inherit_all_env;
+            let pid=managed.id().ok_or_else(|| WireErrorPayload::unavailable(&spec.error_codes,"missing worker process"))?;
+            let (stdin,stdout,stderr)={
+                let (stdin,stdout,stderr)=managed.take_stdio();
+                let Some(stdin) = stdin else {
                     return Err(WireErrorPayload::unavailable(
                         &spec.error_codes,
                         "worker stdin pipe missing",
                     ));
                 };
-                let Some(stdout) = child_ref.stdout.take() else {
+                let Some(stdout) = stdout else {
                     return Err(WireErrorPayload::unavailable(
                         &spec.error_codes,
                         "worker stdout pipe missing",
                     ));
                 };
-                let Some(stderr) = child_ref.stderr.take() else {
+                let Some(stderr) = stderr else {
                     return Err(WireErrorPayload::unavailable(
                         &spec.error_codes,
                         "worker stderr pipe missing",
@@ -419,6 +372,18 @@ impl WorkerSupervisor {
                     "worker protocol mismatch: expected `{}`, got `{}`",
                     self.spec.protocol_version, hello.proto
                 ),
+            );
+            self.reap_worker_async(worker, err.clone()).await;
+            return Err(err);
+        }
+        if let Some(missing) = self
+            .required_capabilities
+            .iter()
+            .find(|name| !hello.capabilities.contains(name))
+        {
+            let err = WireErrorPayload::protocol_not_executed(
+                &self.spec.error_codes,
+                format!("worker lacks required capability {missing}"),
             );
             self.reap_worker_async(worker, err.clone()).await;
             return Err(err);

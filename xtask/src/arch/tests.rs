@@ -1205,3 +1205,28 @@ fn test_handshake_guard_rejects_edge_triggered_signals_only_in_test_code() {
     )
     .is_empty());
 }
+
+#[test]
+fn crate_dag_includes_development_and_example_edges() {
+    let root = PathBuf::from("/repo");
+    let graph = serde_json::json!({"packages":[
+        {"name":"corin-core","manifest_path":"/repo/crates/core/Cargo.toml","dependencies":[
+            {"name":"corin","kind":"dev"},{"name":"demo","kind":"dev"}]},
+        {"name":"corin","manifest_path":"/repo/crates/sdk/Cargo.toml","dependencies":[]},
+        {"name":"demo","manifest_path":"/repo/examples/demo/Cargo.toml","dependencies":[
+            {"name":"corin-core","kind":null}]}
+    ]});
+    let problems = check_metadata_dag(&graph, &root, CRATE_RULES);
+    assert!(
+        problems
+            .iter()
+            .any(|v| v.contains("逆向跨层依赖") && v.contains("corin-core")),
+        "{problems:?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|v| v.contains("依赖环") && v.contains("demo")),
+        "{problems:?}"
+    );
+}

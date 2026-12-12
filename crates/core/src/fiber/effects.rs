@@ -62,6 +62,10 @@ impl Fiber {
         self.try_effect_registered(setup)
     }
 
+    pub(crate) fn blocking_group(&self) -> crate::blocking::BlockingGroup {
+        self.effect_gate.lock().blocking.clone()
+    }
+
     pub fn generation_cancel_token(&self) -> CancelToken {
         let gate = self.effect_gate.lock();
         if gate.closed
@@ -216,6 +220,7 @@ impl Fiber {
         gate.closed = false;
         if gate.generation_cancel.is_cancelled() {
             gate.generation_cancel = CancelToken::new();
+            gate.blocking = Default::default();
         }
         true
     }
@@ -294,7 +299,8 @@ impl Fiber {
                 (parent_call_id != 0).then(|| crate::trace::enter_call_span(parent_call_id));
             task(cancel.clone())
         };
-        let future: BoxFuture<()> = Box::pin(future);
+        let future: BoxFuture<()> =
+            Box::pin(crate::blocking::scope(Some(self.blocking_group()), future));
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let id = self.native_task_sn.fetch_add(1, Ordering::SeqCst);
         self.native_tasks.lock().insert(

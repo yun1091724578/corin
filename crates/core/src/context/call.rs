@@ -1,6 +1,8 @@
+use super::deadline::Deadline;
 use crate::dyn_value::{BoxFuture, Config, Result};
 use crate::fiber::Fiber;
 use crate::store::Store;
+use std::future::Future;
 use std::sync::Arc;
 
 use super::types::{
@@ -33,11 +35,12 @@ impl Context {
         };
         let span_id = prepared.active_span_id();
         let PreparedIfaceCall {
+            blocking,
             started,
             traced,
             has_interceptors,
             correlation_id,
-            timeout,
+            deadline,
             caller_uid,
             callee_uid,
             callee_plugin,
@@ -94,7 +97,7 @@ impl Context {
                 None
             };
             let record_native = traced && iface.trace_native_calls();
-            let progress = if traced || has_interceptors {
+            let progress = if traced || has_interceptors || deadline.is_some() {
                 Some(CallProgress::new())
             } else {
                 None
@@ -122,82 +125,50 @@ impl Context {
             } else {
                 None
             };
-            let effective_args =
-                if let (Some(chain), Some(inv)) = (interceptors.as_deref(), invocation.as_ref()) {
-                    let cancel_tok = call_ctx.cancel();
-                    let entered_counter = &progress.as_ref().unwrap().entered_interceptors;
-                    match crate::interceptor::run_before_interceptors(
+            let dispatch = async {
+                let effective_args = if let (Some(chain), Some(inv)) =
+                    (interceptors.as_deref(), invocation.as_ref())
+                {
+                    let entered = &progress.as_ref().unwrap().entered_interceptors;
+                    crate::interceptor::run_before_interceptors(
                         chain,
                         inv,
                         args,
-                        cancel_tok,
-                        entered_counter,
+                        call_ctx.cancel(),
+                        entered,
                     )
                     .await
-                    {
-                        Ok(next) => next,
-                        Err(payload) => {
-                            let code = payload.code.as_str();
-                            let code_str = if code.is_empty() { "iface_error" } else { code };
-                            if let Some(g) = settlement.as_mut() {
-                                g.settle_with_payload(
-                                    crate::trace::Outcome::Err(code_str.into()),
-                                    Some(&payload),
-                                );
-                            }
-                            return Err(payload);
-                        }
-                    }
+                    .map_err(|p| p as crate::Error)?
                 } else {
                     args
                 };
-
-            if let Some(p) = progress.as_ref() {
-                p.mark_provider_entered();
-            }
-            crate::sync::enter_foreign();
-            let call_fut = iface.call(call_ctx, trace_method.clone(), effective_args);
-            let result = match timeout {
-                Some(dur) => {
-                    let mut call_fut = call_fut;
-                    let sleep = tokio::time::sleep(dur);
-                    tokio::pin!(sleep);
-                    let timed = std::future::poll_fn(|cx| {
-                        if let std::task::Poll::Ready(res) =
-                            std::future::Future::poll(call_fut.as_mut(), cx)
-                        {
-                            return std::task::Poll::Ready(Ok(res));
-                        }
-                        if std::future::Future::poll(sleep.as_mut(), cx).is_ready() {
-                            cancel_slot_timeout.cancel_on_drop();
-                            return std::task::Poll::Ready(Err(()));
-                        }
-                        std::task::Poll::Pending
-                    })
-                    .await;
-                    match timed {
-                        Ok(res) => res,
-                        Err(()) => {
-                            drop(call_fut);
-                            let payload = crate::ErrorPayload::new(format!(
-                                "service \"{trace_service}\" 的方法 \"{trace_method}\" 调用超时（{}ms）",
-                                dur.as_millis()
-                            ))
-                            .with_code("host.timeout")
-                            .with_category("timeout")
-                            .with_certainty("unknown")
-                            .with_retry("safe");
-                            if let Some(g) = settlement.as_mut() {
-                                g.settle_with_payload(
-                                    crate::trace::Outcome::Err("host.timeout".into()),
-                                    Some(&payload),
-                                );
-                            }
-                            return Err(Box::new(payload));
-                        }
-                    }
+                if call_ctx.is_cancelled() {
+                    return Err(pre_dispatch_cancel_error(&trace_service, &trace_method));
                 }
-                None => call_fut.await,
+                if let Some(at) = deadline.filter(|at| at.expired()) {
+                    return Err(Box::new(at.error(false)) as crate::Error);
+                }
+                if let Some(p) = &progress {
+                    p.try_enter();
+                }
+                crate::sync::enter_foreign();
+                iface
+                    .call(call_ctx, trace_method.clone(), effective_args)
+                    .await
+            };
+            let result = if let Some(at) = deadline {
+                tokio::pin!(dispatch);
+                tokio::select! {
+                    biased;
+                    _ = at.wait() => {
+                        cancel_slot_timeout.cancel_on_drop();
+                        let entered = progress.as_ref().is_none_or(|p| p.entered_provider());
+                        Err(Box::new(at.error(entered)) as crate::Error)
+                    }
+                    res = &mut dispatch => res,
+                }
+            } else {
+                dispatch.await
             };
             match &result {
                 Ok(_) => {
@@ -220,7 +191,7 @@ impl Context {
         let future: BoxFuture<Result<Config>> = Box::pin(CancellableCallFuture {
             slot: cancel_slot,
             completed: false,
-            inner,
+            inner: Box::pin(crate::blocking::scope(blocking, inner)),
         });
         if traced || has_interceptors || correlation_id.is_some() || span_id != 0 {
             crate::trace::scope_caller_with_span(future, caller_uid, correlation_id, span_id)
@@ -250,11 +221,12 @@ impl Context {
         let prepared = self.prepare_iface_call(service, version, method, opts, true)?;
         let span_id = prepared.active_span_id();
         let PreparedIfaceCall {
+            blocking,
             started,
             traced,
             has_interceptors,
             correlation_id,
-            timeout,
+            deadline,
             caller_uid,
             callee_uid,
             callee_plugin,
@@ -321,11 +293,7 @@ impl Context {
         };
         let record_native = traced && iface.trace_native_calls();
         let trace_name = format!("{service}.{method}");
-        let progress = if traced || has_interceptors {
-            Some(CallProgress::new())
-        } else {
-            None
-        };
+        let progress = CallProgress::new();
         let settlement = if traced || has_interceptors {
             Some(CallSettlementGuard {
                 store: self.store.clone(),
@@ -343,7 +311,7 @@ impl Context {
                 record_native,
                 interceptors: interceptors.clone(),
                 invocation: invocation.clone(),
-                progress: Arc::clone(progress.as_ref().unwrap()),
+                progress: Arc::clone(&progress),
                 settled: false,
             })
         } else {
@@ -355,11 +323,6 @@ impl Context {
         impl SettlementSlot {
             fn take(&self) -> Option<CallSettlementGuard> {
                 self.0.lock().take()
-            }
-            fn mark_provider_entered(&self) {
-                if let Some(g) = self.0.lock().as_mut() {
-                    g.progress.mark_provider_entered();
-                }
             }
         }
         let shared_settlement =
@@ -383,7 +346,7 @@ impl Context {
                                 crate::trace::Outcome::Err(code)
                             }
                         };
-                        g.settle(trace_outcome);
+                        g.settle_with_payload(trace_outcome, self.state.failure().as_deref());
                     }
                 }
             }
@@ -405,7 +368,7 @@ impl Context {
                 let progress_c = progress.clone();
                 Box::pin(async move {
                     let cancel_tok = call_ctx.cancel();
-                    let entered_counter = &progress_c.as_ref().unwrap().entered_interceptors;
+                    let entered_counter = &progress_c.entered_interceptors;
                     let effective_args = match crate::interceptor::run_before_interceptors(
                         &chain,
                         &inv,
@@ -418,17 +381,24 @@ impl Context {
                         Ok(next) => next,
                         Err(payload) => return Err(payload as crate::Error),
                     };
-                    if let Some(p) = progress_c.as_ref() {
-                        p.mark_provider_entered();
+                    if call_ctx.is_cancelled() {
+                        return Err(pre_dispatch_cancel_error(&inv.service, &method_owned));
+                    }
+                    if let Some(at) = deadline.filter(|at| at.expired()) {
+                        return Err(Box::new(at.error(false)) as crate::Error);
+                    }
+                    if !progress_c.try_enter() {
+                        return Err(pre_dispatch_cancel_error(&inv.service, &method_owned));
                     }
                     iface_c
                         .call_stream(call_ctx, method_owned, effective_args, sink_c)
                         .await
                 })
             } else {
-                if let Some(p) = progress.as_ref() {
-                    p.mark_provider_entered();
+                if let Some(at) = deadline.filter(|at| at.expired()) {
+                    return Err(Box::new(at.error(false)));
                 }
+                progress.try_enter();
                 match crate::sync::catch_foreign(|| {
                     iface.call_stream(call_ctx, method.to_string(), args, sink.clone())
                 }) {
@@ -463,6 +433,7 @@ impl Context {
                 span_id,
             );
         }
+        let mut future = Box::pin(crate::blocking::scope(blocking, future));
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
         let initial_poll = match crate::sync::catch_foreign(|| future.as_mut().poll(&mut cx)) {
@@ -490,42 +461,16 @@ impl Context {
                                 Some(code) => crate::trace::Outcome::Err(code),
                                 None => crate::trace::Outcome::Ok,
                             };
-                            g.progress.mark_provider_entered();
                             g.settle(outcome);
                         }
-                    } else {
-                        slot.mark_provider_entered();
                     }
                 }
                 if !sink.is_finished() {
                     sink.attach_in_flight_guard(in_flight_guard);
                 }
                 stream.attach_call_cancel(cancel_slot);
-                if let Some(dur) = timeout {
-                    if !sink.is_finished() && tokio::runtime::Handle::try_current().is_ok() {
-                        let watch_sink = sink.watcher();
-                        let watch_cancel = cancel_slot_watch;
-                        let svc = service.to_string();
-                        let mth = method.to_string();
-                        tokio::spawn(async move {
-                            tokio::select! {
-                                biased;
-                                _ = watch_sink.wait_finished() => {}
-                                _ = tokio::time::sleep(dur) => {
-                                    let payload = crate::ErrorPayload::new(format!(
-                                        "service \"{svc}\" 的流式方法 \"{mth}\" 调用超时（{}ms）",
-                                        dur.as_millis()
-                                    ))
-                                    .with_code("host.timeout")
-                                    .with_category("timeout")
-                                    .with_certainty("unknown")
-                                    .with_retry("safe");
-                                    watch_sink.fail_error_payload(payload);
-                                    watch_cancel.cancel_on_drop();
-                                }
-                            }
-                        });
-                    }
+                if let Some(at) = deadline {
+                    watch_stream_deadline(at, &sink, cancel_slot_watch, progress);
                 }
                 Ok(stream)
             }
@@ -537,7 +482,6 @@ impl Context {
                                 Some(code) => crate::trace::Outcome::Err(code),
                                 None => crate::trace::Outcome::Ok,
                             };
-                            g.progress.mark_provider_entered();
                             g.settle(outcome);
                         }
                     }
@@ -695,31 +639,8 @@ impl Context {
                     sink.fail_error(stream_err);
                     return Ok(stream);
                 }
-                if let Some(dur) = timeout {
-                    if !sink.is_finished() && tokio::runtime::Handle::try_current().is_ok() {
-                        let watch_sink = sink.watcher();
-                        let watch_cancel = cancel_slot_watch;
-                        let svc = service.to_string();
-                        let mth = method.to_string();
-                        tokio::spawn(async move {
-                            tokio::select! {
-                                biased;
-                                _ = watch_sink.wait_finished() => {}
-                                _ = tokio::time::sleep(dur) => {
-                                    let payload = crate::ErrorPayload::new(format!(
-                                        "service \"{svc}\" 的流式方法 \"{mth}\" 调用超时（{}ms）",
-                                        dur.as_millis()
-                                    ))
-                                    .with_code("host.timeout")
-                                    .with_category("timeout")
-                                    .with_certainty("unknown")
-                                    .with_retry("safe");
-                                    watch_sink.fail_error_payload(payload);
-                                    watch_cancel.cancel_on_drop();
-                                }
-                            }
-                        });
-                    }
+                if let Some(at) = deadline {
+                    watch_stream_deadline(at, &sink, cancel_slot_watch, progress);
                 }
                 stream.attach_call_cancel(cancel_slot);
                 stream.attach_cancel(cancel);
@@ -744,8 +665,7 @@ impl Context {
             .clone()
             .or_else(|| self.correlation_id.clone())
             .or_else(crate::trace::current_correlation_id);
-        let timeout = opts.timeout;
-        let deadline_ms = timeout.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let deadline = opts.timeout().map(Deadline::new);
         let parent_call_id = if traced || has_interceptors {
             crate::trace::current_call_id()
         } else {
@@ -796,7 +716,7 @@ impl Context {
             }
             return Err(pre_dispatch_cancel_error(service, method));
         }
-        if timeout == Some(std::time::Duration::ZERO) {
+        if let Some(expired) = deadline.filter(|at| at.expired()) {
             if traced {
                 self.store.record_trace(crate::trace::failed(
                     format!("{service}.{method}"),
@@ -808,15 +728,7 @@ impl Context {
                     started,
                 ));
             }
-            return Err(Box::new(
-                crate::ErrorPayload::new(format!(
-                    "service \"{service}\" 的方法 \"{method}\" 调用在派发前已超时（0ms）"
-                ))
-                .with_code("host.timeout")
-                .with_category("timeout")
-                .with_certainty("not_executed")
-                .with_retry("safe"),
-            ));
+            return Err(Box::new(expired.error(false)));
         }
         let (iface, caller_meta, callee_fiber) = match self.iface_target_with_owner(service) {
             Ok(triple) => triple,
@@ -877,18 +789,19 @@ impl Context {
             caller_meta,
             caller,
             correlation_id: correlation_id.clone(),
-            deadline_ms,
+            deadline,
             call_id,
             parent_call_id,
             cancel_slot: cancel_slot.clone(),
             variant_sha256: Arc::clone(&call_variant_slot),
         };
         Ok(PreparedIfaceCall {
+            blocking: callee_fiber.as_ref().map(|f| f.blocking_group()),
             started,
             traced,
             has_interceptors,
             correlation_id,
-            timeout,
+            deadline,
             caller_uid,
             callee_uid,
             callee_plugin,
@@ -1092,4 +1005,27 @@ impl Drop for CallSettlementGuard {
             self.settle(crate::trace::Outcome::Err(code.into()));
         }
     }
+}
+
+fn watch_stream_deadline(
+    deadline: Deadline,
+    sink: &crate::StreamSink,
+    cancel: Arc<CallCancelSlot>,
+    progress: Arc<CallProgress>,
+) {
+    if sink.is_finished() || tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    let watcher = sink.watcher();
+    tokio::spawn(async move {
+        tokio::select! {
+            biased;
+            _ = watcher.wait_finished() => {}
+            _ = deadline.wait() => {
+                let entered = progress.close_admission();
+                watcher.fail_error_payload(deadline.error(entered));
+                cancel.cancel_on_drop();
+            }
+        }
+    });
 }

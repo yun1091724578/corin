@@ -4,12 +4,177 @@ use super::{
 };
 use crate::transport::{CancelDisposition, SendFrameError, StreamEvent};
 use crate::wire::{HostToWorker, WireCallerIdentity, WireErrorPayload};
-use corin_core::{CancelToken, PushOutcome, StreamSink};
+use corin_core::{CallContext, CancelToken, PushOutcome, StreamSink};
 use serde_json::Value;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+impl WorkerCallMeta {
+    fn from_context(ctx: &CallContext, limit: Option<u64>) -> Self {
+        Self {
+            deadline_ms: ctx.deadline_ms().into_iter().chain(limit).min(),
+            correlation_id: ctx.correlation_id().map(str::to_owned),
+            caller: Some(WireCallerIdentity::from(ctx.caller())),
+            call_id: (ctx.call_id() != 0).then_some(ctx.call_id()),
+            parent_call_id: (ctx.parent_call_id() != 0).then_some(ctx.parent_call_id()),
+        }
+    }
+}
+
+type Reply<T> = (Result<T, WireErrorPayload>, Option<Arc<str>>);
+
+fn timeout_error(dispatched: bool) -> WireErrorPayload {
+    let (certainty, retry, message) = if dispatched {
+        ("unknown", "unknown", "worker reply deadline exceeded")
+    } else {
+        (
+            "not_executed",
+            "safe",
+            "worker startup exhausted the call budget",
+        )
+    };
+    WireErrorPayload::new("host.timeout", "timeout", certainty, retry, message)
+}
+
+struct Admission<'a> {
+    deadline: Option<tokio::time::Instant>,
+    worker: Arc<LiveWorker>,
+    meta: WorkerCallMeta,
+    cancel: &'a CancelToken,
+    caller_cancel: &'a CancelToken,
+}
+
+impl Admission<'_> {
+    /// Dropping a dispatched operation also drops its InFlightGuard, which
+    /// removes the pending entry and requests worker cancellation.
+    async fn execute<T, F: std::future::Future<Output = Reply<T>>>(
+        self,
+        dispatch: impl FnOnce(Self) -> F,
+    ) -> Reply<T> {
+        let Some(at) = self.deadline else {
+            return dispatch(self).await;
+        };
+        if tokio::time::Instant::now() >= at {
+            return (Err(timeout_error(false)), None);
+        }
+        let sha = self.worker.binary_sha256.clone();
+        match tokio::time::timeout_at(at, dispatch(self)).await {
+            Ok(reply) => reply,
+            Err(_) => (Err(timeout_error(true)), sha),
+        }
+    }
+}
+
 impl WorkerSupervisor {
+    async fn admit<'a>(
+        self: &Arc<Self>,
+        mut meta: WorkerCallMeta,
+        cancel: &'a CancelToken,
+        caller_cancel: &'a CancelToken,
+    ) -> Result<Admission<'a>, WireErrorPayload> {
+        if cancel.is_cancelled() {
+            return Err(cancel_payload(caller_cancel, "not_executed"));
+        }
+        let start = tokio::time::Instant::now();
+        let deadline = meta
+            .deadline_ms
+            .and_then(|ms| start.checked_add(std::time::Duration::from_millis(ms)));
+        let ready = self.ensure_live(cancel, caller_cancel);
+        let worker = if let Some(at) = deadline {
+            if at <= start {
+                return Err(timeout_error(false));
+            }
+            let worker = tokio::time::timeout_at(at, ready)
+                .await
+                .map_err(|_| timeout_error(false))??;
+            let remaining = at.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(timeout_error(false));
+            }
+            meta.deadline_ms = Some(remaining.as_nanos().div_ceil(1_000_000) as u64);
+            worker
+        } else {
+            ready.await?
+        };
+        if cancel.is_cancelled() {
+            return Err(cancel_payload(caller_cancel, "not_executed"));
+        }
+        Ok(Admission {
+            deadline,
+            worker,
+            meta,
+            cancel,
+            caller_cancel,
+        })
+    }
+
+    async fn admit_context<'a>(
+        self: &Arc<Self>,
+        ctx: &'a CallContext,
+        limit: Option<u64>,
+    ) -> Result<Admission<'a>, WireErrorPayload> {
+        let call = self
+            .admit(
+                WorkerCallMeta::from_context(ctx, limit),
+                ctx.cancel(),
+                ctx.caller_cancel(),
+            )
+            .await?;
+        if let Some(sha) = &call.worker.binary_sha256 {
+            ctx.record_variant_sha256(sha.clone());
+        }
+        Ok(call)
+    }
+
+    /// Forward one already authorized call through this carrier, preserving
+    /// caller identity, the remaining budget and the actual binary attribution.
+    pub async fn forward(
+        self: &Arc<Self>,
+        ctx: &CallContext,
+        method: &str,
+        args: Value,
+        limit: Option<u64>,
+    ) -> Result<Value, WireErrorPayload> {
+        let call = self.admit_context(ctx, limit).await?;
+        call.execute(|call| async move {
+            self.call_with_meta_on_worker(
+                &call.worker,
+                method,
+                args,
+                call.meta,
+                call.cancel,
+                call.caller_cancel,
+            )
+            .await
+        })
+        .await
+        .0
+    }
+
+    /// Forward an already authorized stream without re-entering interceptors.
+    pub async fn forward_stream(
+        self: &Arc<Self>,
+        ctx: &CallContext,
+        method: &str,
+        args: Value,
+        sink: StreamSink,
+        options: super::ForwardStream<'_>,
+    ) -> Result<(), WireErrorPayload> {
+        let call = self.admit_context(ctx, options.limit_ms).await?;
+        call.execute(|call| {
+            self.stream_on_worker(
+                call,
+                method,
+                args,
+                sink,
+                options.output_schema,
+                options.window,
+            )
+        })
+        .await
+        .0
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn call(
         self: &Arc<Self>,
@@ -75,15 +240,22 @@ impl WorkerSupervisor {
         std::result::Result<Value, WireErrorPayload>,
         Option<Arc<str>>,
     ) {
-        if cancel.is_cancelled() {
-            return (Err(cancel_payload(caller_cancel, "not_executed")), None);
-        }
-        let worker = match self.ensure_live(cancel, caller_cancel).await {
-            Ok(w) => w,
+        let call = match self.admit(meta, cancel, caller_cancel).await {
+            Ok(call) => call,
             Err(err) => return (Err(err), None),
         };
-        self.call_with_meta_on_worker(&worker, method, args, meta, cancel, caller_cancel)
+        call.execute(|call| async move {
+            self.call_with_meta_on_worker(
+                &call.worker,
+                method,
+                args,
+                call.meta,
+                call.cancel,
+                call.caller_cancel,
+            )
             .await
+        })
+        .await
     }
 
     async fn call_with_meta_on_worker(
@@ -194,13 +366,30 @@ impl WorkerSupervisor {
         cancel: &CancelToken,
         caller_cancel: &CancelToken,
     ) -> (std::result::Result<(), WireErrorPayload>, Option<Arc<str>>) {
-        if cancel.is_cancelled() {
-            return (Err(cancel_payload(caller_cancel, "not_executed")), None);
-        }
-        let worker = match self.ensure_live(cancel, caller_cancel).await {
-            Ok(w) => w,
+        let call = match self.admit(meta, cancel, caller_cancel).await {
+            Ok(call) => call,
             Err(err) => return (Err(err), None),
         };
+        call.execute(|call| self.stream_on_worker(call, method, args, sink, output_schema, window))
+            .await
+    }
+
+    async fn stream_on_worker(
+        self: &Arc<Self>,
+        call: Admission<'_>,
+        method: &str,
+        args: Value,
+        sink: StreamSink,
+        output_schema: Option<&Value>,
+        window: usize,
+    ) -> (std::result::Result<(), WireErrorPayload>, Option<Arc<str>>) {
+        let Admission {
+            worker,
+            meta,
+            cancel,
+            caller_cancel,
+            ..
+        } = call;
         let worker_sha = worker.binary_sha256.clone();
 
         if !worker.supports_stream.load(Ordering::Acquire) {

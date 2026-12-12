@@ -19,6 +19,7 @@ type OnConfigureCallback = Arc<
 >;
 
 pub struct ExternServiceWorkerAdapter {
+    extra_capabilities: Vec<String>,
     service: Arc<dyn corin_core::ExternService>,
     on_configure: Option<OnConfigureCallback>,
     cancel_grace: Duration,
@@ -28,9 +29,16 @@ impl ExternServiceWorkerAdapter {
     pub fn new(service: Arc<dyn corin_core::ExternService>) -> Self {
         Self {
             service,
+            extra_capabilities: Vec::new(),
             on_configure: None,
             cancel_grace: Duration::from_secs(2),
         }
+    }
+
+    /// Advertise a versioned semantic capability in addition to service methods.
+    pub fn with_capability(mut self, capability: impl Into<String>) -> Self {
+        self.extra_capabilities.push(capability.into());
+        self
     }
 
     pub fn with_on_configure<F, Fut>(mut self, callback: F) -> Self
@@ -87,7 +95,9 @@ impl ExternServiceWorkerAdapter {
 
 impl AsyncWorkerHandler for ExternServiceWorkerAdapter {
     fn capabilities(&self) -> Vec<String> {
-        self.service.methods()
+        let mut methods = self.service.methods();
+        methods.extend(self.extra_capabilities.iter().cloned());
+        methods
     }
 
     fn on_configure(

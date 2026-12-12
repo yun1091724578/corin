@@ -395,7 +395,11 @@ pub fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Re
 }
 
 pub fn sha256_file_hex(path: &Path) -> io::Result<String> {
-    let mut file = std::fs::File::open(path)?;
+    sha256_reader_hex(std::fs::File::open(path)?)
+}
+
+/// Digest the exact bytes already captured by the caller, without reopening a path.
+pub fn sha256_reader_hex(mut file: impl Read) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut chunk = [0u8; 16 * 1024];
     loop {

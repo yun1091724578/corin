@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 mod call;
+mod deadline;
 mod types;
 
 use types::{merge_layer, RootKeepalive};

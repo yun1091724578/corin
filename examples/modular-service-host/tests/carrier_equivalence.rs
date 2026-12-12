@@ -163,7 +163,7 @@ async fn run_equiv_matrix(app: &App, traces: &Arc<Mutex<Vec<TraceRecord>>>, labe
     assert_eq!(timeout_payload.code, "host.timeout", "{label}");
     assert_eq!(timeout_payload.category, "timeout", "{label}");
     assert_eq!(timeout_payload.certainty, "unknown", "{label}");
-    assert_eq!(timeout_payload.retry, "safe", "{label}");
+    assert_eq!(timeout_payload.retry, "unknown", "{label}");
     {
         let list = traces.lock().unwrap();
         let rec = list[before_timeout_tr..]

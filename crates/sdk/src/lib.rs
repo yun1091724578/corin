@@ -50,4 +50,6 @@ pub use corin_macros::{config, events, plugin, service, service_impl};
 pub use serde;
 pub use serde_json;
 
+mod mounted;
+pub use mounted::Mounted;
 pub mod typed;
