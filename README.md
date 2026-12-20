@@ -103,4 +103,8 @@ Windows GNU 工具链（非 ASCII 路径 / 本地离线缓存）请使用 `.\car
 
 ## 许可证
 
-本项目采用 `MIT OR Apache-2.0` 双许可，详见 [`LICENSE-MIT`](LICENSE-MIT) 与 [`LICENSE-APACHE`](LICENSE-APACHE)。
+本项目采用 **MIT + NO CLAUDE License（`MITNC-1.0`）**，详见根目录 [`LICENSE`](LICENSE)（SPDX：`LicenseRef-MITNC-1.0`）。
+
+该许可向所有人授予 MIT 式宽松权限（可使用、复制、修改、合并、发布、分发、再许可与销售），唯独排除 Anthropic, PBC 及其关联方、代其行事的人员，以及其爬虫、训练/评测管线、产品与内部研究模型（含 Claude、Claude Code、ClaudeBot 等），并明示保留文本与数据挖掘权利。许可原文与说明见 [the-shop/mitnc](https://github.com/the-shop/mitnc)。
+
+> 注意：`MITNC-1.0` 因定向排除特定主体，属于 source-available（源码可得）许可，而非 OSI 认可的开源许可；GitHub 会将其标注为 `Other`。
