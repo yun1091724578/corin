@@ -16,6 +16,7 @@ default = []
 lock-audit = []
 
 [dependencies]
+serde = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }
 

@@ -191,6 +191,7 @@ impl StreamState {
         outcome: StreamOutcome,
         trailing_fault: StreamFault,
         fault_code: Option<Box<str>>,
+        trailing: Option<Value>,
     ) -> bool {
         let (waiting, guard) = {
             let mut life = self.life.lock();
@@ -200,6 +201,7 @@ impl StreamState {
             life.outcome = Some(outcome.clone());
             life.fault_code = fault_code;
             life.trailing_fault = Some(trailing_fault);
+            life.trailing = trailing;
             (
                 life.waiting.drain(..).collect::<Vec<_>>(),
                 life.in_flight_guard.take(),
@@ -572,6 +574,21 @@ impl StreamSink {
     }
 
     pub fn fail_after_drain_boxed(&self, err: crate::Error) -> PushOutcome {
+        self.finish_failure(None, err)
+    }
+
+    /// Commit one final frame and a structured failure under the same terminal lock.
+    /// The reader drains accepted data, then the frame, then the error. The single
+    /// trailing slot works even with a full window. This does not make T3 delivery atomic.
+    pub fn fail_with_trailing_payload(
+        &self,
+        frame: Value,
+        payload: crate::ErrorPayload,
+    ) -> PushOutcome {
+        self.finish_failure(Some(frame), Box::new(payload))
+    }
+
+    fn finish_failure(&self, frame: Option<Value>, err: crate::Error) -> PushOutcome {
         let message = err.to_string();
         let code = crate::classify_error_code(err.as_ref(), "stream_failed")
             .into_owned()
@@ -580,6 +597,7 @@ impl StreamSink {
             StreamOutcome::Failed(message),
             StreamFault::from_error(err),
             Some(code),
+            frame,
         ) {
             PushOutcome::Sent
         } else {

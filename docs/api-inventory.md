@@ -114,6 +114,8 @@
 | `ResolveError` | enum | `crates/core/src/store.rs` |
 | `IfaceVersionMismatch` | struct | `crates/core/src/dyn_value.rs` |
 | `ErrorPayload` | struct | `crates/core/src/error.rs` |
+| `ErrorPayload::try_with_detail` | fn | `crates/core/src/error.rs` |
+| `ErrorPayload::detail_as` | fn | `crates/core/src/error.rs` |
 | `classify_error_code` | fn | `crates/core/src/error.rs` |
 | `to_error_payload` | fn | `crates/core/src/error.rs` |
 | `Plugin::version` | method | `crates/core/src/store.rs` |
@@ -126,6 +128,14 @@
 | `STREAM_WINDOW` | const | `crates/core/src/stream.rs` |
 | `StreamErrorKind` | enum | `crates/core/src/stream.rs` |
 | `StreamError` | struct | `crates/core/src/stream.rs` |
+| `StreamSink::fail_with_trailing_payload` | fn | `crates/core/src/stream.rs` |
+| `ManagedStreamSink` | struct | `crates/core/src/managed_stream.rs` |
+| `StreamSink::into_managed` | fn | `crates/core/src/managed_stream.rs` |
+| `ManagedStreamSink::with_panic_payload` | fn | `crates/core/src/managed_stream.rs` |
+| `ManagedStreamSink::send` | fn | `crates/core/src/managed_stream.rs` |
+| `ManagedStreamSink::close` | fn | `crates/core/src/managed_stream.rs` |
+| `ManagedStreamSink::fail_after_drain_payload` | fn | `crates/core/src/managed_stream.rs` |
+| `ManagedStreamSink::fail_with_trailing_payload` | fn | `crates/core/src/managed_stream.rs` |
 | `StreamSink::fail_error` | fn | `crates/core/src/stream.rs` |
 | `StreamSink::fail_after_drain` | fn | `crates/core/src/stream.rs` |
 | `EffectHandle` | struct | `crates/core/src/fiber.rs` |

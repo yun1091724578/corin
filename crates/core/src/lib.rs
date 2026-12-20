@@ -19,6 +19,7 @@ mod fiber;
 mod hook_scope;
 mod iface;
 mod interceptor;
+mod managed_stream;
 mod policy;
 mod scope;
 mod store;
@@ -46,6 +47,7 @@ pub use fiber::{
 pub use hook_scope::{ScopeAnchor, ScopePredicate};
 pub use iface::Iface;
 pub use interceptor::{CallInterceptor, CallInvocation, CallOutcomeDetail, InterceptDecision};
+pub use managed_stream::ManagedStreamSink;
 pub use policy::{
     lifecycle_policy_for, method_allow_list_for, set_lifecycle_policy_for,
     set_method_allow_list_for, MethodAllowList,

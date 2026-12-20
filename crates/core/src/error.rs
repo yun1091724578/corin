@@ -65,6 +65,17 @@ impl ErrorPayload {
         self
     }
 
+    /// Serialize a typed detail without silently substituting null on failure.
+    pub fn try_with_detail<T: serde::Serialize>(mut self, detail: T) -> serde_json::Result<Self> {
+        self.detail = serde_json::to_value(detail)?;
+        Ok(self)
+    }
+
+    /// Decode directly from the stored JSON. Missing wire details remain JSON null.
+    pub fn detail_as<'a, T: serde::Deserialize<'a>>(&'a self) -> serde_json::Result<T> {
+        T::deserialize(&self.detail)
+    }
+
     /// 编码为线格式 JSON 字符串；永远包含 `error` 字段。
     pub fn to_json(&self) -> String {
         json!({
